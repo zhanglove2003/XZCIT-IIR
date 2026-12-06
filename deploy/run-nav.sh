@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Start the navigation perception, EKF, navigation vision, and Nav2 localization/navigation stack.
+# Start navigation perception, EKF, and the Nav2 localization/navigation stack.
 # Loaded via /opt/iir/current by default and configurable via environment variables.
-# 启动 opi_robot（雷达/相机/融合）、EKF 与 Nav2 定位/导航栈；
+# 启动 opi_robot（雷达/融合）、EKF 与 Nav2 定位/导航栈；
 # 默认从 /opt/iir/current 加载，并支持环境变量覆盖。
 set -euo pipefail
 
@@ -10,7 +10,14 @@ root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
 IIR_ROS_SETUP="${IIR_ROS_SETUP:-/opt/ros/humble/setup.bash}"
 IIR_ROS_WS_SETUP="${IIR_ROS_WS_SETUP:-$root/Master/ROS/ros2_ws/install/setup.bash}"
 
-video_device="${IIR_CAMERA_DEVICE:-/dev/v4l/by-id/usb-HD_720P_Webcam_HD_720P_Webcam_20130901-video-index0}"
+# AMCL and SLAM both publish map->odom; only one stack may own it.
+mkdir -p "$HOME/.cache/iir"
+exec 9>"$HOME/.cache/iir/nav-mapping.lock"
+if ! flock -n 9; then
+    printf '建图或导航服务正在运行，无法启动导航\n' >&2
+    exit 1
+fi
+
 if [ -n "${IIR_LIDAR_PORT:-}" ]; then
     lidar_port="$IIR_LIDAR_PORT"
 elif [ -e /dev/iir_lidar ]; then
@@ -76,10 +83,9 @@ cleanup() {
 }
 trap 'cleanup INT; exit 0' INT TERM
 
-# 1. opi_robot (camera, lidar, fusion).
-# 1. 启动 opi_robot（相机、雷达、融合、调试节点）。
+# 1. opi_robot (lidar and fusion).
+# 1. 启动 opi_robot（雷达与融合节点）。
 robot_launch_args=(
-    "video_device:=$video_device"
     "lidar_port:=$lidar_port"
     "enable_cmd_vel:=$enable_cmd_vel"
     "body_half_length:=$body_half_length"
@@ -90,8 +96,8 @@ robot_launch_args=(
 ros2 launch opi_robot robot.launch.py "${robot_launch_args[@]}" &
 pids+=("$!")
 
-# 2. Static TFs measured for C50C-V4.3 (laser, ultrasonic_front, imu_link, camera_link).
-# 2. 发布 C50C-V4.3 实测静态外参变换（雷达、前置超声波、IMU、前视相机）。
+# 2. Static TFs measured for C50C-V4.3 (laser, ultrasonic_front, imu_link).
+# 2. 发布 C50C-V4.3 实测静态外参变换（雷达、前置超声波、IMU）。
 ros2 run tf2_ros static_transform_publisher \
     --x 0.105 --y 0 --z 0.25 --qx 0 --qy 0 --qz 0 --qw 1 \
     --frame-id base_link --child-frame-id laser &
@@ -105,11 +111,6 @@ pids+=("$!")
 ros2 run tf2_ros static_transform_publisher \
     --x 0 --y 0 --z 0.05 --qx 0 --qy 0 --qz 0 --qw 1 \
     --frame-id base_link --child-frame-id imu_link &
-pids+=("$!")
-
-ros2 run tf2_ros static_transform_publisher \
-    --x -0.20 --y 0 --z 0.35 --roll 0 --pitch 0.0523598776 --yaw 0 \
-    --frame-id base_link --child-frame-id camera_link &
 pids+=("$!")
 
 # 3. EKF odometry fusion node (/odom_candidate + /imu/data_raw -> odom->base_link TF).

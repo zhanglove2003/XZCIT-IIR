@@ -42,12 +42,7 @@
     options.headers = Object.assign({}, options.headers, {
       'Authorization': 'Bearer ' + token
     });
-    return fetch(url, options).then(function (response) {
-      if (response.status === 401 && C.Auth && typeof C.Auth.onUnauthorized === 'function') {
-        C.Auth.onUnauthorized('系统升级未登录或令牌已失效');
-      }
-      return response;
-    });
+    return fetch(url, options);
   }
 
   function renderStatus(data) {

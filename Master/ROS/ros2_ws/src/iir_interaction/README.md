@@ -4,9 +4,9 @@
 
 必须配置 `IIR_MEDIAMTX_HTTP_BASE`、`IIR_MEDIA_AUTH_SECRET`、`IIR_RTSP_BASE`、`IIR_AUDIO_SINK`、`IIR_PIPER_MODEL`。MediaMTX HTTP 使用 `iir-interaction` 和 `IIR_MEDIA_AUTH_SECRET` 的 Basic 认证。RTSP 地址使用部署配置的本机读取权限。Piper、GStreamer、PulseAudio 工具必须安装。播放 sink 必须配置为 AEC sink。
 
-安装包时使用 `pip install ".[asr]"`，以安装 `interaction_asr` 所需的 `sherpa-onnx` 和 `numpy`。`interaction_asr`并配置 `IIR_ASR_ENCODER`、`IIR_ASR_DECODER`、`IIR_ASR_JOINER`、`IIR_ASR_TOKENS`、`IIR_ASR_SOURCE`、`IIR_WAKE_WORD`、`IIR_ASR_VAD_MODEL`。识别器读取 16 kHz AEC source。Silero VAD 按 512 个采样持续检测，默认在语音停顿 0.4 秒后送离线识别（`IIR_ASR_MIN_SILENCE_SECONDS` 可调），不再按固定三秒切片。进程异常退出后由 systemd 在 2 秒后重启；连续失败受 `StartLimitBurst=5` 限制。
+安装包时使用 `pip install ".[asr]"`，以安装 `interaction_asr` 所需的 `sherpa-onnx` 和 `numpy`。配置 `IIR_ASR_ENCODER`、`IIR_ASR_DECODER`、`IIR_ASR_JOINER`、`IIR_ASR_TOKENS`、`IIR_ASR_SOURCE`、`IIR_WAKE_WORD`、`IIR_ASR_VAD_MODEL`。识别器读取 16 kHz AEC source。Silero VAD 按 512 个采样持续检测，默认在语音停顿 0.4 秒后将片段送入流式转导器识别（`IIR_ASR_MIN_SILENCE_SECONDS` 可调）。每段尾部补静音并结束流，避免丢失尾字。
 
-专用关键词模型同时检测“小巡”和“小巡小巡”，关键词文件示例见 `deploy/kws/keywords.txt`。单次唤醒保持静默并打开 6 秒指令窗口（`IIR_WAKE_WINDOW_SECONDS`），窗口内的下一段语音可以直接说指令；连续两次唤醒立即调用 `/speak` 回应“我在”，使用 `local_dialogue` 优先级。若同一句里同时包含唤醒词和指令，直接执行指令，不再播报“我在”。关键词命中是权威证据，ASR 文本只作补充；文本侧接受 `小[晓筱肖][巡寻群旬询循迅训逊熏勋勳薰]` 等常见同音字，但排除“小群体/小群组”。单独“小区”不触发。四条命令支持常见同音字（如“暂停巡罗”“继续寻逻”“报告电亮”“呼叫管理”），并统一发送规范短语到 `/recognize`；带否定的句子（如“不要暂停巡逻”）不执行。SOS、对讲或远程喊话占用输出时，仲裁器拒绝低优先级回应；播报或识别请求失败只记录 `dispatch_error`，不会终止 ASR 进程。
+关键词文件 `deploy/kws/keywords.txt` 检测“小夏小夏”；`IIR_WAKE_WORD` 设置为“小夏”。连续两次唤醒时调用 `/speak` 回应“我在”，使用 `local_dialogue` 优先级。若同一句里同时包含唤醒词和指令，直接转发指令，不再播报“我在”。唤醒后有 6 秒指令窗口（`IIR_WAKE_WINDOW_SECONDS`）。四条命令支持常见同音字，并统一发送规范短语到 `/recognize`；带否定的句子不执行。SOS、对讲或远程喊话占用输出时，仲裁器拒绝低优先级回应；播报或识别请求失败记录 `dispatch_error`。
 
 `interaction_node` 订阅 `/chassis/sos_active`、`/interaction/patrol_event`、`/battery_voltage`，并向 `/interaction/command` 发布业务意图。WP2 的 SOS 适配入口和 WP3 的巡逻事件、暂停及继续接口尚待接入。`call_admin` 只发布意图，WP4 接收端尚待接入。节点不发布速度指令。
 

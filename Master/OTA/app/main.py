@@ -10,6 +10,8 @@ must not be ``PartOf=iir.target``. Production uses real machine state and backen
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import shutil
@@ -92,8 +94,8 @@ def create_app(settings: Settings | None = None, *,
     使用可注入后端创建 OTA FastAPI 应用。
     """
     settings = settings or Settings.from_env()
-    if not settings.admin_token.strip():
-        raise ValueError('IIR_ADMIN_TOKEN or IIR_OTA_ADMIN_TOKEN is required')
+    if not settings.admin_token.strip() and not settings.password_sha256:
+        raise ValueError('IIR_ADMIN_TOKEN, IIR_OTA_ADMIN_TOKEN or OPI_WEB_PASSWORD_SHA256 is required')
     settings.package_dir.mkdir(parents=True, exist_ok=True)
     settings.work_dir.mkdir(parents=True, exist_ok=True)
     real_flasher, real_host, real_model = build_backends(settings)
@@ -116,9 +118,14 @@ def create_app(settings: Settings | None = None, *,
     app = FastAPI(title='XZCIT-IIR OTA Agent', version='0.1.0', lifespan=lifespan)
 
     def authorize(authorization: str | None = Header(default=None)):
-        """Verify the admin Bearer token without requiring a separate role header.
-        仅校验管理员 Bearer 令牌，不再要求前端额外伪造或区分角色头。
+        """Verify the same admin credentials accepted by Web-Next.
+        校验 Web-Next 接受的管理员凭据。
         """
+        if authorization and authorization.startswith('Bearer ') and settings.password_sha256:
+            password = authorization[len('Bearer '):]
+            digest = hashlib.sha256(password.encode()).hexdigest()
+            if hmac.compare_digest(digest.encode(), settings.password_sha256.encode()):
+                return
         verify_admin_bearer(authorization, settings.admin_token, detail='OTA_ADMIN_AUTH_REQUIRED')
 
     async def current_inputs():

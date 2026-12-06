@@ -106,6 +106,28 @@ class TestStartup:
         assert published(node) == []
 
 
+def test_auto_camera_selects_only_one_connected_capture_path(node, monkeypatch, tmp_path):
+    monkeypatch.setattr(CN.glob, 'glob', lambda _: sorted(str(p) for p in tmp_path.glob('*-video-index0')))
+    node.dev = 'auto'
+    node._close_once()
+    assert not node._open_once()
+    assert '未检测到' in node.last_error
+
+    camera = tmp_path / 'usb-camera-video-index0'
+    camera.touch()
+    (tmp_path / 'usb-camera-video-index1').touch()
+    (tmp_path / 'usb-camera-duplicate-video-index0').symlink_to(camera)
+    assert node._open_once()
+    assert node.cam.device == str(camera)
+    node.poll()
+    assert published(node)
+
+    node._close_once()
+    (tmp_path / 'usb-other-video-index0').touch()
+    assert not node._open_once()
+    assert '多个' in node.last_error
+
+
 class TestStreamLoss:
     def test_detects_stream_loss_after_timeout(self, node, clock):
         node.poll()

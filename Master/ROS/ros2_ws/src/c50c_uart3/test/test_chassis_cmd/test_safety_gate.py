@@ -26,6 +26,21 @@ def grant(arb, now, ttl=3600.0, reason='ok'):
     arb.on_safety_permission(True, reason, ttl, now)
 
 
+def sensor_evidence(*, lidar_valid=True, blocked=None, ultrasonic_valid=True,
+                    ultrasonic_blocked=False):
+    return {
+        'v': 1,
+        'lidar': {'valid': lidar_valid,
+                  'blocked': blocked or {'front': False, 'rear': False,
+                                         'left': False, 'right': False},
+                  'side_blocked': False,
+                  'gaps_blocked': {'front': False, 'rear': False,
+                                   'left': False, 'right': False}},
+        'ultrasonic': {'valid': ultrasonic_valid,
+                       'blocked': ultrasonic_blocked},
+    }
+
+
 class TestSafetyGateBasics:
     def test_no_permission_ever_blocks_nonzero(self, clock):
         """从未收到许可：非零一律禁止（fail-closed 默认）。"""
@@ -259,6 +274,109 @@ class TestManualAutoSeparation:
             d = a.evaluate(clk())
             assert d.is_zero, reason
             assert d.zero_reason is ZeroReason.SAFETY_DENIED, reason
+
+    def test_manual_ignores_sensor_unavailable_but_auto_stays_denied(self, clock):
+        """传感器未知只豁免手动；同一拒绝仍阻止自动命令。"""
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'evidence_stale', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   lidar_valid=False,
+                                   ultrasonic_valid=False))
+        a.on_manual_cmd(0.2, 0.0, 0.0, clock())
+        a.on_auto_cmd(0.2, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert not d.is_zero
+        assert d.frame == encode_speed_frame(0.2, 0.0, 0.0, seq=1)
+        clock.advance(0.02)
+        a.on_manual_cmd(0.0, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+
+    def test_sensor_unknown_does_not_allow_auto(self, clock):
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'evidence_stale', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   lidar_valid=False,
+                                   ultrasonic_valid=False))
+        a._manual_until = clock() - 1.0
+        a.on_auto_cmd(0.2, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+
+    def test_manual_sensor_exception_never_releases_auto_after_timeout(self, clock):
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'evidence_stale', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   lidar_valid=False,
+                                   ultrasonic_valid=False))
+        a.on_manual_cmd(0.2, 0.0, 0.0, clock())
+        assert not a.evaluate(clock()).is_zero
+        clock.advance(a._nav_timeout_s + 0.01)
+        a.on_auto_cmd(0.3, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+
+    def test_manual_zero_does_not_create_sensor_exception(self, clock):
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'evidence_stale', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   lidar_valid=False,
+                                   ultrasonic_valid=False))
+        a.on_manual_cmd(0.0, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+
+    def test_manual_known_obstacle_blocks_only_matching_direction(self, clock):
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'ultrasonic_invalid', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   blocked={'front': True, 'rear': False,
+                                            'left': False, 'right': False},
+                                   ultrasonic_valid=False))
+        a.on_manual_cmd(0.2, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+        # A different direction remains eligible while sensor evidence is fresh.
+        a.on_manual_cmd(0.0, 0.0, -0.2, clock())
+        d = a.evaluate(clock())
+        assert not d.is_zero
+
+    def test_manual_forward_rejects_side_obstacle(self, clock):
+        a = self._armed(clock)
+        evidence = sensor_evidence()
+        evidence['lidar']['side_blocked'] = True
+        a.on_safety_permission(False, 'side_blocked', 0.4, clock(),
+                               manual_evidence=evidence)
+        a.on_manual_cmd(0.2, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
+
+    def test_manual_reverse_and_stationary_turn_ignore_forward_side_obstacle(self, clock):
+        for vx, vz in ((-0.2, 0.0), (0.0, -0.2)):
+            a = self._armed(clock)
+            evidence = sensor_evidence()
+            evidence['lidar']['side_blocked'] = True
+            a.on_safety_permission(False, 'side_blocked', 0.4, clock(),
+                                   manual_evidence=evidence)
+            a.on_manual_cmd(vx, 0.0, vz, clock())
+            d = a.evaluate(clock())
+            assert not d.is_zero
+
+    def test_manual_ultrasonic_known_near_obstacle_blocks(self, clock):
+        a = self._armed(clock)
+        a.on_safety_permission(False, 'ultrasonic_stop', 0.4, clock(),
+                               manual_evidence=sensor_evidence(
+                                   ultrasonic_blocked=True))
+        a.on_manual_cmd(0.2, 0.0, 0.0, clock())
+        d = a.evaluate(clock())
+        assert d.is_zero
+        assert d.zero_reason is ZeroReason.SAFETY_DENIED
 
 
 class TestStopInteraction:

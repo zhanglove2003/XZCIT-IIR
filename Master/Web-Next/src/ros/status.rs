@@ -272,8 +272,8 @@ pub(crate) fn assemble_status() {
             .filter(|_| raw.moving_t.is_some_and(|t| now.saturating_sub(t) < 2000))
             .map(|bins| bins.into_iter().map(|b| json!(b)).collect::<Vec<_>>())
             .unwrap_or_default();
-        // 节点在线视图（web_debug.py::node_view）：camera/lidar/chassis 按
-        // 6s 探测窗口；c50c_uart3_node = 参数服务在线（safety.online）；
+        // 相机/雷达须同时有发布者和新鲜数据帧；底盘按 6s 探测窗口；
+        // c50c_uart3_node = 参数服务在线（safety.online）；
         // web_bridge = 垫片 10s 帧批活性（契约修订：旧实现恒 online）。
         let seen_recent = |t: Option<u64>| {
             t.is_some_and(|t| (now.saturating_sub(t) as f64) / 1000.0 < NODE_ONLINE_S)
@@ -292,12 +292,16 @@ pub(crate) fn assemble_status() {
             media.scan_seq
         };
         let nodes = NodesView {
-            camera_node: if seen_recent(raw.nodes_seen.camera_node) {
+            camera_node: if seen_recent(raw.nodes_seen.camera_node)
+                && freshness(raw.image_rate.last_frame_ms, now, IMAGE_TIMEOUT_S).0 == "fresh"
+            {
                 "online"
             } else {
                 "offline"
             },
-            lidar_node: if seen_recent(raw.nodes_seen.lidar_node) {
+            lidar_node: if seen_recent(raw.nodes_seen.lidar_node)
+                && freshness(raw.scan_rate.last_frame_ms, now, SCAN_TIMEOUT_S).0 == "fresh"
+            {
                 "online"
             } else {
                 "offline"
@@ -503,3 +507,50 @@ pub(crate) fn reset_globals_for_test() {
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod sensor_display_tests {
+    use super::*;
+
+    #[test]
+    fn sensor_status_requires_recent_frames() {
+        let _guard = crate::test_support::lock_globals();
+        let cfg = Config {
+            fake: false,
+            port: 0,
+            password_sha256: None,
+            admin_token: None,
+            bridge_token: None,
+            boot_marker: std::path::PathBuf::from("/tmp/iir-sensor-status-test-boot"),
+        };
+        safety::init_hub(&cfg);
+        let store = crate::state::init_global("ros");
+        reset_globals_for_test();
+
+        let probe = json!({"nodes_seen": {"camera_node": true, "lidar_node": true}});
+        assert!(apply_probe(&probe));
+        assemble_status();
+        let nodes = store.snapshot().nodes;
+        assert_eq!(nodes.camera_node, "offline");
+        assert_eq!(nodes.lidar_node, "offline");
+
+        {
+            let now = safety::now_ms();
+            let mut raw = raw_slot().lock().expect("raw poisoned");
+            raw.image_rate.tick(now);
+            raw.scan_rate.tick(now);
+        }
+        assemble_status();
+        let nodes = store.snapshot().nodes;
+        assert_eq!(nodes.camera_node, "online");
+        assert_eq!(nodes.lidar_node, "online");
+
+        std::thread::sleep(std::time::Duration::from_millis(3_100));
+        assert!(apply_probe(&probe));
+        assemble_status();
+        let nodes = store.snapshot().nodes;
+        assert_eq!(nodes.camera_node, "offline");
+        assert_eq!(nodes.lidar_node, "offline");
+        reset_globals_for_test();
+    }
+}

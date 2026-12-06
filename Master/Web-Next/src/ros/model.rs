@@ -10,6 +10,7 @@ pub(crate) struct RateMeter {
     pub(crate) window_s: f64,
     pub(crate) n: u64,
     pub(crate) t0_ms: Option<u64>,
+    pub(crate) last_frame_ms: Option<u64>,
     pub(crate) hz: f64,
 }
 
@@ -19,6 +20,7 @@ impl RateMeter {
             window_s,
             n: 0,
             t0_ms: None,
+            last_frame_ms: None,
             hz: 0.0,
         }
     }
@@ -26,6 +28,7 @@ impl RateMeter {
     /// safety::now_ms() 在进程启动的头几毫秒就是合法的 0，不能用 0 当
     /// 「未起始」哨兵。
     pub(crate) fn tick(&mut self, now_ms: u64) -> f64 {
+        self.last_frame_ms = Some(now_ms);
         if self.t0_ms.is_none() {
             self.t0_ms = Some(now_ms);
         }

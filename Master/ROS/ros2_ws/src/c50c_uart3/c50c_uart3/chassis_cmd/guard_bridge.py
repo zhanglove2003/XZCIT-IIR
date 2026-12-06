@@ -317,7 +317,9 @@ class MotionLicenseBridge:
         ustate, _range_m, _uage = self.sensor_state()
         # 雷达随每拍重新喂给 guard：帧龄随 now 推进，按当前命令方向检查。
         self.guard.on_scan(*self._scan)
-        decision = self.guard.decide(ultrasonic=ustate)
+        decision = self.guard.decide(ultrasonic=ustate,
+                                     ultrasonic_range=_range_m,
+                                     ultrasonic_age_s=_uage)
         record = WriteRecord(tick=self._tick, now=now, decision=decision,
                              frame_kind='zero', zero_reason=decision[4] or '')
         if not decision[4] and not self.guard.stopped:

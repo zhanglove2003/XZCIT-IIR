@@ -616,6 +616,17 @@ async fn handle_cruise_set(
     }
     match msg.get("on") {
         Some(Value::Bool(on)) => {
+            let _mapping_guard = if *on {
+                Some(crate::mapping::operation_lock().await)
+            } else {
+                None
+            };
+            if *on {
+                if let Some(error) = crate::mapping::navigation_error().await {
+                    send_manual_error(tx, &error).await;
+                    return;
+                }
+            }
             if crate::ros::enabled() {
                 // ros 模式：下发经垫片并按 cmd_ack 如实回显；失败不落状态
                 // （契约 commandMap cruise_set 行：通道不可用→manual_error）。
@@ -668,8 +679,8 @@ async fn handle_ultrasonic_rearm(hub: &'static Hub, state: &ConnState, tx: &Send
 }
 
 /// `sensor_restart`：重启传感器对应的后台服务（白名单制，目标必须映射到
-/// 确切的 systemd --user 单元）。相机/雷达同属 opi-robot.service 进程组
-/// （start_web.sh 幂等拉起相机/雷达/融合/SLAM），底盘是独立单元
+/// 确切的 systemd --user 单元）。相机由 iir-camera.service 独立管理；雷达仍由
+/// opi-robot.service 管理，底盘是独立单元
 /// c50c-chassis.service（ExecStartPre sleep 20，重启约 20-30s 恢复）。
 /// 喇叭/矩阵麦克风没有守护进程——如实拒绝，不假装重启。fake 模式下本机
 /// 没有这些单元，systemctl 报错原样回显（不冒充成功）。
@@ -684,20 +695,15 @@ async fn handle_sensor_restart(
         return;
     }
     let sensor = msg.get("sensor").and_then(Value::as_str).unwrap_or("");
-    let (unit, label) = match sensor {
-        "camera" => ("opi-robot.service", "相机（视觉/雷达进程组）"),
-        "lidar" => ("opi-robot.service", "雷达（视觉/雷达进程组）"),
-        "chassis" => ("c50c-chassis.service", "底盘桥"),
-        _ => {
-            send_reply(
-                tx,
-                json!({ "t": "sensor_status", "ok": false,
+    let Some((unit, label)) = sensor_restart_target(sensor) else {
+        send_reply(
+            tx,
+            json!({ "t": "sensor_status", "ok": false,
                         "message": "该设备没有后台服务，无法重启" }),
-                true,
-            )
-            .await;
-            return;
-        }
+            true,
+        )
+        .await;
+        return;
     };
     let tx = tx.clone();
     let unit = unit.to_string();
@@ -735,6 +741,15 @@ async fn handle_sensor_restart(
         )
         .await;
     });
+}
+
+fn sensor_restart_target(sensor: &str) -> Option<(&'static str, &'static str)> {
+    match sensor {
+        "camera" => Some(("iir-camera.service", "相机")),
+        "lidar" => Some(("opi-robot.service", "雷达（视觉/雷达进程组）")),
+        "chassis" => Some(("c50c-chassis.service", "底盘桥")),
+        _ => None,
+    }
 }
 
 /// `speaker_test`: play three 880 Hz chime tones via PulseAudio AEC sink (WP5) or raw ALSA (legacy).
@@ -1119,6 +1134,15 @@ async fn handle_patrol_start(hub: &'static Hub, state: &ConnState, tx: &Sender<M
         send_manual_error(tx, e).await;
         return;
     }
+    let _mapping_guard = crate::mapping::operation_lock().await;
+    if let Some(error) = crate::mapping::navigation_error().await {
+        let mut frame = hub.patrol_status_frame();
+        frame["t"] = json!("patrol_status");
+        frame["ok"] = json!(false);
+        frame["message"] = json!(error);
+        send_reply(tx, frame, true).await;
+        return;
+    }
     let (ok, message) = hub.patrol_start();
     let mut frame = hub.patrol_status_frame();
     frame["t"] = json!("patrol_status");
@@ -1164,6 +1188,16 @@ async fn handle_motion_rearm(hub: &'static Hub, state: &ConnState, tx: &Sender<M
 async fn handle_nav_goal(hub: &'static Hub, state: &ConnState, msg: &Value, tx: &Sender<Message>) {
     if let Err(e) = require_drive_auth(hub, state) {
         send_manual_error(tx, e).await;
+        return;
+    }
+    let _mapping_guard = crate::mapping::operation_lock().await;
+    if let Some(error) = crate::mapping::navigation_error().await {
+        send_reply(
+            tx,
+            json!({"t": "nav_status", "state": "failed", "error": error}),
+            true,
+        )
+        .await;
         return;
     }
     let x = msg.get("x").and_then(Value::as_f64);
@@ -1220,6 +1254,23 @@ mod tests {
     use crate::Config;
     use std::path::PathBuf;
     use std::sync::OnceLock;
+
+    #[test]
+    fn sensor_restart_targets_camera_service_without_restarting_it() {
+        assert_eq!(
+            sensor_restart_target("camera"),
+            Some(("iir-camera.service", "相机"))
+        );
+        assert_eq!(
+            sensor_restart_target("lidar"),
+            Some(("opi-robot.service", "雷达（视觉/雷达进程组）"))
+        );
+        assert_eq!(
+            sensor_restart_target("chassis"),
+            Some(("c50c-chassis.service", "底盘桥"))
+        );
+        assert_eq!(sensor_restart_target("unknown"), None);
+    }
 
     fn test_hub() -> &'static Hub {
         static INIT: OnceLock<()> = OnceLock::new();
@@ -1327,5 +1378,76 @@ mod tests {
         assert!(!hub.manual_authenticated(conn));
 
         hub.control.lock().unwrap().admin_token = prev_token;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn mapping_blocks_motion_start_commands_but_allows_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::test_support::lock_globals();
+        let directory = std::env::temp_dir().join(format!("iir-ws-map-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let script = directory.join("mapping-control.sh");
+        std::fs::write(&script, "#!/bin/sh\necho recording\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let previous = std::env::var_os("IIR_DEPLOY_DIR");
+        unsafe {
+            std::env::set_var("IIR_DEPLOY_DIR", &directory);
+        }
+        let hub = test_hub();
+        let old_token = hub
+            .control
+            .lock()
+            .unwrap()
+            .admin_token
+            .replace("ws-test-token".into());
+        let (mut state, mut rx, tx) = make_state(hub.next_conn_id());
+        process_text(
+            hub,
+            &mut state,
+            r#"{"t":"manual_login","token":"ws-test-token","session_id":"map-test"}"#,
+            &tx,
+        )
+        .await;
+        let auth = rx.recv().await.unwrap();
+        let Message::Text(text) = auth else {
+            panic!("expected auth text")
+        };
+        let auth: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(auth["ok"], true);
+        process_text(hub, &mut state, r#"{"t":"view","page":"control"}"#, &tx).await;
+        assert!(state.live);
+        for (request, reply) in [
+            (r#"{"t":"cruise_set","on":true}"#, "manual_error"),
+            (r#"{"t":"patrol_start"}"#, "patrol_status"),
+            (r#"{"t":"nav_goal","x":1.0,"y":1.0}"#, "nav_status"),
+        ] {
+            process_text(hub, &mut state, request, &tx).await;
+            let received = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("missing reply")
+                .unwrap();
+            let Message::Text(text) = received else {
+                panic!("expected text")
+            };
+            let msg: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(msg["t"], reply);
+            assert!(text.contains("地图录入"), "{text}");
+        }
+        process_text(hub, &mut state, r#"{"t":"motion_stop"}"#, &tx).await;
+        let Message::Text(text) = rx.recv().await.unwrap() else {
+            panic!("expected text")
+        };
+        let msg: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(msg["ok"], true);
+        hub.control.lock().unwrap().admin_token = old_token;
+        unsafe {
+            if let Some(value) = previous {
+                std::env::set_var("IIR_DEPLOY_DIR", value);
+            } else {
+                std::env::remove_var("IIR_DEPLOY_DIR");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

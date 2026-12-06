@@ -75,7 +75,7 @@ if [ "$MODE" != "check" ]; then
   chmod 600 "$ENV_FILE"
   # Restart hints only; service restarts interrupt navigation and stay manual.
   # 仅打印重启提示；重启会中断导航，保持人工触发。
-  echo "hint: systemctl --user restart iir-nav.service   # camera device" >&2
+  echo "hint: systemctl --user restart iir-camera.service   # camera device" >&2
   echo "hint: systemctl --user stop iir-chassis.service iir.target && rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_* && systemctl --user start iir.target   # dds isolation" >&2
 fi
 

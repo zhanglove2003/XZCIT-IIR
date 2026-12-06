@@ -8,6 +8,7 @@ mod audio;
 mod fake;
 mod interaction;
 mod logging;
+mod mapping;
 mod mic;
 mod netcfg;
 mod netinfo;
@@ -313,6 +314,65 @@ const JSON_HEADERS: [(header::HeaderName, &str); 2] = [
     (header::CACHE_CONTROL, NO_STORE),
 ];
 
+async fn mapping_response(headers: HeaderMap, action: &str) -> impl IntoResponse {
+    if !require_admin(&headers, &[]) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            JSON_HEADERS,
+            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
+        );
+    }
+    let _guard = mapping::operation_lock().await;
+    if action == "start" {
+        let active = {
+            let ctl = safety::global().control.lock().unwrap();
+            matches!(ctl.nav.state, "active" | "sending")
+                || ctl.nav.rid.is_some()
+                || matches!(ctl.patrol.status, "running" | "holding_goal" | "cancelling")
+                || ctl.patrol.sending_rid.is_some()
+                || ctl.patrol.pending_rid.is_some()
+                || ctl.patrol.cancel_request.is_some()
+                || ctl.cruise_on
+        };
+        if active {
+            return (
+                StatusCode::CONFLICT,
+                JSON_HEADERS,
+                serde_json::json!({"ok": false, "message": "导航或巡航正在运行，无法开始地图录入"})
+                    .to_string(),
+            );
+        }
+    }
+    match mapping::control(action).await {
+        Ok(output) => {
+            let body = match action {
+                "status" => serde_json::json!({"ok": true, "state": output}),
+                "start" => serde_json::json!({"ok": true, "state": "recording"}),
+                "stop" => serde_json::json!({"ok": true, "state": "idle", "map": output}),
+                _ => unreachable!(),
+            };
+            (StatusCode::OK, JSON_HEADERS, body.to_string())
+        }
+        Err(message) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            JSON_HEADERS,
+            serde_json::json!({"ok": false, "message": message}).to_string(),
+        ),
+    }
+}
+
+async fn api_mapping_status(headers: HeaderMap) -> impl IntoResponse {
+    mapping_response(headers, "status").await
+}
+
+async fn api_mapping_start(headers: HeaderMap) -> impl IntoResponse {
+    mapping_response(headers, "start").await
+}
+
+async fn api_mapping_stop(headers: HeaderMap) -> impl IntoResponse {
+    mapping_response(headers, "stop").await
+}
+
 /// `GET /api/settings/prefs`: return the current preference snapshot.
 /// `GET /api/settings/prefs`：返回当前偏好快照。
 async fn api_prefs_get(headers: HeaderMap) -> impl IntoResponse {
@@ -569,6 +629,9 @@ async fn main() {
         .route("/student/", get(student_redirect))
         .route("/api/auth/verify", post(api_auth_verify))
         .route("/api/state", get(api_state))
+        .route("/api/mapping", get(api_mapping_status))
+        .route("/api/mapping/start", post(api_mapping_start))
+        .route("/api/mapping/stop", post(api_mapping_stop))
         .route("/api/wslog", get(api_wslog))
         .route("/api/settings/prefs", get(api_prefs_get).put(api_prefs_put))
         .route("/api/self-test", post(api_self_test))

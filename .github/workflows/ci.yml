@@ -152,7 +152,8 @@ jobs:
         run: |
           python -m pytest Master/Gateway/tests \
             deploy/test/test_deployment.py deploy/test/test_integration_contract.py \
-            deploy/test/test_ota_deployment.py -q
+            deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
+            deploy/test/test_mapping_runtime.py -q
       - name: Run OTA agent tests
         # Run separately: Gateway, OTA and BLE all use the top-level `app` package.
         # 分开运行：Gateway、OTA 与 BLE 都使用顶层 `app` 包，同一进程会冲突。
@@ -234,3 +235,9 @@ jobs:
             -e IIR_TLS_CERT=/certs/cert.pem \
             -e IIR_TLS_KEY=/certs/key.pem \
             caddy:2-alpine validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Test HTTP and HTTPS routing
+        run: |
+          container=$(docker create caddy:2-alpine)
+          docker cp "$container:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
+          docker rm "$container"
+          CADDY_BIN="$RUNNER_TEMP/caddy" python3 deploy/test/test_caddy_dual.py

@@ -82,11 +82,9 @@ pub const RELOCALIZE_ACK_TIMEOUT_MS: u64 = 35_000;
 /// 设备掐断。
 pub const CMD_WAIT_MAX_MS: u64 = 30_000;
 
-// 旧 web_debug.py:805-812 的新鲜度常数（秒）。SCAN_TIMEOUT_S（1.5）与
-// IMAGE_TIMEOUT_S（3.0）属于传感器视图（sensors.py::sensor_view），ros 模式
-// 的 StatusPayload 无对应卡片，保留记录不参与编译路径。
-#[allow(dead_code)]
+// 旧 web_debug.py:805-812 的新鲜度常数（秒）。
 const SCAN_TIMEOUT_S: f64 = 1.5;
+const IMAGE_TIMEOUT_S: f64 = 3.0;
 const DIAG_TIMEOUT_S: f64 = 3.0;
 const CHASSIS_TIMEOUT_S: f64 = 2.0;
 const IMU_TIMEOUT_S: f64 = 2.0;

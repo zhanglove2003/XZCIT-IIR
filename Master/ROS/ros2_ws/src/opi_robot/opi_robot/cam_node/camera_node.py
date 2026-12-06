@@ -11,6 +11,7 @@
 """
 
 from array import array
+import glob
 import os
 import fcntl
 import mmap
@@ -257,8 +258,17 @@ class CameraNode(Node):
         """打开设备。失败时记录原因并保持关闭，不抛异常。"""
         self.open_attempts += 1
         self.last_reopen_t = time.monotonic()
-        cam = V4L2Camera(self.dev, self.w, self.h, self.fmt)
         try:
+            device = self.dev
+            if device == 'auto':
+                candidates = {os.path.realpath(path) for path in
+                              glob.glob('/dev/v4l/by-path/*usb*-video-index0')}
+                if not candidates:
+                    raise RuntimeError('未检测到 USB 摄像头')
+                if len(candidates) != 1:
+                    raise RuntimeError('检测到多个 USB 摄像头，请指定设备路径')
+                device = candidates.pop()
+            cam = V4L2Camera(device, self.w, self.h, self.fmt)
             actual = cam.open()
         except Exception as exc:
             # V4L2Camera.open() 已自行释放部分初始化的资源

@@ -27,6 +27,13 @@ class WakeReplyTests(unittest.TestCase):
                          ('http://127.0.0.1:8095/speak',
                           {'text': '我在', 'source': 'local_dialogue'}))
 
+    def test_xiaxia_double_wake_uses_local_dialogue_speech(self):
+        with patch('iir_interaction.asr.urllib.request.urlopen') as send:
+            self.assertTrue(dispatch_text('小夏小夏', '小夏小夏', '小夏', 'token'))
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, 'http://127.0.0.1:8095/speak')
+        self.assertEqual(json.loads(request.data), {'text': '我在', 'source': 'local_dialogue'})
+
     def test_original_command_keeps_recognition_route(self):
         self.assertEqual(self.request_for('小巡暂停巡逻', ''),
                          ('http://127.0.0.1:8095/recognize', {'text': '暂停巡逻'}))
@@ -96,6 +103,47 @@ class WakeReplyTests(unittest.TestCase):
         event = json.loads(stderr.getvalue().strip().splitlines()[-1])
         self.assertEqual(event['event'], 'dispatch_error')
         self.assertEqual(event['error'], 'URLError')
+
+    def test_streaming_recognizer_decodes_a_finished_segment(self):
+        import numpy as np
+        from iir_interaction.asr import recognize_segment
+
+        class Stream:
+            def __init__(self):
+                self.samples = []
+                self.finished = False
+
+            def accept_waveform(self, sample_rate, samples):
+                self.samples.append((sample_rate, np.asarray(samples)))
+
+            def input_finished(self):
+                self.finished = True
+
+        class Recognizer:
+            def create_stream(self):
+                self.stream = Stream()
+                self.decoded = False
+                return self.stream
+
+            def is_ready(self, stream):
+                return stream.finished and not self.decoded
+
+            def decode_stream(self, stream):
+                self.decoded = True
+
+            def get_result(self, stream):
+                return '小夏小夏' if self.decoded else ''
+
+        recognizer = Recognizer()
+        result = recognize_segment(recognizer, np.ones(8000, dtype=np.float32))
+        self.assertEqual(result, '小夏小夏')
+        self.assertTrue(recognizer.stream.finished)
+        chunks = recognizer.stream.samples
+        self.assertTrue(all(rate == 16000 for rate, _ in chunks))
+        audio = np.concatenate([samples for _, samples in chunks])
+        self.assertGreater(len(audio), 8000)
+        np.testing.assert_array_equal(audio[:8000], np.ones(8000))
+        self.assertTrue(np.all(audio[8000:] == 0))
 
 
 if __name__ == '__main__':

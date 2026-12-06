@@ -1,0 +1,12 @@
+[Unit]
+Description=IIR boot greeting
+Requires=iir-pulse.service
+After=iir-pulse.service iir-aec.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/paplay --device=${IIR_AUDIO_SINK} %h/.local/share/iir/boot-greeting.wav
+
+[Install]
+WantedBy=default.target

@@ -148,15 +148,11 @@ class AudioService:
             pass
 
     def _sync_half_duplex(self, mode):
-        mic_src = os.environ.get('IIR_ASR_SOURCE', '').strip()
         if mode == 'speak':
-            self._set_pulse_mute('source', mic_src, True)
             self._set_pulse_mute('sink', self.sink, False)
         elif mode == 'listen':
             self._set_pulse_mute('sink', self.sink, True)
-            self._set_pulse_mute('source', mic_src, False)
         else:
-            self._set_pulse_mute('source', mic_src, False)
             self._set_pulse_mute('sink', self.sink, False)
 
     async def close(self, sid):
@@ -199,13 +195,13 @@ class AudioService:
     async def create_session(self, request):
         data = await request.json()
         owner, mode = data['owner'], data['mode']
-        if not isinstance(owner, str) or not owner.strip() or mode not in ('intercom', 'remote_announcement', 'video'):
+        if not isinstance(owner, str) or not owner.strip() or mode not in ('intercom', 'remote_announcement', 'listen', 'video'):
             raise ValueError('invalid owner or mode')
         sid = uuid.uuid4().hex
         async with self.lock:
             if owner in self.closed_owners:
                 raise Failure(409, 'owner is closed')
-            if mode != 'video':
+            if mode not in ('listen', 'video'):
                 await self.reserve(sid, mode)
             self.sessions[sid] = {'owner': owner, 'mode': mode, 'state': 'reserved', 'locations': [], 'kinds': []}
         return web.json_response({'session_id': sid, 'mode': mode, 'state': 'reserved'})
@@ -223,7 +219,7 @@ class AudioService:
         sid, kind, sdp = request.match_info['sid'], data['kind'], data['sdp']
         if not isinstance(sdp, str) or not sdp:
             raise ValueError('sdp is required')
-        paths = {('intercom', 'publish'): 'platform_voice/whip', ('remote_announcement', 'publish'): 'platform_voice/whip', ('intercom', 'microphone'): 'robot_mic/whep', ('video', 'camera'): 'camera/whep'}
+        paths = {('intercom', 'publish'): 'platform_voice/whip', ('remote_announcement', 'publish'): 'platform_voice/whip', ('intercom', 'microphone'): 'robot_mic/whep', ('listen', 'microphone'): 'robot_mic/whep', ('video', 'camera'): 'camera/whep'}
         async with self.lock:
             session = self.owned(sid, data['owner'])
             mode = session['mode']
@@ -264,14 +260,15 @@ class AudioService:
                 async with self.lock:
                     session['locations'].append(location)
                     valid = session['state'] not in ('failed', 'interrupted', 'closing')
-                    if valid and mode != 'video':
+                    if valid and mode not in ('listen', 'video'):
                         valid = bool(self.arbiter.owner and self.arbiter.owner.request_id == sid)
                 if not valid:
                     await self.cleanup_session(sid)
                     raise Failure(409, 'session was interrupted')
                 async with self.lock:
                     if kind == 'microphone' and 'publish' not in session['kinds']:
-                        self._sync_half_duplex('listen')
+                        if mode != 'listen':
+                            self._sync_half_duplex('listen')
                         session['state'] = 'active'
                 return web.json_response({'sdp': answer, 'type': 'answer'})
             except (aiohttp.ClientError, asyncio.TimeoutError, Failure, OSError):
@@ -337,6 +334,37 @@ class AudioService:
     async def status(self, request):
         owner = self.arbiter.owner
         return web.json_response({'available': not bool(self.blocked), 'capabilities': ['intercom', 'remote_announcement', 'video'], 'playback_state': next((s['state'] for s in self.sessions.values() if owner and s is self.sessions.get(owner.request_id)), 'reserved' if owner else 'idle'), 'owner': {'request_id': owner.request_id, 'source': owner.source.value} if owner else None, 'blocked': self.blocked, 'sos': self.sos, 'sessions': {sid: {k: v for k, v in s.items() if k not in ('locations', 'kinds')} for sid, s in self.sessions.items()}})
+
+    async def set_microphone(self, request):
+        data = await request.json()
+        muted = data['muted']
+        if not isinstance(muted, bool):
+            raise ValueError('muted must be boolean')
+        source = os.environ.get('IIR_ASR_SOURCE', '').strip()
+        if not source:
+            raise Failure(503, 'microphone source is not configured')
+        proc = await asyncio.create_subprocess_exec(
+            'pactl', 'set-source-mute', source, '1' if muted else '0',
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _, stderr = await proc.communicate()
+        if proc.returncode:
+            raise Failure(502, f'microphone mute failed: {stderr.decode(errors="replace").strip()}')
+        return web.json_response({'muted': muted})
+
+    async def microphone_status(self, request):
+        source = os.environ.get('IIR_ASR_SOURCE', '').strip()
+        if not source:
+            raise Failure(503, 'microphone source is not configured')
+        proc = await asyncio.create_subprocess_exec(
+            'pactl', 'get-source-mute', source,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await proc.communicate()
+        if proc.returncode:
+            raise Failure(502, f'microphone status failed: {stderr.decode(errors="replace").strip()}')
+        status = stdout.decode(errors='replace').strip()
+        if status not in ('Mute: yes', 'Mute: no'):
+            raise Failure(502, f'microphone status invalid: {status}')
+        return web.json_response({'muted': status == 'Mute: yes'})
 
     async def speak(self, request):
         data = await request.json()
@@ -430,7 +458,7 @@ def create_app(token, base, media_token, sink, rtsp, model):
     app = web.Application(middlewares=[errors, auth])
     app.on_startup.append(service.start)
     app.on_cleanup.append(service.shutdown)
-    app.add_routes([web.post('/sessions', service.create_session), web.post('/sessions/{sid}/offer', service.offer), web.post('/sessions/{sid}/activate', service.activate), web.delete('/sessions/{sid}', service.delete_session), web.post('/owners/{owner}/close', service.close_owner), web.get('/status', service.status), web.post('/speak', service.speak), web.post('/sos', service.set_sos), web.post('/recognize', service.recognize), web.get('/commands/next', service.next_command)])
+    app.add_routes([web.post('/sessions', service.create_session), web.post('/sessions/{sid}/offer', service.offer), web.post('/sessions/{sid}/activate', service.activate), web.delete('/sessions/{sid}', service.delete_session), web.post('/owners/{owner}/close', service.close_owner), web.get('/status', service.status), web.get('/microphone', service.microphone_status), web.put('/microphone', service.set_microphone), web.post('/speak', service.speak), web.post('/sos', service.set_sos), web.post('/recognize', service.recognize), web.get('/commands/next', service.next_command)])
     return app
 
 

@@ -274,6 +274,11 @@ def test_ultrasonic_bad_data_stops_all_four_and_needs_rearm(channel):
     g.on_command(channel, -0.2, 0, 0)
     g.set_manual_hold(channel == 'manual')
     assert drive(g)[4] == ''
+    if channel == 'manual':
+        # 手动仅忽略超声未知；超声是前向传感器，倒车继续放行。
+        assert drive(g, range_m=float('nan')) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        return
     assert drive(g, range_m=float('nan')) == (0.0, 0.0, 0.0, None, 'ultrasonic_invalid')
     assert g.stopped
     assert all(g.cached(ch) == [0.0, 0.0, 0.0] for ch in mg.CHANNELS)
@@ -527,6 +532,14 @@ def test_fault_latch_recovery_without_rearm_reports_rearm_required(channel):
     g.on_command(channel, -0.2, 0, 0)
     g.set_manual_hold(channel == 'manual')
     assert drive(g)[4] == ''
+    if channel == 'manual':
+        assert drive(g, range_m=float('nan')) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        g.on_command(channel, -0.2, 0, 0)
+        g.set_manual_hold(True)
+        assert drive(g, range_m=0.30) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        return
     assert drive(g, range_m=float('nan'))[4] == 'ultrasonic_invalid'   # 故障锁停
     assert g.stopped
     g.on_command(channel, -0.2, 0, 0)

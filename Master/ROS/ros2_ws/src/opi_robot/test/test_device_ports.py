@@ -32,6 +32,7 @@ EMPTY_BYTES = b''
 
 LAUNCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__))), 'launch', 'robot.launch.py')
+CAMERA_LAUNCH = os.path.join(os.path.dirname(LAUNCH), 'camera.launch.py')
 
 
 # 共享实例表放在模块级；每个用例在 fixture 里清空，避免跨用例污染。
@@ -354,9 +355,9 @@ class TestOtherUsbSerialPort:
         assert not SERIALS
 
 
-def _launch_defaults():
+def _launch_defaults(path=LAUNCH):
     """从 launch 文件读 DeclareLaunchArgument 的默认值，不导入 launch。"""
-    with open(LAUNCH, 'r', encoding='utf-8') as f:
+    with open(path, 'r', encoding='utf-8') as f:
         tree = ast.parse(f.read())
     defaults = {}
     for node in ast.walk(tree):
@@ -388,7 +389,7 @@ class TestLaunchDefaults:
         assert _launch_defaults()['lidar_port'] == LIDAR_PORT
 
     def test_video_device_is_by_id(self):
-        assert _launch_defaults()['video_device'] == CAM_BY_ID
+        assert _launch_defaults(CAMERA_LAUNCH)['video_device'] == CAM_BY_ID
 
     def test_lidar_uses_by_path_not_ttyusb(self):
         value = _launch_defaults()['lidar_port']
@@ -397,7 +398,7 @@ class TestLaunchDefaults:
         assert 'fc880000' not in value
 
     def test_camera_does_not_use_video0(self):
-        value = _launch_defaults()['video_device']
+        value = _launch_defaults(CAMERA_LAUNCH)['video_device']
         assert value.startswith('/dev/v4l/by-id/')
         assert value != '/dev/video0'
 

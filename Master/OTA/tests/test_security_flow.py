@@ -3,6 +3,7 @@
 """
 
 import pytest
+import hashlib
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -106,6 +107,29 @@ def test_unavailable_telemetry_blocks_apply(tmp_path):
 def test_missing_admin_secret_rejects_startup(tmp_path):
     with pytest.raises(ValueError, match='IIR_OTA_ADMIN_TOKEN'):
         create_app(Settings(package_dir=tmp_path/'packages', work_dir=tmp_path/'work'))
+
+
+def test_web_password_and_admin_token_authorize_ota(tmp_path):
+    password = '/token'
+    settings = Settings(admin_token=TOKEN, password_sha256=hashlib.sha256(password.encode()).hexdigest(),
+                        package_dir=tmp_path/'packages', work_dir=tmp_path/'work')
+    app = create_app(settings, interlock_provider=safe_inputs)
+    with TestClient(app) as client:
+        assert client.get('/api/ota/status', headers=HEADERS).status_code == 200
+        assert client.get('/api/ota/status', headers={'Authorization': f'Bearer {password}'}).status_code == 200
+        assert client.get('/api/ota/status', headers={'Authorization': 'Bearer wrong'}).status_code == 401
+        with client.websocket_connect('/ws/ota/progress', headers={'Authorization': f'Bearer {password}'}) as ws:
+            assert ws.receive_json()['t'] == 'ota_status'
+
+
+def test_web_password_alone_authorizes_ota(tmp_path):
+    password = 'web-password'
+    settings = Settings(password_sha256=hashlib.sha256(password.encode()).hexdigest(),
+                        package_dir=tmp_path/'packages', work_dir=tmp_path/'work')
+    app = create_app(settings, interlock_provider=safe_inputs)
+    with TestClient(app) as client:
+        assert client.get('/api/ota/status', headers={'Authorization': f'Bearer {password}'}).status_code == 200
+        assert client.get('/api/ota/status', headers={'Authorization': 'Bearer wrong'}).status_code == 401
 
 
 @pytest.mark.parametrize('headers,code', [({}, 4401), ({'Authorization': 'Bearer invalid'}, 4401)])

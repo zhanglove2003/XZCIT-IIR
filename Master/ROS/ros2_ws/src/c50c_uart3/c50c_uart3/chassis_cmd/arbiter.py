@@ -165,6 +165,8 @@ class Arbiter:
         self._safety_deny = False
         self._safety_reason: str | None = None
         self._safety_until: float | None = None
+        self._manual_evidence: dict | None = None
+        self._manual_evidence_until: float | None = None
         self._last_safety_ok = False
         self._reverse_permission: dict | None = None
         self._reverse_until: float | None = None
@@ -222,6 +224,9 @@ class Arbiter:
         if self._stop_active:
             return self._drop_for_arrival_gate(cmd)
         if not self._safety_ok(float(now)):
+            if (getattr(self, '_manual_arrival', False) and
+                    self._manual_may_bypass_safety_deny(float(now))):
+                return cmd
             if nav and self._reverse_permits(cmd, float(now)):
                 return cmd
             return self._drop_for_arrival_gate(cmd)
@@ -243,7 +248,11 @@ class Arbiter:
         if self._reverse_live(float(now)):
             self._reverse_manual_until = float(now) + self._manual_hold_s
             self._nav = self._drop_for_arrival_gate(self._nav)
-        self._manual = self._arrival_kept(cmd, now)
+        self._manual_arrival = True
+        try:
+            self._manual = self._arrival_kept(cmd, now)
+        finally:
+            self._manual_arrival = False
         self._manual_until = float(now) + self._manual_hold_s
 
     def on_auto_cmd(self, vx: float, vy: float, vz: float, now: float) -> None:
@@ -263,7 +272,8 @@ class Arbiter:
 
     # -------------------------------------------------------- 安全许可（T2）
     def on_safety_permission(self, allowed: bool, reason: str, ttl_s: float,
-                             now: float, *, reverse: dict | None = None) -> None:
+                             now: float, *, reverse: dict | None = None,
+                             manual_evidence: dict | None = None) -> None:
         """安全许可输入（来自 fusion_node 的 /drive_safety）。
 
         - ``allowed=False``：立即拒绝。边沿（此前允许）丢弃全部缓存非零
@@ -275,6 +285,12 @@ class Arbiter:
           SAFETY_UNKNOWN）。普通零速命令消息不能替代这个有有效期的许可。
         """
         allowed = bool(allowed)
+        ev_ok = self._valid_manual_evidence(manual_evidence)
+        self._manual_evidence = manual_evidence if ev_ok else None
+        self._manual_evidence_until = (
+            float(now) + min(float(ttl_s), self._safety_max_age_s)
+            if ev_ok and math.isfinite(float(ttl_s)) and float(ttl_s) > 0
+            else None)
         if not allowed:
             was_ok = self._safety_ok(float(now))
             had_reverse = self._reverse_until is not None
@@ -322,6 +338,78 @@ class Arbiter:
         self._safety_reason = str(reason or 'ok')
         self._safety_until = float(now) + min(eff, self._safety_max_age_s)
         self._counts['safety_grants'] += 1
+
+    @staticmethod
+    def _valid_manual_evidence(value: dict | None) -> bool:
+        if not isinstance(value, dict):
+            return False
+        lidar = value.get('lidar')
+        ultra = value.get('ultrasonic')
+        if not isinstance(lidar, dict) or not isinstance(ultra, dict):
+            return False
+        if type(lidar.get('valid')) is not bool or type(ultra.get('valid')) is not bool:
+            return False
+        blocked = lidar.get('blocked')
+        if not isinstance(blocked, dict) or any(
+                type(blocked.get(d)) is not bool
+                for d in ('front', 'rear', 'left', 'right')):
+            return False
+        if type(ultra.get('blocked')) is not bool:
+            return False
+        if type(lidar.get('side_blocked')) is not bool:
+            return False
+        gaps = lidar.get('gaps_blocked')
+        if not isinstance(gaps, dict) or any(
+                type(gaps.get(d)) is not bool
+                for d in ('front', 'rear', 'left', 'right')):
+            return False
+        return True
+
+    def _manual_sensors_allow(self, cmd: Command, now: float) -> bool:
+        evidence = self._manual_evidence
+        if (evidence is None or self._manual_evidence_until is None or
+                float(now) > self._manual_evidence_until):
+            return False
+        lidar = evidence['lidar']
+        if lidar['valid']:
+            directions = []
+            if cmd.vx > 0.0:
+                directions.append('front')
+            elif cmd.vx < 0.0:
+                directions.append('rear')
+            if cmd.vz > 0.0:
+                directions.append('left')
+            elif cmd.vz < 0.0:
+                directions.append('right')
+            if (any(lidar['blocked'][d] for d in directions) or
+                    any(lidar['gaps_blocked'][d] for d in directions) or
+                    (cmd.vx > 0.0 and lidar['side_blocked'])):
+                return False
+        ultra = evidence['ultrasonic']
+        if ultra['valid'] and ultra['blocked'] and cmd.vx > 0.0:
+            return False
+        return True
+
+    def _manual_may_bypass_safety_deny(self, now: float) -> bool:
+        """只豁免已分类的传感器未知或障碍拒绝，且要求本拍证据仍新鲜。"""
+        reason = self._safety_reason or ''
+        sensor_unknown = (
+            reason in {'no_evidence', 'evidence_stale', 'evidence_no_increase',
+                       'raw_frames_stalled', 'evidence_rebuilding',
+                       'no_diagnostics', 'diagnostics_stale',
+                       'diagnostics_unreadable', 'scan_stale',
+                       'recovery_no_new_scan', 'ultrasonic_invalid'} or
+            reason.startswith(('lidar_', 'state_', 'ultrasonic_',
+                               'scan_unknown', 'scan_no_frame', 'scan_stale')))
+        obstacle = (reason == 'obstacle_stop' or
+                    reason.endswith('_blocked') or '_gap_blocked' in reason or
+                    reason == 'side_blocked')
+        return (sensor_unknown or obstacle) and self._manual_sensors_fresh(now)
+
+    def _manual_sensors_fresh(self, now: float) -> bool:
+        return (self._valid_manual_evidence(self._manual_evidence) and
+                self._manual_evidence_until is not None and
+                float(now) <= self._manual_evidence_until)
 
     def _safety_ok(self, now: float) -> bool:
         """当前安全许可是否有效（拒绝/过期/从未收到都算无效）。"""
@@ -704,7 +792,16 @@ class Arbiter:
             self._drop_cached_nonzero()
             self._counts['dropped_safety'] += 1
         self._last_safety_ok = safety_ok
-        if not safety_ok and not self._reverse_live(now):
+        manual_sensor_exception = False
+        if not safety_ok and self._safety_deny:
+            manual = self._manual
+            manual_sensor_exception = (
+                manual is not None and not is_zero_command(
+                    manual.vx, manual.vy, manual.vz) and
+                now - manual.received_monotonic <= self._nav_timeout_s and
+                self._manual_may_bypass_safety_deny(now) and
+                self._manual_sensors_allow(manual, now))
+        if not safety_ok and not self._reverse_live(now) and not manual_sensor_exception:
             if self._reverse_until is not None:
                 self._drop_cached_nonzero()
                 self._reverse_permission = None
@@ -763,8 +860,12 @@ class Arbiter:
                               else ZeroReason.ALL_SOURCES_ZERO, now)
 
         name, cmd = candidate
-        if not safety_ok and (name != 'nav' or not self._reverse_permits(cmd, now)):
-            return self._zero(ZeroReason.SAFETY_DENIED, now)
+        if not safety_ok:
+            if manual_sensor_exception:
+                if name != 'manual':
+                    return self._zero(ZeroReason.SAFETY_DENIED, now)
+            elif name != 'nav' or not self._reverse_permits(cmd, now):
+                return self._zero(ZeroReason.SAFETY_DENIED, now)
         if ambiguous:
             self._counts['dropped_ambiguous'] += 1
             return self._zero(ZeroReason.AMBIGUOUS_SOURCES, now)

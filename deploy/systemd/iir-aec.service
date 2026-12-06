@@ -19,7 +19,7 @@ StartLimitIntervalSec=0
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=%h/.config/iir/wp5.env
-ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/aec.sh start
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/aec.sh init
 ExecStop=/usr/bin/env ${IIR_DEPLOY_DIR}/aec.sh stop
 
 [Install]

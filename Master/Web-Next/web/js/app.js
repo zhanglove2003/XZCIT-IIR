@@ -199,6 +199,7 @@
 
     C.Spotlight.refresh();
     C.WS.setPage(page);
+    if (page === 'control' && ui.authed) A.Audio.startListening();
     syncSubModuleTimers();
     if (page === 'control' && !ui.authed && (!first || !Store.getToken())) {
       // Entering Control while unauthenticated opens the login modal and masks panels.

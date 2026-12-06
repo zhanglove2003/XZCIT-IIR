@@ -884,6 +884,43 @@ class FusionNode(Node):
         trusted_ok, trusted_why = self._last_trust
         us_stop, us_range, us_ok, us_age = self.us_stop_active(now)
         motion = result.get('motion') or self._motion or self.motion_verdict()
+        scan = self.latest_scan
+        scan_age = self.raw_frame_age(now)
+        manual_lidar_valid = bool(
+            trusted_ok and ev['flowing'] and scan is not None and
+            scan_age is not None and scan_age <= MC.STALE_S and
+            not MC.geometry_missing(self.body_geometry))
+        manual_ranges = (MC.sector_nearest_many(
+            scan, MC.DIRECTIONS, self.body_geometry)
+            if scan is not None and not MC.geometry_missing(self.body_geometry)
+            else {d: None for d in MC.DIRECTIONS})
+        manual_obstacles = {
+            d: bool(manual_lidar_valid and manual_ranges[d] is not None and
+                    manual_ranges[d] < self.stop_d)
+            for d in MC.DIRECTIONS
+        }
+        manual_side = (MC.side_nearest(scan, self.body_geometry)
+                       if scan is not None and manual_lidar_valid else None)
+        manual_gaps = ({d: MC.gap_nearest(scan, d, self.body_geometry)
+                        for d in MC.DIRECTIONS}
+                       if scan is not None and manual_lidar_valid else
+                       {d: None for d in MC.DIRECTIONS})
+        manual_evidence = {
+            'lidar': {'valid': manual_lidar_valid,
+                      'blocked': manual_obstacles,
+                      'ranges_m': manual_ranges,
+                      'side_blocked': bool(manual_lidar_valid and
+                                           manual_side is not None and
+                                           manual_side < self.stop_d),
+                      'gaps_blocked': {
+                          d: bool(manual_lidar_valid and manual_gaps[d] is not None
+                                  and manual_gaps[d] < self.stop_d)
+                          for d in MC.DIRECTIONS},
+                      'age_s': scan_age, 'stop_distance_m': self.stop_d},
+            'ultrasonic': {'valid': us_ok, 'blocked': bool(us_ok and us_stop),
+                           'range_m': us_range, 'age_s': us_age,
+                           'stop_distance_m': self.us_stop_d},
+        }
         # 超声波输入无效（无回波/断流/从未收到）必须单独成原因：无效态
         # 下 verdict 同时返回 stop=True（fail-closed），不能因此被误报成
         # "近距障碍 ultrasonic_stop"，页面/桥也就不会把它读成"畅通"。
@@ -974,6 +1011,8 @@ class FusionNode(Node):
                        'ranges': motion['ranges'],
                        'age': motion['age'],
                        'stop_distance': motion['stop_distance']},
+            # 只用于手动通道按实际运动方向检查已知近障碍；传感器未知不表示畅通。
+            'manual_evidence': manual_evidence,
             # [B8] 三阶段停状态：zero_issued=本拍是否发零速命令；
             # issued=命令是否实际送出（含发布通道关闭时为 False）；
             # vehicle_stopped=底盘回传证实停住（True/False/None）。

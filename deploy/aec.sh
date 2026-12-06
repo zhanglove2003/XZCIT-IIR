@@ -109,6 +109,7 @@ watch() {
 }
 
 case "${1:?}" in
+  init) prepare; "$pactl" set-source-mute "$IIR_ASR_SOURCE" 0 ;;
   start) prepare ;;
   watch) watch "${2:-0}" ;;
   stop) exit 0 ;;

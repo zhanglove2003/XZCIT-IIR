@@ -8,8 +8,8 @@ Requires=iir-nav.service iir-gateway.service iir-web.service iir-web-bridge.serv
 # Non-essential peripheral/enhancement services also use Wants= to avoid false rollbacks:
 # iir-chassis.service 使用 Wants=（配合单元内 PartOf=iir.target），使 OTA 停止底盘串口桥时
 # 不会级联拉停 Gateway/HTTPS；非行驶必需的外设增强服务同样使用 Wants= 避免误触发整机回滚：
-Wants=iir-chassis.service iir-pulse.service iir-audio.service iir-mic.service iir-interaction-ros.service iir-asr.service iir-aec.service iir-aec-watch.service iir-vision-rknn.service iir-mediamtx.service iir-camera-bridge.service iir-ble-prov.service
-After=iir-chassis.service iir-nav.service iir-gateway.service iir-web.service iir-web-bridge.service iir-https.service iir-pulse.service iir-audio.service iir-mic.service iir-interaction-ros.service iir-asr.service iir-aec.service iir-aec-watch.service iir-vision-rknn.service iir-mediamtx.service iir-camera-bridge.service iir-ble-prov.service
+Wants=iir-chassis.service iir-pulse.service iir-audio.service iir-mic.service iir-interaction-ros.service iir-asr.service iir-aec.service iir-aec-watch.service iir-vision-rknn.service iir-mediamtx.service iir-camera.service iir-camera-bridge.service iir-ble-prov.service
+After=iir-chassis.service iir-nav.service iir-gateway.service iir-web.service iir-web-bridge.service iir-https.service iir-pulse.service iir-audio.service iir-mic.service iir-interaction-ros.service iir-asr.service iir-aec.service iir-aec-watch.service iir-vision-rknn.service iir-mediamtx.service iir-camera.service iir-camera-bridge.service iir-ble-prov.service
 
 [Install]
 WantedBy=default.target

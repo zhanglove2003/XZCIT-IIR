@@ -301,17 +301,6 @@
   };
   function gateReasonText(s) { return GATE_REASON_TEXT[s] || s; }
 
-  /* WiFi 信号强度 → 信号格数（0-4）：经典 RSSI 分档，
-   * ≥-55 满格 / ≥-67 三格 / ≥-75 两格 / >-90 一格，采不到 0 格 */
-  function netWiFiBars(net) {
-    var sig = net.rssi != null ? net.rssi : net.signal_dbm;
-    if (typeof sig !== 'number' || !isFinite(sig)) return 0;
-    if (sig >= -55) return 4;
-    if (sig >= -67) return 3;
-    if (sig >= -75) return 2;
-    return sig > -90 ? 1 : 0;
-  }
-
   /** 概览卡片首帧前的占位：值位换成微光条，别让一屏「—」看着像坏了。
    * 一旦 status 到达就整卡还原成正常内容（次数由 _skelDone 保证只做一次）。 */
   function overviewSkeleton() {
@@ -428,11 +417,12 @@
       var v = nodes[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    // 超声波按设备看健康（不显示米数）：正常/锁存/故障
+    // 底盘无新鲜状态时，不能将缺失的测距判为传感器故障。
     var usd = st.drive_safety && st.drive_safety.ultrasonic;
+    var usOffline = ch.state !== 'fresh';
     var usBad = !!usd && (usd.latched || !usd.ok);
-    setB($('ov-n-us'), !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      !usd ? null : !usBad);
+    setB($('ov-n-us'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
+      usOffline ? false : !usd ? null : !usBad);
 
     // 主机/网络原始转储卡已撤（调试信息不上操作界面）
 
@@ -460,7 +450,9 @@
         detail: bat.text || '' });
     }
     var usd = st.drive_safety && st.drive_safety.ultrasonic;
-    if (usd && (usd.latched || !usd.ok)) {
+    if (ch.state !== 'fresh') {
+      out.push({ ov: 'nodes', text: '超声波离线', detail: '底盘无新鲜遥测，无法获取超声波状态' });
+    } else if (usd && (usd.latched || !usd.ok)) {
       // 超声波已并入设备节点卡，异常时高亮该卡
       out.push({ ov: 'nodes', text: usd.latched ? '超声波锁存' : '超声波故障',
         detail: usd.latched ? '近距障碍触发安全门闩，需「重启超声波」恢复'
@@ -547,17 +539,10 @@
     // 网络卡：控制链路与延迟是客户端实测值；WiFi 行等实车 iw 采集器接入
     var netOn = ui.rtt != null;
     setB($('ov-net-conn'), netOn ? '在线' : '离线', netOn);
-    // 延迟行只留信号格（用户定版：格子替代 ms 数值）；格数即质量档，aria 同步
+    T($('ov-net-rtt'), netOn ? ui.rtt + ' ms' : '—');
     var net = (Store.state.status || {}).network;
     var hasWifi = net && typeof net === 'object' && net.ssid;
     midEllide($('ov-net-wifi'), hasWifi ? net.ssid : '无数据');
-    // 强度不再写 dBm 文本，改四格信号柱（实格 currentColor、空格底色）
-    var bars = hasWifi ? netWiFiBars(net) : 0;
-    document.querySelectorAll('#ov-net-sig rect').forEach(function (r, i) {
-      r.classList.toggle('on', i < bars);
-    });
-    var sig = $('ov-net-sig');
-    if (sig) sig.setAttribute('aria-label', '链路信号 ' + bars + '/4 格');
     renderVerdict(Store.state.status);
   }
 
@@ -589,12 +574,13 @@
     // 喇叭/矩阵麦克风按 status.audio 看设备在位性，无后台服务不提供重启；
     // 超声波不再显示米数，距离只在安全门内部生效）
     var usd = ds.ultrasonic;
-    setB($('sn-us-st'), !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      !usd ? null : (usd.latched || !usd.ok) ? false : true);
+    var usOffline = !st.chassis || st.chassis.state !== 'fresh';
+    setB($('sn-us-st'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
+      usOffline ? false : !usd ? null : (usd.latched || !usd.ok) ? false : true);
     var usDist = (st.chassis && typeof st.chassis.ultrasonic_m === 'number')
       ? st.chassis.ultrasonic_m
       : (usd && typeof usd.distance_m === 'number' ? usd.distance_m : null);
-    T($('sn-us-dist'), usDist !== null ? num(usDist, 2, ' m') : (!usd ? '—' : usd.ok ? '无回波' : '—'));
+    T($('sn-us-dist'), usOffline ? '—' : usDist !== null ? num(usDist, 2, ' m') : (!usd ? '—' : usd.ok ? '无回波' : '—'));
     [['sn-cam-st', 'camera_node'], ['sn-lidar-st', 'lidar_node'],
      ['sn-ch-st', 'chassis_status_node']].forEach(function (pair) {
       var v = (st.nodes || {})[pair[1]];

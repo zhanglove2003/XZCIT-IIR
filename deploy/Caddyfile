@@ -9,15 +9,7 @@
     }
 }
 
-# Public HTTPS entry. The listen port is IIR_WEB_PORT (default 8443, Caddy's
-# externally-facing port); IIR_FORCE_HTTPS (=1/0, written by PUT /api/settings/web)
-# gates the plain-HTTP redirect below. Web-Next itself always binds 127.0.0.1:8088.
-# 对外 HTTPS 入口。监听端口为 IIR_WEB_PORT（默认 8443，即 Caddy 对外端口）；
-# IIR_FORCE_HTTPS（=1/0，由 PUT /api/settings/web 写入）决定下方明文跳转是否生效。
-# Web-Next 自身始终绑定 127.0.0.1:8088。
-:{$IIR_WEB_PORT:8443} {
-    tls {$IIR_TLS_CERT} {$IIR_TLS_KEY}
-
+(iir_routes) {
     # Offline OTA management: REST, WebSocket and large package uploads.
     # 离线 OTA 管理：REST、WebSocket 与大体积升级包上传。
     request_body {
@@ -66,16 +58,17 @@
     }
 }
 
-# Plain-HTTP entry: a request to http://<board>:8080 is redirected to the TLS
-# console. The console is never served over plain HTTP because microphone
-# capture and crypto.randomUUID require a browser secure context, which only
-# HTTPS (or localhost) provides; port 80 needs root while this unit runs as the
-# board user, so 8080 is the highest-entry port available without privileges.
-# 明文 HTTP 入口：访问 http://<板卡>:8080 会重定向到 TLS 控制台。控制台绝不明文
-# 提供，因为麦克风采集与 crypto.randomUUID 需要浏览器安全上下文，只有 HTTPS
-# （或 localhost）满足；本单元以板卡用户运行，绑定 80 端口需要 root，故取无需
-# 提权的 8080 作为入口。
+# HTTPS and HTTP share routes. HTTP microphone capture is unavailable on
+# non-localhost origins; IIR_FORCE_HTTPS controls whether HTTP is redirected.
+# HTTPS 和 HTTP 共用路由。非 localhost 的 HTTP 页面不能采集电脑麦克风；
+# IIR_FORCE_HTTPS 决定 HTTP 是否跳转。
+:{$IIR_WEB_PORT:8443} {
+    tls {$IIR_TLS_CERT} {$IIR_TLS_KEY}
+    import iir_routes
+}
+
 http://:8080 {
     @force_https expression {env.IIR_FORCE_HTTPS} != "0"
-    redir @force_https {$IIR_LAN_DOMAIN}:{$IIR_WEB_PORT:8443}{uri} 308
+    redir @force_https https://{$IIR_LAN_DOMAIN}:{$IIR_WEB_PORT:8443}{uri} 308
+    import iir_routes
 }

@@ -53,7 +53,11 @@ def _build_encoder_commands(rotation, url):
             'gst-launch-1.0', '-q', 'fdsrc', 'fd=0', 'do-timestamp=true',
             # Set the JPEG feed rate before the parser negotiates its output caps.
             # 在 JPEG 解析器协商输出格式前声明输入帧率。
-            '!', 'image/jpeg,framerate=10/1', '!', 'jpegparse', '!', 'mppjpegdec',
+            # Decode the camera's 4:2:2 MJPEG in software; its frames do not
+            # produce output with this board's MPP JPEG decoder. H.264 stays on MPP.
+            # 当前相机的 4:2:2 MJPEG 无法由本机 MPP 解码器输出；H.264 编码仍使用 MPP。
+            '!', 'image/jpeg,framerate=10/1', '!', 'jpegparse', '!', 'jpegdec',
+            '!', 'videoconvert', '!', 'video/x-raw,format=NV12',
             *gst_parts,
             '!', 'mpph264enc', 'profile=baseline', 'gop=10', 'bps=1600000',
             '!', 'h264parse', '!', 'rtspclientsink', 'protocols=tcp',

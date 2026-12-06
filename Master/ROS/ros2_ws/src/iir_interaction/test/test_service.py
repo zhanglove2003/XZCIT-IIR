@@ -32,6 +32,34 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post('/sessions', headers=self.auth, json={'owner': owner, 'mode': 'intercom'})
             self.assertEqual(response.status, 200 if owner == 'a' else 409)
 
+    async def test_microphone_mute_controls_configured_source(self):
+        from unittest.mock import patch, AsyncMock
+        import subprocess
+        with patch.dict('os.environ', {'IIR_ASR_SOURCE': 'robot-mic'}):
+            with patch('iir_interaction.service.asyncio.create_subprocess_exec', new_callable=AsyncMock) as command:
+                process = command.return_value
+                process.communicate = AsyncMock(return_value=(b'', b''))
+                process.returncode = 0
+                response = await self.client.put('/microphone', headers=self.auth, json={'muted': True})
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {'muted': True})
+                command.assert_awaited_once_with('pactl', 'set-source-mute', 'robot-mic', '1', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    async def test_microphone_mute_reports_missing_source(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ', {'IIR_ASR_SOURCE': ''}):
+            response = await self.client.put('/microphone', headers=self.auth, json={'muted': True})
+            self.assertEqual(response.status, 503)
+
+    async def test_microphone_status_returns_actual_source_mute_state(self):
+        from unittest.mock import patch, AsyncMock
+        with patch.dict('os.environ', {'IIR_ASR_SOURCE': 'robot-mic'}):
+            with patch('iir_interaction.service.asyncio.create_subprocess_exec', new_callable=AsyncMock) as command:
+                command.return_value.communicate = AsyncMock(return_value=(b'Mute: yes\n', b''))
+                command.return_value.returncode = 0
+                response = await self.client.get('/microphone', headers=self.auth)
+                self.assertEqual(await response.json(), {'muted': True})
+
 class ProcessTests(unittest.IsolatedAsyncioTestCase):
     async def test_exit_releases_reservation_and_records_failure(self):
         import asyncio
@@ -75,6 +103,7 @@ class OfferTests(unittest.IsolatedAsyncioTestCase):
             return web.Response(status=204)
         app = web.Application()
         app.router.add_post('/platform_voice/whip', offer)
+        app.router.add_post('/robot_mic/whep', offer)
         app.router.add_delete('/resource/1', remove)
         self.media = TestServer(app)
         await self.media.start_server()
@@ -121,6 +150,28 @@ class OfferTests(unittest.IsolatedAsyncioTestCase):
         sid = (await r.json())['session_id']
         r = await self.client.post(f'/sessions/{sid}/activate', headers=self.auth, json={'owner': 'a'})
         self.assertEqual(r.status, 409)
+
+    async def test_listening_continues_when_speech_session_closes(self):
+        r = await self.client.post('/sessions', headers=self.auth, json={'owner': 'a', 'mode': 'listen'})
+        self.assertEqual(r.status, 200)
+        listen = (await r.json())['session_id']
+        r = await self.client.post(f'/sessions/{listen}/offer', headers=self.auth,
+                                   json={'owner': 'a', 'kind': 'microphone', 'sdp': 'offer'})
+        self.assertEqual(r.status, 200)
+        r = await self.client.post('/sessions', headers=self.auth, json={'owner': 'a', 'mode': 'remote_announcement'})
+        self.assertEqual(r.status, 200)
+        speech = (await r.json())['session_id']
+        r = await self.client.post(f'/sessions/{speech}/offer', headers=self.auth,
+                                   json={'owner': 'a', 'kind': 'publish', 'sdp': 'offer'})
+        self.assertEqual(r.status, 200)
+        r = await self.client.post(f'/sessions/{speech}/activate', headers=self.auth, json={'owner': 'a'})
+        self.assertEqual(r.status, 200)
+        r = await self.client.delete(f'/sessions/{speech}?owner=a', headers=self.auth)
+        self.assertEqual(r.status, 200)
+        r = await self.client.get('/status', headers=self.auth)
+        status = await r.json()
+        self.assertEqual(status['sessions'][listen]['state'], 'active')
+        self.assertIsNone(status['owner'])
 
 class SpeechTests(unittest.IsolatedAsyncioTestCase):
     async def test_sos_failed_speech_keeps_reservation_until_clear(self):

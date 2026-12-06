@@ -158,7 +158,8 @@
 | 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |
 | --- | --- | --- | --- | --- |
 | `ROS_LOCALHOST_ONLY` | 所有 ROS 2 节点（DDS 发现域） | 未设置（ROS 默认跨主机发现） | 多车同 LAN 必须（守护写入 `1`） | 无 |
-| `IIR_CAMERA_DEVICE` | run-nav.sh → camera_node `device` 参数 | `run-nav.sh` 内置默认（历史 by-id） | 否（换摄像头时建议 `/dev/iir_camera`） | 无 |
+| `IIR_CAMERA_DEVICE` | run-camera.sh → camera_node `device` 参数 | `run-camera.sh` 内置默认（历史 by-id） | 否（`auto` 在只有一台 USB 摄像头时自动选择；多台时需指定路径） | 无 |
+| `IIR_CAMERA_WIDTH` / `IIR_CAMERA_HEIGHT` | run-camera.sh → camera_node 分辨率 | `640` / `480` | 否 | 无 |
 
 ---
 

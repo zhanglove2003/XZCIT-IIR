@@ -6,6 +6,7 @@
     var pending = new Map();
     var lateCreates = new Set();
     var audio = null;
+    var listener = null;
     var video = null;
 
     function request(action, fields) {
@@ -57,6 +58,7 @@
       if (session.stream) session.stream.getTracks().forEach(function (track) { track.stop(); });
       if (session.id) discard(session.id);
       if (type === 'audio' && audio === session) audio = null;
+      if (type === 'listen' && listener === session) listener = null;
       if (type === 'video' && video === session) video = null;
       options.onState(type, '已结束');
     }
@@ -112,7 +114,7 @@
         if (!session.cancelled && peer.connectionState === 'connected') {
           var expected = (session.mode === 'intercom' && session.capture) ? 2 : 1;
           if ((session.type === 'video' || !session.capture || session.activated) && session.peers.length === expected && session.peers.every(function (p) { return p.connectionState === 'connected'; })) {
-            options.onState(session.type === 'video' ? 'camera' : 'audio', '媒体已连接');
+            options.onState(session.type === 'video' ? 'camera' : session.type === 'listen' ? 'listen' : 'audio', '媒体已连接');
           }
         }
         if (!session.cancelled && peer.connectionState === 'failed') {
@@ -137,12 +139,13 @@
     }
 
     async function start(type, mode, capture) {
-      if (capture && !window.isSecureContext) throw new Error('麦克风采集需要 HTTPS 安全上下文');
+      if (capture && !window.isSecureContext) throw new Error('麦克风采集需要 HTTPS 或本机 localhost 安全上下文');
       if (!window.RTCPeerConnection) throw new Error('浏览器不支持音视频连接');
       if (type === 'audio' && audio) stop(audio, 'audio');
+      if (type === 'listen' && listener) return;
       if (type === 'video' && video) throw new Error('会话已存在');
       var session = { type: type, mode: mode, capture: !!capture, activated: false, cancelled: false, peers: [], iceCancels: new Set(), stream: null, id: null, poll: null };
-      if (type === 'audio') audio = session; else video = session;
+      if (type === 'audio') audio = session; else if (type === 'listen') listener = session; else video = session;
       options.onState(type, '正在连接');
       try {
         if (capture) {
@@ -155,7 +158,7 @@
         session.id = created.session_id;
         if (session.cancelled) { discard(session.id); return; }
         if (capture) await connect(session, 'publish');
-        if (!session.cancelled && mode === 'intercom') await connect(session, 'microphone');
+        if (!session.cancelled && (mode === 'intercom' || mode === 'listen')) await connect(session, 'microphone');
         if (!session.cancelled && mode === 'video') await connect(session, 'camera');
         if (!session.cancelled && type === 'audio') {
           var checking = false;
@@ -178,7 +181,7 @@
       }
     }
 
-    function stopAll() { stop(audio, 'audio'); stop(video, 'video'); }
+    function stopAll() { stop(audio, 'audio'); stop(listener, 'listen'); stop(video, 'video'); }
     C.Store.on('ws_close', function () {
       stopAll();
       pending.forEach(function (entry) { window.clearTimeout(entry.timer); entry.reject(new Error('控制连接已断开')); });
@@ -188,7 +191,9 @@
     C.Store.on('auth', function (result) { if (!result.ok) stopAll(); });
     return {
       startAudio: function (mode) { return start('audio', mode, true); },
-      startListen: function () { return start('audio', 'intercom', false); },
+      startListen: function () { return start('listen', 'listen', false); },
+      setMicrophoneMuted: function (muted) { return request('microphone', { muted: muted }); },
+      microphoneStatus: function () { return request('microphone_status', {}); },
       startVideo: function () { return start('video', 'video', false); },
       stopAudio: function () { stop(audio, 'audio'); },
       stopVideo: function () { stop(video, 'video'); },

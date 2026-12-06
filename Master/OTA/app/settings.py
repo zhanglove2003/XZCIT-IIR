@@ -26,6 +26,7 @@ class Settings:
     chassis_type: str = 'DIFF'
     host_arch: str = 'aarch64'
     admin_token: str = ''
+    password_sha256: str = ''
     telemetry_url: str = 'http://127.0.0.1:8089/internal/ota/state'
     root: Path = Path('/opt/iir')
     # Serial devices: single-cable Orange Pi wiring uses /dev/iir_chassis for both
@@ -68,6 +69,7 @@ class Settings:
                 os.environ.get('IIR_ADMIN_TOKEN', '').strip()
                 or os.environ.get('IIR_OTA_ADMIN_TOKEN', '').strip()
             ),
+            password_sha256=os.environ.get('OPI_WEB_PASSWORD_SHA256', ''),
             telemetry_url=os.environ.get('IIR_OTA_TELEMETRY_URL', 'http://127.0.0.1:8089/internal/ota/state'),
             root=Path(os.environ.get('IIR_OTA_ROOT', '/opt/iir')),
             flash_device=flash_device,

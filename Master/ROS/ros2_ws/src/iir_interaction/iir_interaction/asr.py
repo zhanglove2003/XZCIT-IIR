@@ -157,6 +157,20 @@ def _deliver_reply(event, token):
                      ensure_ascii=False), flush=True)
 
 
+def recognize_segment(recognizer, audio):
+    """Decode one VAD segment with the deployed streaming transducer."""
+    import numpy as np
+    from .keywords import SAMPLE_RATE, TAIL_PADDING_SECONDS
+
+    stream = recognizer.create_stream()
+    stream.accept_waveform(SAMPLE_RATE, audio)
+    stream.accept_waveform(SAMPLE_RATE, np.zeros(int(TAIL_PADDING_SECONDS * SAMPLE_RATE), dtype=np.float32))
+    stream.input_finished()
+    while recognizer.is_ready(stream):
+        recognizer.decode_stream(stream)
+    return recognizer.get_result(stream)
+
+
 def main():
     import numpy as np
     import sherpa_onnx
@@ -164,7 +178,7 @@ def main():
 
     env = os.environ
     spotter = create_spotter(env)
-    recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+    recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
         encoder=env['IIR_ASR_ENCODER'], decoder=env['IIR_ASR_DECODER'],
         joiner=env['IIR_ASR_JOINER'], tokens=env['IIR_ASR_TOKENS'],
         num_threads=2, sample_rate=16000, feature_dim=80)
@@ -201,11 +215,8 @@ def main():
             keyword_started = time.monotonic()
             keyword = detect_keyword(spotter, np.concatenate([pre_roll, audio]))
             keyword_ms = round((time.monotonic() - keyword_started) * 1000)
-            stream = recognizer.create_stream()
-            stream.accept_waveform(16000, audio)
             started = time.monotonic()
-            recognizer.decode_stream(stream)
-            raw_text = stream.result.text
+            raw_text = recognize_segment(recognizer, audio)
             text = raw_text.replace(' ', '')
             event = session.handle(text, keyword)
             print(json.dumps({'event': 'asr_result', 'text': raw_text,

@@ -100,7 +100,7 @@ try {
           <article class="card" data-card data-ov="net">
             <h3>网络</h3>
             <div class="kv"><span>控制链路</span><b id="ov-net-conn">—</b></div>
-            <div class="kv"><span>延迟</span><svg class="sig" id="ov-net-sig" role="img" viewBox="0 0 16 16" aria-label="信号强度"><rect x="0" y="10" width="3" height="6" rx="1"/><rect x="4.3" y="7" width="3" height="9" rx="1"/><rect x="8.6" y="4" width="3" height="12" rx="1"/><rect x="12.9" y="1" width="3" height="15" rx="1"/></svg></div>
+            <div class="kv"><span>延迟</span><b class="mono" id="ov-net-rtt">—</b></div>
             <div class="kv"><span>WiFi</span><b id="ov-net-wifi">无数据</b></div>
           </article>
           <article class="card" data-card data-ov="sys">
@@ -156,11 +156,10 @@ try {
           <div class="ctl-pane" id="ctl-pane-manual" role="tabpanel" aria-labelledby="ctl-tab-manual">
           <article class="card" data-card>
             <h3>实时音频</h3>
-            <p>双向对讲与远程喊话经 PulseAudio AEC 运行；喇叭测试与音量可在「传感器设置」中操作。</p>
+            <p>按住说话，松开停止发送。电脑麦克风需要安全上下文（HTTPS 或本机 localhost）。</p>
             <div class="btn-row">
-              <button id="interaction-listen" class="btn ghost" type="button">监听麦克风</button>
-              <button id="interaction-announcement" class="btn ghost" type="button">远程喊话</button>
-              <button id="interaction-audio-stop" class="btn ghost" type="button">结束音频</button>
+              <button id="interaction-talk" class="btn ghost" type="button">按住对讲</button>
+              <button id="interaction-mute" class="btn ghost" type="button" aria-pressed="false" disabled>静音小车麦克风</button>
               <span id="interaction-audio-status" role="status">未连接</span>
             </div>
             <audio id="interaction-audio" autoplay></audio>
@@ -212,6 +211,8 @@ try {
                   <h3>相机</h3>
                   <div class="kv"><span>状态</span><b id="sn-cam-st">—</b></div>
                   <button id="btn-sn-cam" class="btn ghost wide" type="button">重启相机</button>
+                  <button id="btn-camera-address" class="btn ghost wide" type="button" aria-expanded="false">显示推流地址</button>
+                  <p id="camera-address" class="mono" hidden></p>
                 </article>
                 <article class="card" data-card>
                   <h3>雷达</h3>
@@ -295,6 +296,7 @@ try {
             <div class="map-grid">
               <article class="card map-card" data-card>
                 <div class="map-toolbar">
+                  <button id="m-record" class="btn ghost" type="button" aria-pressed="false" disabled>地图录入</button>
                   <button id="m-nav" class="btn ghost" type="button">导航选点</button>
                   <button id="m-way" class="btn ghost" type="button">录入航点</button>
                   <button id="m-clear" class="btn ghost" type="button">清空</button>

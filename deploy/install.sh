@@ -128,6 +128,8 @@ systemctl --user enable --now iir-ota-agent.service
 # 显式启用核心常驻服务，使首装无需等待 iir.target 激活即可启动 Web/媒体栈；
 # 仅 enable（不 --now）且单条失败容错，避免外设缺失中断安装。
 systemctl --user enable iir-gateway.service iir-web.service iir-web-bridge.service iir-https.service iir-mediamtx.service || true
+install -D -m 0644 "$IIR_DEPLOY_DIR/sounds/boot-greeting.wav" "$HOME/.local/share/iir/boot-greeting.wav"
+systemctl --user enable iir-boot-greeting.service
 # Check systemd --user linger for cold-boot startup without interactive login; try enabling or print sudo hint.
 # 检查 systemd --user linger 状态以确保无登录冷启动；未开启时尝试开启或输出 sudo 开启提示。
 linger_state=$(loginctl show-user "$target_user" -p Linger 2>/dev/null | awk -F= '/^Linger=/{print $2}' || true)

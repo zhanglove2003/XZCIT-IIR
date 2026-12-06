@@ -216,3 +216,53 @@ test('publishing connection sends activation before microphone offer', async () 
   f.client.stopAudio();
   f.reply(f.sent[4], {});
 });
+
+test('release during microphone permission never starts publishing', async () => {
+  const f = fixture();
+  let grant;
+  f.window.navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { grant = resolve; });
+  const start = f.client.startAudio('remote_announcement');
+  f.client.stopAudio();
+  grant({ getTracks: () => f.tracks });
+  await start;
+  assert.equal(f.tracks[0].stopped, true);
+  assert.equal(f.sent.length, 0);
+});
+
+test('receiving the robot microphone uses a receive-only session', async () => {
+  const f = fixture();
+  const start = f.client.startListen();
+  const mode = f.sent[0].mode;
+  f.client.stopAll();
+  f.reply(f.sent[0], { session_id: 'listen-session' });
+  await f.tick();
+  f.reply(f.sent[1], {});
+  await start;
+  assert.equal(mode, 'listen');
+});
+
+test('releasing speech leaves the robot microphone connection open', async () => {
+  const f = fixture();
+  const listen = f.client.startListen();
+  f.reply(f.sent[0], { session_id: 'listen-session' });
+  await f.tick();
+  f.reply(f.sent[1], { type: 'answer', sdp: 'listen-answer' });
+  await listen;
+  const speech = f.client.startAudio('remote_announcement');
+  await f.tick();
+  f.reply(f.sent[2], { session_id: 'speech-session' });
+  await f.tick();
+  f.reply(f.sent[3], { type: 'answer', sdp: 'speech-answer' });
+  await f.tick();
+  f.peers[1].connected();
+  await f.tick();
+  f.reply(f.sent[4], {});
+  await speech;
+  f.client.stopAudio();
+  assert.equal(f.tracks[0].stopped, true);
+  assert.equal(f.peers[1].closed, true);
+  assert.equal(f.peers[0].closed, undefined);
+  f.reply(f.sent[5], {});
+  f.client.stopAll();
+  f.reply(f.sent[6], {});
+});

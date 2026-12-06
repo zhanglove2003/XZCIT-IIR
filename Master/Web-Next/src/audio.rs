@@ -12,6 +12,7 @@
 //! 安全边界：读取失败就回退 `Value::Null`，不 panic、不拖累 20Hz 的
 //! tick_task；采集在 spawn_blocking 阻塞线程里跑。
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -165,8 +166,30 @@ fn classify_pcm(name: &str) -> Option<(u32, bool)> {
 }
 
 /// 判断指定声卡是否为外置 USB 麦克风/阵列麦（排除板载 es8388 与 USB 摄像头空音频节点）。
-fn is_usb_mic_card(card: u32, es_card: Option<u32>, cards: &[(u32, String)]) -> bool {
+fn is_usb_mic_card(
+    card: u32,
+    es_card: Option<u32>,
+    cards: &[(u32, String)],
+    sys_class: &Path,
+) -> bool {
+    let sound_device =
+        std::fs::canonicalize(sys_class.join(format!("sound/card{card}/device"))).ok();
+    let camera_audio = sound_device
+        .as_deref()
+        .and_then(Path::parent)
+        .is_some_and(|parent| {
+            std::fs::read_dir(sys_class.join("video4linux")).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    std::fs::canonicalize(entry.path().join("device"))
+                        .ok()
+                        .as_deref()
+                        .and_then(Path::parent)
+                        == Some(parent)
+                })
+            })
+        });
     Some(card) != es_card
+        && !camera_audio
         && cards.iter().any(|(c, line)| {
             *c == card
                 && !line.contains("webcam")
@@ -186,7 +209,7 @@ fn select_capture_device(
 
     if let Some(&(card, dev)) = pcms
         .iter()
-        .find(|&&(card, _)| is_usb_mic_card(card, es_card, cards))
+        .find(|&&(card, _)| is_usb_mic_card(card, es_card, cards, Path::new("/sys/class")))
     {
         return Some(CaptureTarget {
             card,
@@ -234,7 +257,7 @@ fn collect() -> Value {
             }
         } else if is_es {
             mic_board = true;
-        } else if is_usb_mic_card(card, es, &cards) {
+        } else if is_usb_mic_card(card, es, &cards, Path::new("/sys/class")) {
             mic_usb = true;
         }
     }
@@ -318,9 +341,39 @@ mod tests {
         assert_eq!(select_capture_device(&cards, &[(3, 0)], Some(2)), None);
         assert_eq!(select_capture_device(&cards, &[(2, 0)], Some(2)), None);
         assert_eq!(select_capture_device(&cards, &[], Some(2)), None);
-        assert!(is_usb_mic_card(4, Some(2), &cards));
-        assert!(!is_usb_mic_card(3, Some(2), &cards));
-        assert!(!is_usb_mic_card(2, Some(2), &cards));
+        assert!(is_usb_mic_card(4, Some(2), &cards, Path::new("/sys/class")));
+        assert!(!is_usb_mic_card(
+            3,
+            Some(2),
+            &cards,
+            Path::new("/sys/class")
+        ));
+        assert!(!is_usb_mic_card(
+            2,
+            Some(2),
+            &cards,
+            Path::new("/sys/class")
+        ));
+    }
+
+    #[test]
+    fn usb_camera_audio_is_not_a_matrix_microphone() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("wbnext-camera-audio-{}", std::process::id()));
+        let sound = root.join("class/sound/card3");
+        let video = root.join("class/video4linux/video0");
+        let usb = root.join("devices/usb/5-1");
+        std::fs::create_dir_all(&sound).unwrap();
+        std::fs::create_dir_all(&video).unwrap();
+        std::fs::create_dir_all(usb.join("5-1:1.2")).unwrap();
+        std::fs::create_dir_all(usb.join("5-1:1.0")).unwrap();
+        symlink(usb.join("5-1:1.2"), sound.join("device")).unwrap();
+        symlink(usb.join("5-1:1.0"), video.join("device")).unwrap();
+        let cards = vec![(3, "3 [DH1080P]: USB-Audio - DH-1080P".to_ascii_lowercase())];
+        assert!(!is_usb_mic_card(3, None, &cards, &root.join("class")));
+        std::fs::remove_file(video.join("device")).unwrap();
+        assert!(is_usb_mic_card(3, None, &cards, &root.join("class")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,5 +1,4 @@
 import json
-import math
 import os
 import re
 from pathlib import Path
@@ -11,6 +10,20 @@ DEPLOY = Path(__file__).resolve().parents[1]
 
 
 class DeploymentTest(unittest.TestCase):
+    def test_camera_stream_allows_anonymous_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'media.json'
+            env = os.environ | {'IIR_MEDIA_AUTH_SECRET': 'test-token',
+                                'IIR_CAMERA_UPSTREAM': '',
+                                'IIR_MEDIAMTX_CONFIG': str(target)}
+            subprocess.run(['python3', str(DEPLOY / 'mediamtx/render.py')], env=env, check=True)
+            config = json.loads(target.read_text())
+            self.assertEqual(config['rtspAddress'], ':8554')
+            public = [user for user in config['authInternalUsers']
+                      if user['user'] == 'any' and not user.get('ips')]
+            self.assertEqual(len(public), 1)
+            self.assertEqual(public[0]['permissions'], [{'action': 'read', 'path': 'camera'}])
+
     def test_mediamtx_publish_mode_exposes_camera_path(self):
         """Empty upstream means publish mode: the camera path waits for the bridge.
         空上游即发布模式：camera 路径等待内置桥推流。
@@ -56,7 +69,9 @@ class DeploymentTest(unittest.TestCase):
         self.assertIn("'libx264'", bridge)
         self.assertIn("'-tune', 'zerolatency'", bridge)
         self.assertIn("'IIR_CAMERA_ENCODER'", bridge)
-        self.assertIn("'mppjpegdec'", bridge)
+        self.assertIn("'jpegdec'", bridge)
+        self.assertIn("'videoconvert'", bridge)
+        self.assertIn("'video/x-raw,format=NV12'", bridge)
         self.assertIn("'mpph264enc'", bridge)
         self.assertIn("'rtspclientsink'", bridge)
         # Publish mode must not start while a pull-mode upstream owns the path.
@@ -79,7 +94,7 @@ class DeploymentTest(unittest.TestCase):
                             '    print("1 mic")\n'
                             'elif args == ["list", "short", "sinks"]:\n'
                             '    print("2 speaker")\n'
-                            'elif args[0] in ("set-sink-mute", "set-sink-port"):\n'
+                            'elif args[0] in ("set-source-mute", "set-sink-mute", "set-sink-port"):\n'
                             '    pass\n'
                             'else:\n'
                             '    print("called", *args, file=sys.stderr)\n'
@@ -126,7 +141,7 @@ class DeploymentTest(unittest.TestCase):
                             '    print("1 mic")\n'
                             'elif args == ["list", "short", "sinks"]:\n'
                             '    print("2 speaker")\n'
-                            'elif args[0] in ("set-sink-mute", "set-sink-port"):\n'
+                            'elif args[0] in ("set-source-mute", "set-sink-mute", "set-sink-port"):\n'
                             '    print("call", *args, file=sys.stderr)\n'
                             'else:\n'
                             '    sys.exit(2)\n')
@@ -136,9 +151,14 @@ class DeploymentTest(unittest.TestCase):
             result = subprocess.run([str(DEPLOY / 'aec.sh'), 'start'], env=env,
                                     capture_output=True)
             self.assertEqual(result.returncode, 0)
+            self.assertNotIn(b'call set-source-mute mic 0', result.stderr)
             self.assertIn(b'call set-sink-mute speaker 0', result.stderr)
             self.assertIn(b'call set-sink-port speaker analog-output-headphones',
                           result.stderr)
+            result = subprocess.run([str(DEPLOY / 'aec.sh'), 'init'], env=env,
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn(b'call set-source-mute mic 0', result.stderr)
 
     def test_aec_script_never_loads_a_software_echo_canceler(self):
         # Echo cancellation is done by the FY-SP702 microphone module (ACE+/- is
@@ -193,7 +213,7 @@ class DeploymentTest(unittest.TestCase):
                             '    print("1 mic")\n'
                             'elif args == ["list", "short", "sinks"]:\n'
                             '    print("2 speaker")\n'
-                            'elif args[0] == "set-sink-mute":\n'
+                            'elif args[0] in ("set-source-mute", "set-sink-mute"):\n'
                             '    pass\n'
                             'elif args[0] == "set-sink-port":\n'
                             '    sys.exit(1)\n'
@@ -336,7 +356,7 @@ class DeploymentTest(unittest.TestCase):
             config = json.loads(target.read_text())
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertEqual(config['webrtcAddress'], '127.0.0.1:8889')
-            self.assertEqual(config['rtspAddress'], '127.0.0.1:8554')
+            self.assertEqual(config['rtspAddress'], ':8554')
             self.assertEqual(config['paths']['camera']['source'], env['IIR_CAMERA_UPSTREAM'])
             users = config['authInternalUsers']
             self.assertEqual(users[0]['ips'], ['127.0.0.1'])
@@ -465,18 +485,11 @@ class DeploymentTest(unittest.TestCase):
                 self.assertEqual(Path(lines[0]).resolve(), expected.resolve())
                 self.assertEqual(lines[1], '-m app')
 
-    def test_shipped_keywords_cover_observed_spellings(self):
+    def test_shipped_keywords_include_double_xiaoxia_wake(self):
         lines = [line.split() for line in
                  (DEPLOY / 'kws/keywords.txt').read_text().splitlines() if line.strip()]
-        labels = [words[-1] for words in lines]
-        # wake.py maps every label back to 小巡, so a new spelling must not
-        # introduce a second wake name the ASR text path cannot match.
-        self.assertTrue(all(label.startswith('@小巡') for label in labels), labels)
-        self.assertIn('@小巡', labels)
-        self.assertIn('@小巡小巡', labels)
-        # 小能 is a distinct acoustic spelling (the ASR hears 小能小的意思);
-        # 小寻/小群 are the same token sequence as 小巡 and need no line.
-        self.assertIn(['x', 'iǎo', 'n', 'éng', '@小巡'], lines)
+        self.assertIn(['x', 'iǎo', 'x', 'ià', 'x', 'iǎo', 'x', 'ià',
+                       '@小夏小夏'], lines)
 
     def test_bridge_skips_cleanly_when_not_configured(self):
         # The legacy 8088 service owns the bridge role on the current board;
@@ -621,34 +634,8 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertIn('nav2_localization.launch.py', calls)
             self.assertIn('nav2_navigation.launch.py', calls)
             self.assertIn('max_speed:=0.25', calls)
-            camera_args = next(line.split() for line in calls.splitlines()
-                               if '--child-frame-id camera_link' in line)
-            laser_args = next(line.split() for line in calls.splitlines()
-                              if '--child-frame-id laser' in line)
-            camera_x = float(camera_args[camera_args.index('--x') + 1])
-            camera_y = float(camera_args[camera_args.index('--y') + 1])
-            camera_z = float(camera_args[camera_args.index('--z') + 1])
-            camera_roll = float(camera_args[camera_args.index('--roll') + 1])
-            camera_pitch = float(camera_args[camera_args.index('--pitch') + 1])
-            camera_yaw = float(camera_args[camera_args.index('--yaw') + 1])
-            laser_x = float(laser_args[laser_args.index('--x') + 1])
-            laser_y = float(laser_args[laser_args.index('--y') + 1])
-            laser_z = float(laser_args[laser_args.index('--z') + 1])
-            # Current measured TF: laser_x + 0.10 - camera_x = 0.405.
-            # 当前实测 TF：laser_x + 0.10 - camera_x = 0.405。
-            self.assertAlmostEqual(laser_x + 0.10 - camera_x, 0.405)
-            self.assertAlmostEqual(camera_y, laser_y)
-            # Current measured TF: camera_z - laser_z = 0.10.
-            # 当前实测 TF：camera_z - laser_z = 0.10。
-            self.assertAlmostEqual(camera_z - laser_z, 0.10)
-
-            # Current measured TF: camera x/z, roll, pitch and yaw match deployment.
-            # 当前实测 TF：相机 x/z、横滚、俯仰与偏航角与部署值一致。
-            self.assertAlmostEqual(camera_x, -0.20)
-            self.assertAlmostEqual(camera_z, 0.35)
-            self.assertAlmostEqual(camera_roll, 0.0)
-            self.assertAlmostEqual(camera_pitch, math.radians(3.0))
-            self.assertAlmostEqual(camera_yaw, 0.0)
+            self.assertNotIn('video_device:=', calls)
+            self.assertNotIn('--child-frame-id camera_link', calls)
 
     def test_chassis_nav_units_and_iir_target_contracts(self):
         """Verify iir-chassis, iir-nav, iir.target, install.sh, and health.sh contracts.
@@ -684,7 +671,7 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertIn(core, health)
         for opt in ('iir-asr.service', 'iir-aec.service', 'iir-aec-watch.service',
                     'iir-vision-rknn.service', 'iir-mediamtx.service',
-                    'iir-camera-bridge.service'):
+                    'iir-camera-bridge.service', 'iir-camera.service'):
             self.assertIn(opt, wants_line)
             self.assertNotIn(opt, req_line)
             self.assertNotIn(opt, health)
@@ -804,11 +791,10 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
         self.assertEqual(ota_default, 8090)
         self.assertEqual(webrtc_default, 8889)
 
-        # Every Caddy upstream port must be documented, plus loopback-only
-        # audio (8095) and MediaMTX RTSP (8554).
-        # 每个 Caddy 上游端口都必须记录在案，另需覆盖仅回环的音频端口与 RTSP 端口。
-        for port in (8088, 8089, 8090, 8889, 8095, 8554):
+        # Document Caddy upstreams, loopback audio and the public camera port.
+        for port in (8088, 8089, 8090, 8889, 8095):
             self.assertIn(f'127.0.0.1:{port}', port_map)
+        self.assertIn(':8554', port_map)
 
         # OTA Agent and media proxy routes must be documented in both files.
         # OTA Agent 与媒体代理路由必须在两个文件中都显式记录。

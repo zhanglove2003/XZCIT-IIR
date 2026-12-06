@@ -109,9 +109,20 @@ fn required<'a>(msg: &'a Value, field: &str) -> Result<&'a str, String> {
 fn request_spec(owner: &str, msg: &Value) -> Result<(Method, String, Value), String> {
     match required(msg, "action")? {
         "status" => Ok((Method::GET, "/status".into(), Value::Null)),
+        "microphone_status" => Ok((Method::GET, "/microphone".into(), Value::Null)),
+        "microphone" => {
+            let muted = msg
+                .get("muted")
+                .and_then(Value::as_bool)
+                .ok_or("麦克风静音状态无效")?;
+            Ok((Method::PUT, "/microphone".into(), json!({"muted": muted})))
+        }
         "create" => {
             let mode = required(msg, "mode")?;
-            if !matches!(mode, "intercom" | "remote_announcement" | "video") {
+            if !matches!(
+                mode,
+                "intercom" | "remote_announcement" | "listen" | "video"
+            ) {
                 return Err("不支持的音频或视频模式".into());
             }
             Ok((
@@ -173,7 +184,10 @@ async fn exchange(
             .client
             .request(request)
             .await
-            .map_err(|e| format!("音频服务不可用：{e}"))?;
+            .map_err(|e| ServiceError {
+                message: format!("音频服务不可用：{e}"),
+                outcome_unknown: !e.is_connect(),
+            })?;
         let status = response.status();
         let bytes = Limited::new(response.into_body(), 131072)
             .collect()
@@ -282,6 +296,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn microphone_request_requires_boolean_and_forwards_only_mute_state() {
+        let (method, path, body) = request_spec(
+            "owner",
+            &json!({"action":"microphone","muted":true,"owner":"other"}),
+        )
+        .unwrap();
+        assert_eq!(method, Method::PUT);
+        assert_eq!(path, "/microphone");
+        assert_eq!(body, json!({"muted":true}));
+        assert!(request_spec("owner", &json!({"action":"microphone","muted":"yes"})).is_err());
+    }
+
+    #[test]
+    fn receive_only_microphone_session_is_forwarded() {
+        let (_, path, body) =
+            request_spec("owner", &json!({"action":"create","mode":"listen"})).unwrap();
+        assert_eq!(path, "/sessions");
+        assert_eq!(body, json!({"owner":"owner","mode":"listen"}));
+    }
+
     fn headers(origin: Option<&str>, host: Option<&str>) -> HeaderMap {
         let mut map = HeaderMap::new();
         if let Some(o) = origin {
@@ -379,5 +414,22 @@ mod tests {
             error.message
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn unavailable_service_did_not_execute_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let service = Service {
+            token: "service-secret".into(),
+            origin: "https://robot.local".into(),
+            epoch: 0,
+            client: Client::builder(TokioExecutor::new()).build_http(),
+        };
+        let error = exchange(&service, &base, Method::POST, "/sessions", json!({}))
+            .await
+            .unwrap_err();
+        assert!(!error.outcome_unknown, "{error:?}");
     }
 }

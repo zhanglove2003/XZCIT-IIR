@@ -426,6 +426,10 @@ def test_p4_ultrasonic_bad_stops_manual_and_auto_and_needs_rearm(ch, bad):
     b.on_ultrasonic(Msg(range=r))
     c.advance(age)
     rec = b.tick()
+    if ch == 'manual':
+        assert rec.frame_kind == 'speed'
+        assert rec.decision[4] == ''
+        return
     assert rec.frame_kind == 'zero' and rec.decision[4] == reason
     assert rec.zero_issued is True and rec.serial_write_ok is True
     # 写成功 ≠ 车停住：这一拍只有"速度/PWM 全零"一次回传，就是唯一的停住证据
@@ -464,6 +468,71 @@ def test_p4_missing_sensor_evidence_defaults_to_stop():
     assert rec.frame == encode_baseline_zero_frame()
 
 
+def test_web_manual_runtime_ignores_missing_sensors_but_license_still_stops():
+    c = Clock()
+    port = FakeRealPort()
+    b = armed(bridge(c, port=port, ultra=None, scan=False), c)
+    b.on_command('manual', twist(0.2, 0.0))
+    assert b.tick().frame_kind == 'speed'
+    c.advance(mg.LICENSE_TIMEOUT_S + 0.01)
+    rec = b.tick()
+    assert rec.frame_kind == 'zero'
+    assert rec.decision[4] == 'license_expired'
+
+
+def test_web_manual_runtime_blocks_fresh_near_obstacles():
+    c = Clock()
+    port = FakeRealPort()
+    b = armed(bridge(c, port=port, ultra=0.03), c)
+    b.on_command('manual', twist(0.2, 0.0))
+    rec = b.tick(scan=fresh_scan(c))
+    assert rec.frame_kind == 'zero'
+    assert rec.decision[4] == 'ultrasonic_obstacle'
+    assert not b.guard.stopped
+    idle = b.tick()
+    assert idle.decision[4] == 'no_demand'
+    assert not b.guard.stopped
+    # 近距阻挡本身不永久锁住反方向手动命令。
+    b.on_command('manual', twist(0.0, 0.2))
+    rec = b.tick(ultrasonic=Msg(range=0.30), scan=fresh_scan(c))
+    assert rec.frame_kind == 'speed'
+
+
+def test_idle_missing_sensors_then_manual_while_sensors_remain_missing():
+    c = Clock()
+    port = FakeRealPort()
+    b = armed(bridge(c, port=port, ultra=None, scan=False), c)
+    idle = b.tick()
+    assert idle.frame_kind == 'zero'
+    assert idle.decision[4] == 'no_demand'
+    assert not b.guard.stopped
+    b.on_command('manual', twist(0.2, 0.0))
+    moving = b.tick()
+    assert moving.frame_kind == 'speed'
+    assert moving.decision[:4] == (0.2, 0.0, 0.0, 'manual')
+    assert b._ultra == (None, None)
+    assert b._scan == (None, None)
+
+
+@pytest.mark.parametrize('vx,vz,blocked', [
+    (-0.2, 0.0, False),
+    (0.0, 0.2, False),
+    (0.2, 0.0, True),
+    (0.2, 0.2, True),
+])
+def test_front_ultrasonic_obstacle_only_blocks_forward_manual(vx, vz, blocked):
+    c = Clock()
+    g = pure_armed(c)
+    g.on_command('manual', vx, 0.0, vz)
+    g.set_manual_hold(True)
+    out = g.decide_step(ultrasonic_range=0.03, ultrasonic_age_s=0.0)
+    if blocked:
+        assert out[4] == 'ultrasonic_obstacle'
+    else:
+        assert out[:4] == (vx, 0.0, vz, 'manual')
+        assert out[4] == ''
+
+
 def test_p4_scan_stale_by_header_stamp_then_rearm_required():
     c = Clock()
     port = FakeRealPort()
@@ -494,6 +563,43 @@ def test_p4_scan_frame_age_grows_between_frames():
     assert g.decide(ultrasonic='ok')[3] == 'auto'
     c.advance(0.31)
     assert g.decide(ultrasonic='ok') == (0.0, 0.0, 0.0, None, 'scan_stale')
+
+
+def test_manual_ignores_missing_or_stale_sensors_but_keeps_license_gate():
+    c = Clock()
+    g = pure_armed(c)
+    g.on_command('manual', 0.2, 0.0, 0.0)
+    g.set_manual_hold(True)
+    g.on_scan(None, None)
+    out = g.decide_step(ultrasonic_range=None, ultrasonic_age_s=None)
+    assert out[:4] == (0.2, 0.0, 0.0, 'manual')
+    assert out[4] == '' and not g.stopped
+    c.advance(mg.LICENSE_TIMEOUT_S + 0.01)
+    out = g.decide_step(ultrasonic_range=None, ultrasonic_age_s=None)
+    assert out[4] == 'license_expired' and g.stopped
+
+
+def test_manual_known_close_lidar_obstacle_blocks():
+    c = Clock()
+    g = pure_armed(c)
+    g.on_command('manual', 0.2, 0.0, 0.0)
+    g.set_manual_hold(True)
+    sc = fresh_scan(c)
+    sc.ranges = [0.2] * sc.n
+    g.on_scan(sc, c())
+    out = g.decide_step(ultrasonic_range=None, ultrasonic_age_s=None)
+    assert out[4] == 'scan_obstacle'
+    assert not g.stopped
+
+
+def test_manual_known_close_ultrasonic_obstacle_blocks():
+    c = Clock()
+    g = pure_armed(c)
+    g.on_command('manual', 0.2, 0.0, 0.0)
+    g.set_manual_hold(True)
+    out = g.decide_step(ultrasonic_range=0.03, ultrasonic_age_s=0.0)
+    assert out[4] == 'ultrasonic_obstacle'
+    assert not g.stopped
 
 
 def test_p4_zero_stamp_means_no_evidence():
@@ -553,7 +659,10 @@ def test_p5_each_of_four_channels_gets_direction_check():
         g = pure_armed(c, scan)
         g.on_command(ch, 0.2, 0, 0)
         g.set_manual_hold(ch == 'manual')
-        assert g.decide(ultrasonic='ok')[4] == 'scan_blocked', ch
+        if ch == 'manual':
+            assert g.decide(ultrasonic='ok')[4] == ''
+        else:
+            assert g.decide(ultrasonic='ok')[4] == 'scan_blocked'
 
 
 def test_p5_all_inf_sector_counts_as_nothing_visible():

@@ -62,6 +62,9 @@ def test_guard_receives_best_effort_scan_and_stops_when_it_stales():
 
         time.sleep(0.35)
         bridge.on_ultrasonic(Range(range=1.0))
+        assert bridge.tick_record_only().decision[4] == 'no_demand'
+        assert not bridge.guard.stopped
+        bridge.on_command('auto', (0.2, 0.0, 0.0))
         assert bridge.tick_record_only().decision[4] == 'scan_stale'
         assert bridge.guard.stopped
     finally:

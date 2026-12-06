@@ -103,9 +103,9 @@
     state.interaction = C.Interaction.create({
       onState: function (kind, message) {
         if (kind === 'error') { toast(message, 'bad'); return; }
-        if (kind === 'audio' || kind === 'publish' || kind === 'microphone') {
+        if (kind === 'audio' || kind === 'listen' || kind === 'publish' || kind === 'microphone') {
           $('interaction-audio-status').textContent = message;
-          if (kind === 'audio' && message === '已结束') $('interaction-audio').srcObject = null;
+          if (kind === 'listen' && message === '已结束') $('interaction-audio').srcObject = null;
         }
         if (kind === 'video' || kind === 'camera') {
           $('interaction-video-status').textContent = message;
@@ -126,23 +126,88 @@
         element.play().catch(function (error) { toast(error.message, 'bad'); });
       },
     });
-    function startAudio(mode) {
-      if (!requireAuth('实时音频')) return;
-      state.interaction.startAudio(mode).catch(function (error) { toast(error.message, 'bad'); });
+    var talk = $('interaction-talk');
+    var held = false;
+    function pressTalk() {
+      if (held || !requireAuth('对讲')) return;
+      held = true;
+      talk.classList.toggle('active', true);
+      T(talk, '松开停止');
+      state.interaction.startAudio('remote_announcement').catch(function (error) { releaseTalk(); toast(error.message, 'bad'); });
     }
-    $('interaction-listen').addEventListener('click', function () {
-      if (!requireAuth('监听麦克风')) return;
-      state.interaction.startListen().catch(function (error) { toast(error.message, 'bad'); });
+    function releaseTalk() {
+      if (!held) return;
+      held = false;
+      talk.classList.toggle('active', false);
+      T(talk, '按住对讲');
+      state.interaction.stopAudio();
+    }
+    talk.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      talk.setPointerCapture(event.pointerId);
+      pressTalk();
     });
-    $('interaction-announcement').addEventListener('click', function () { startAudio('remote_announcement'); });
-    $('interaction-audio-stop').addEventListener('click', function () { state.interaction.stopAudio(); });
-    document.addEventListener('visibilitychange', function () { if (document.hidden) state.interaction.stopAll(); });
+    talk.addEventListener('pointerup', releaseTalk);
+    talk.addEventListener('pointercancel', releaseTalk);
+    talk.addEventListener('lostpointercapture', releaseTalk);
+    talk.addEventListener('keydown', function (event) {
+      if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); pressTalk(); }
+    });
+    talk.addEventListener('keyup', function (event) {
+      if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); releaseTalk(); }
+    });
+    talk.addEventListener('blur', releaseTalk);
+
+    var mute = $('interaction-mute');
+    Store.on('auth', function (result) {
+      state.microphoneMuted = null;
+      mute.disabled = true;
+      if (result.ok && Store.state.ui.page === 'control') startListening();
+    });
+    Store.on('ws_close', function () { state.microphoneMuted = null; mute.disabled = true; });
+    mute.addEventListener('click', function () {
+      if (!requireAuth('小车麦克风')) return;
+      mute.disabled = true;
+      state.interaction.setMicrophoneMuted(!state.microphoneMuted).then(showMicrophone).catch(function (error) {
+        toast(error.message, 'bad');
+        state.microphoneMuted = null;
+      });
+    });
+
+    $('btn-camera-address').addEventListener('click', function () {
+      var el = $('camera-address');
+      el.hidden = !el.hidden;
+      T(el, 'rtsp://' + window.location.hostname + ':8554/camera');
+      this.setAttribute('aria-expanded', el.hidden ? 'false' : 'true');
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { releaseTalk(); state.interaction.stopAll(); }
+      else if (Store.state.ui.authed && Store.state.ui.page === 'control') startListening();
+    });
+  }
+
+  function showMicrophone(result) {
+    state.microphoneMuted = result.muted;
+    var mute = $('interaction-mute');
+    mute.setAttribute('aria-pressed', result.muted ? 'true' : 'false');
+    T(mute, result.muted ? '开启小车麦克风' : '静音小车麦克风');
+    mute.disabled = false;
+  }
+
+  function startListening() {
+    state.interaction.microphoneStatus().then(function (result) {
+      if (Store.state.ui.page !== 'control' || !Store.state.ui.authed || document.hidden) return;
+      showMicrophone(result);
+      return state.interaction.startListen();
+    }).catch(function (error) { T($('interaction-audio-status'), error.message); });
   }
 
   A.Audio = {
     syncSpkFill: syncSpkFill,
     applyMicSnapshot: applyMicSnapshot,
     renderMic: renderMic,
+    startListening: startListening,
     bind: bindInteraction,
   };
 })();

@@ -1,4 +1,6 @@
 # Gateway runtime dependencies for the XZCIT-IIR WP4 inspection chain.
 # XZCIT-IIR WP4 巡检链路的网关运行时依赖。
 fastapi>=0.110
+# FastAPI telemetry uses positional get_logger arguments, removed in 1.46.
+opentelemetry-api<1.46
 uvicorn[standard]>=0.29

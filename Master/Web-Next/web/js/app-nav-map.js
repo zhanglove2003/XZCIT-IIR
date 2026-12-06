@@ -66,6 +66,41 @@
   }
 
   function bindMap() {
+    var record = $('m-record');
+    var recording = false;
+    function recordState(value) {
+      recording = value === 'recording';
+      T(record, recording ? '结束录入并保存' : '地图录入');
+      record.setAttribute('aria-pressed', recording ? 'true' : 'false');
+    }
+    function mappingRequest(method, path) {
+      return fetch(path, { method: method, headers: {
+        Authorization: 'Bearer ' + Store.getToken(),
+      } }).then(function (response) {
+        return response.json().then(function (body) {
+          if (!response.ok) throw new Error(body.message || body.error || '地图录入请求失败');
+          return body;
+        });
+      });
+    }
+    Store.on('auth', function (result) {
+      record.disabled = true;
+      if (!result.ok) return;
+      mappingRequest('GET', '/api/mapping').then(function (body) {
+        recordState(body.state);
+        record.disabled = false;
+      }).catch(function (error) { toast(error.message, 'bad'); });
+    });
+    record.addEventListener('click', function () {
+      if (!requireAuth('地图录入')) return;
+      record.disabled = true;
+      mappingRequest('POST', recording ? '/api/mapping/stop' : '/api/mapping/start')
+        .then(function (body) {
+          recordState(body.state);
+          toast(body.map ? '地图已保存：' + body.map : '地图录入已开始', 'ok');
+        }).catch(function (error) { toast(error.message, 'bad'); })
+        .finally(function () { record.disabled = false; });
+    });
     $('m-nav').addEventListener('click', function () {
       if (!requireAuth('导航选点')) return;
       if (!mapReadyOrExplain()) return;
