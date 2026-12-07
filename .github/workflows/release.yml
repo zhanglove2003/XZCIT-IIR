@@ -67,7 +67,7 @@ jobs:
           excludes=(--exclude 'target/' --exclude 'build/' --exclude '__pycache__/'
                     --exclude '.pytest_cache/' --exclude '*.pyc')
           rsync -a "${excludes[@]}" deploy release_tree/
-          for d in iir_common Gateway OTA ROS Web-Next; do
+          for d in iir_common Gateway OTA ROS Web-Next BLE; do
             rsync -a "${excludes[@]}" "Master/$d" release_tree/Master/
           done
           # Place the musl binary at the path the deploy scripts resolve.
@@ -82,6 +82,8 @@ jobs:
             || { echo "missing required entry: deploy/health.sh" >&2; exit 1; }
           test -f release_tree/Master/iir_common/__init__.py \
             || { echo "missing required entry: Master/iir_common/__init__.py" >&2; exit 1; }
+          test -f release_tree/Master/BLE/requirements.txt \
+            || { echo "missing required entry: Master/BLE/requirements.txt" >&2; exit 1; }
           test -f "$dst" \
             || { echo "missing required entry: musl web_next" >&2; exit 1; }
           tar -czf xzcit_iir_master.tar.gz -C release_tree deploy Master

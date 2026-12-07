@@ -37,8 +37,23 @@ loc_params="${IIR_LOC_PARAMS:-$root/Master/ROS/config/localization_params.yaml}"
 nav_launch="${IIR_NAV_LAUNCH:-$root/Master/ROS/nav2/nav2_navigation.launch.py}"
 nav2_params="${IIR_NAV2_PARAMS:-$root/Master/ROS/nav2/nav2_params_20261120.yaml}"
 relay_script="${IIR_NAV_RELAY_SCRIPT:-$root/Master/ROS/nav2/nav_relay.py}"
+map_yaml="${IIR_MAP_YAML:-$root/Master/ROS/config/maps/c50c-field-20261120/c50c-field-20261120.yaml}"
+keepout_yaml="${IIR_KEEPOUT_YAML:-$root/Master/ROS/config/maps/c50c-field-20261120/c50c-field-20261120_keepout.yaml}"
+bt_to_pose_xml="${IIR_BT_TO_POSE_XML:-$root/Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml}"
+bt_through_poses_xml="${IIR_BT_THROUGH_POSES_XML:-$root/Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml}"
 nav_max_speed="${IIR_NAV_MAX_SPEED:-0.12}"
 nav_min_turning_radius="${IIR_NAV_MIN_TURNING_RADIUS:-0.0}"
+
+# Fail closed on missing configuration files instead of letting Nav2 start with
+# dangling defaults.
+# 配置缺失时直接失败，避免 Nav2 带着悬空默认值启动。
+for cfg in "$ekf_params" "$loc_params" "$nav2_params" "$map_yaml" \
+           "$keepout_yaml" "$bt_to_pose_xml" "$bt_through_poses_xml"; do
+    if [ ! -f "$cfg" ]; then
+        printf '缺少导航配置文件：%s\n' "$cfg" >&2
+        exit 1
+    fi
+done
 
 set +u
 source "$IIR_ROS_SETUP"
@@ -124,12 +139,16 @@ pids+=("$!")
 # 4. 启动 Nav2 定位栈（map_server + AMCL）与导航控制栈（规划/控制/滞回中继）。
 ros2 launch "$loc_launch" \
     params_file:="$loc_params" \
+    map_yaml:="$map_yaml" \
     use_sim_time:=false \
     autostart:=true &
 pids+=("$!")
 
 ros2 launch "$nav_launch" \
     params_file:="$nav2_params" \
+    keepout_yaml:="$keepout_yaml" \
+    bt_to_pose_xml:="$bt_to_pose_xml" \
+    bt_through_poses_xml:="$bt_through_poses_xml" \
     relay_script:="$relay_script" \
     use_sim_time:=false \
     autostart:=true \

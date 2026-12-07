@@ -61,6 +61,34 @@ class OtaDeploymentContractTest(unittest.TestCase):
         self.assertIn('pytest httpx2', workflow)
         self.assertNotRegex(workflow, r'pytest httpx(?:\s|$)')
 
+    def test_release_tree_includes_ble_and_validates_required_entry(self):
+        """The OTA release tree must ship Master/BLE and fail before packing when absent.
+        OTA 发布树必须包含 Master/BLE，缺失时在打包前直接失败。
+        """
+        workflow = (DEPLOY.parent / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        loop_line = next(
+            (line for line in workflow.splitlines() if 'for d in ' in line), '')
+        self.assertIn('BLE', loop_line, 'release.yml 的发布树复制循环缺少 BLE')
+        self.assertIn('test -f release_tree/Master/BLE/requirements.txt', workflow)
+        self.assertIn('missing required entry: Master/BLE/requirements.txt', workflow)
+
+    def test_ci_cross_compiles_web_next_for_aarch64_musl(self):
+        """ci-gate must keep the aarch64-unknown-linux-musl Web-Next build.
+        ci-gate 必须保留 Web-Next 的 aarch64-unknown-linux-musl 交叉编译。
+        """
+        workflow = (DEPLOY.parent / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertIn('Swatinem/rust-cache@v2', workflow)
+        self.assertIn('workspaces: Master/Web-Next', workflow)
+        self.assertIn('rustup target add aarch64-unknown-linux-musl', workflow)
+        self.assertIn('cargo build --release --target aarch64-unknown-linux-musl', workflow)
+        self.assertIn('file target/aarch64-unknown-linux-musl/release/web_next', workflow)
+        # Only PRs whose base is feat/feat/** (or a manual dispatch) perform the
+        # cross build; dev/** pushes keep the shorter loop.
+        # 仅以 feat/feat/** 为基分支的 PR（或手动触发）执行交叉编译；dev/** 推送保持短流程。
+        self.assertIn("github.event_name == 'workflow_dispatch'", workflow)
+        self.assertIn("github.base_ref == 'feat'", workflow)
+        self.assertIn("startsWith(github.base_ref, 'feat/')", workflow)
+
     def test_ota_chassis_service_matches_iir_chassis_unit(self):
         """Verify Master/OTA settings and wp5.env.example align with iir-chassis.service.
         验证 Master/OTA 配置与 wp5.env.example 中的底盘服务名与 iir-chassis.service 一致。

@@ -318,6 +318,14 @@ install_deps() {
         ros-humble-tf2-ros ros-humble-lifecycle-msgs ros-humble-diagnostic-msgs
         ros-humble-nav-msgs ros-humble-geometry-msgs
         ros-humble-visualization-msgs ros-humble-sensor-msgs-py
+        # EKF fusion and the full Nav2 launch chain used by run-nav.sh.
+        # run-nav.sh 使用的 EKF 融合与 Nav2 全链路启动依赖。
+        ros-humble-robot-localization
+        ros-humble-nav2-common ros-humble-nav2-map-server ros-humble-nav2-amcl
+        ros-humble-nav2-controller ros-humble-nav2-smoother
+        ros-humble-nav2-planner ros-humble-nav2-behaviors
+        ros-humble-nav2-bt-navigator ros-humble-nav2-waypoint-follower
+        ros-humble-nav2-velocity-smoother ros-humble-nav2-lifecycle-manager
     )
     local missing=() pkg
     for pkg in "${packages[@]}"; do

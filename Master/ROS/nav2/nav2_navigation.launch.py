@@ -48,8 +48,23 @@ def _common(name):
     return dict(name=name, output='screen')
 
 
+# Repo-relative defaults resolved from this file so the release tree is relocatable.
+# 从本文件位置解析仓库内默认路径，保证发布树可整体迁移。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROS_DIR = os.path.dirname(_HERE)
+_DEFAULT_KEEPOUT = os.path.join(
+    _ROS_DIR, 'config', 'maps', 'c50c-field-20261120',
+    'c50c-field-20261120_keepout.yaml')
+_DEFAULT_BT_TO_POSE = os.path.join(_HERE, 'bt_navigate_to_pose_no_spin_backup.xml')
+_DEFAULT_BT_THROUGH_POSES = os.path.join(
+    _HERE, 'bt_navigate_through_poses_no_spin_backup.xml')
+
+
 def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
+    keepout_yaml = LaunchConfiguration('keepout_yaml')
+    bt_to_pose_xml = LaunchConfiguration('bt_to_pose_xml')
+    bt_through_poses_xml = LaunchConfiguration('bt_through_poses_xml')
     use_sim_time = LaunchConfiguration('use_sim_time')
     autostart = LaunchConfiguration('autostart')
     log_level = LaunchConfiguration('log_level')
@@ -57,10 +72,17 @@ def generate_launch_description():
     start_relay = LaunchConfiguration('start_relay')
     # Keep commissioning limits until measured speed and steering are accepted.
     # 在实测速度与转向验收前保留首调限值。
+    # The keepout mask and behaviour trees are injected here so no board-specific
+    # absolute path lives in the parameters file.
+    # 禁行掩膜与行为树在此注入，参数文件里不再保存板端绝对路径。
     configured_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites={
             'desired_linear_vel': LaunchConfiguration('max_speed'),
+            'filter_mask_server.ros__parameters.yaml_filename': keepout_yaml,
+            'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': bt_to_pose_xml,
+            'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml':
+                bt_through_poses_xml,
         }, convert_types=True)
 
     # 注意：ROS2 launch 的 Node 不接受 **kwargs，统一显式写出
@@ -148,13 +170,23 @@ def generate_launch_description():
 
     return LaunchDescription(env_actions + [
         DeclareLaunchArgument('params_file',
-                              default_value=os.path.expanduser('~/nav2_params.yaml'),
+                              default_value=os.path.join(
+                                  _HERE, 'nav2_params_20261120.yaml'),
                               description='绝对路径；单写 params_file= 会被 ros2 当未知参数'),
+        DeclareLaunchArgument('keepout_yaml',
+                              default_value=_DEFAULT_KEEPOUT,
+                              description='Absolute path to the keepout filter mask YAML'),
+        DeclareLaunchArgument('bt_to_pose_xml',
+                              default_value=_DEFAULT_BT_TO_POSE,
+                              description='Absolute path to the navigate-to-pose behaviour tree XML'),
+        DeclareLaunchArgument('bt_through_poses_xml',
+                              default_value=_DEFAULT_BT_THROUGH_POSES,
+                              description='Absolute path to the navigate-through-poses behaviour tree XML'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('autostart', default_value='true'),
         DeclareLaunchArgument('log_level', default_value='info'),
         DeclareLaunchArgument('relay_script',
-                              default_value=os.path.expanduser('~/nav_relay.py')),
+                              default_value=os.path.join(_HERE, 'nav_relay.py')),
         DeclareLaunchArgument('start_relay', default_value='true'),
         DeclareLaunchArgument('min_turning_radius', default_value='0.0',
                               description='Reject tighter navigation turns; 0 preserves commissioning mode, 0.8 enables acceptance radius'),

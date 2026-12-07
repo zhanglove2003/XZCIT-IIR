@@ -810,6 +810,139 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             cells = [cell.strip() for cell in row.strip().strip('|').split('|')]
             self.assertEqual(len(cells), 4, f'PORT_MAP row has {len(cells)} cells: {row}')
 
+    def test_bootstrap_installs_robot_localization_and_nav2_launch_chain(self):
+        """bootstrap must apt-install every package the Nav2 launch chain needs.
+        引导脚本必须安装 Nav2 启动链所需的全部 apt 包。
+        """
+        script = (DEPLOY / 'bootstrap-github.sh').read_text(encoding='utf-8')
+        block = re.search(r'local packages=\((.*?)\n\s*\)', script, re.S)
+        self.assertIsNotNone(block, 'bootstrap-github.sh 未找到 packages 数组')
+        packages = set(re.findall(r'ros-humble-[a-z0-9-]+', block.group(1)))
+        required = {
+            'ros-humble-robot-localization',
+            'ros-humble-nav2-common',
+            'ros-humble-nav2-map-server',
+            'ros-humble-nav2-amcl',
+            'ros-humble-nav2-controller',
+            'ros-humble-nav2-smoother',
+            'ros-humble-nav2-planner',
+            'ros-humble-nav2-behaviors',
+            'ros-humble-nav2-bt-navigator',
+            'ros-humble-nav2-waypoint-follower',
+            'ros-humble-nav2-velocity-smoother',
+            'ros-humble-nav2-lifecycle-manager',
+        }
+        self.assertEqual(sorted(required - packages), [],
+                         'bootstrap 缺少 Nav2 启动链依赖')
+
+    def test_nav2_configs_have_no_board_specific_absolute_paths(self):
+        """Nav2 configs and launches must not hardcode a board user's home directory.
+        Nav2 配置与 launch 不得硬编码板端用户主目录绝对路径。
+        """
+        home_prefix = '/' + 'home' + '/'
+        targets = [
+            DEPLOY.parent / 'Master/ROS/config/localization_params.yaml',
+            DEPLOY.parent / 'Master/ROS/nav2/nav2_params_20261120.yaml',
+            DEPLOY.parent / 'Master/ROS/nav2/nav2_localization.launch.py',
+            DEPLOY.parent / 'Master/ROS/nav2/nav2_navigation.launch.py',
+            DEPLOY / 'run-nav.sh',
+        ]
+        for path in targets:
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn(home_prefix, text,
+                             f'{path.name} 仍含板端绝对路径硬编码')
+
+    def test_nav2_default_map_keepout_and_behavior_trees_exist(self):
+        """The default map, keepout mask and behaviour trees must ship in the repo.
+        默认地图、禁行掩膜与行为树必须随仓库发布。
+        """
+        root = DEPLOY.parent
+        maps = root / 'Master/ROS/config/maps/c50c-field-20261120'
+        map_yaml = maps / 'c50c-field-20261120.yaml'
+        keepout_yaml = maps / 'c50c-field-20261120_keepout.yaml'
+        for path in (map_yaml, keepout_yaml):
+            self.assertTrue(path.is_file(), f'缺少 {path.name}')
+
+        base = map_yaml.read_text(encoding='utf-8')
+        keepout = keepout_yaml.read_text(encoding='utf-8')
+        self.assertIn('mode: trinary', keepout)
+        for key in ('resolution', 'origin', 'negate', 'occupied_thresh', 'free_thresh'):
+            base_value = re.search(rf'^{key}:.*$', base, re.M)
+            keepout_value = re.search(rf'^{key}:.*$', keepout, re.M)
+            self.assertIsNotNone(base_value, f'基础地图缺少 {key}')
+            self.assertIsNotNone(keepout_value, f'禁行掩膜缺少 {key}')
+            self.assertEqual(keepout_value.group(0), base_value.group(0),
+                             f'禁行掩膜 {key} 与基础地图不一致')
+
+        # The keepout PGM must match the base map geometry and allow all cells
+        # (Nav2 trinary: 0 = lethal keepout, 254 = free).
+        # 禁行掩膜 PGM 必须与基础地图同几何，且全部为可通行值
+        # （Nav2 三值约定：0 = 禁行致命，254 = 可通行）。
+        base_image = re.search(r'^image:\s*(\S+)$', base, re.M).group(1)
+        keepout_image = re.search(r'^image:\s*(\S+)$', keepout, re.M).group(1)
+        base_pgm = (maps / base_image).read_bytes()
+        keepout_pgm = (maps / keepout_image).read_bytes()
+        base_head, base_pixels = base_pgm.split(b'255\n', 1)
+        keepout_head, keepout_pixels = keepout_pgm.split(b'255\n', 1)
+        self.assertEqual(keepout_head, base_head, '禁行掩膜尺寸与基础地图不一致')
+        self.assertEqual(set(keepout_pixels), {254}, '禁行掩膜不是全可通行')
+
+        for name in ('bt_navigate_to_pose_no_spin_backup.xml',
+                     'bt_navigate_through_poses_no_spin_backup.xml'):
+            self.assertTrue((root / 'Master/ROS/nav2' / name).is_file(), f'缺少 {name}')
+
+    def test_nav2_launches_inject_map_keepout_and_behavior_tree_paths(self):
+        """Launches must override the repo-relative defaults with absolute paths.
+        launch 必须用绝对路径覆盖仓库内的相对默认值。
+        """
+        loc_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_localization.launch.py').read_text(
+            encoding='utf-8')
+        self.assertIn('map_yaml', loc_launch)
+        self.assertIn("'map_server.ros__parameters.yaml_filename': map_yaml", loc_launch)
+        self.assertIn('RewrittenYaml', loc_launch)
+
+        nav_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_navigation.launch.py').read_text(
+            encoding='utf-8')
+        for key in ("'filter_mask_server.ros__parameters.yaml_filename': keepout_yaml",
+                    "'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': bt_to_pose_xml",
+                    "'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml':"):
+            self.assertIn(key, nav_launch)
+
+        run_nav = (DEPLOY / 'run-nav.sh').read_text(encoding='utf-8')
+        for env_name in ('IIR_MAP_YAML', 'IIR_KEEPOUT_YAML',
+                         'IIR_BT_TO_POSE_XML', 'IIR_BT_THROUGH_POSES_XML'):
+            self.assertIn(env_name, run_nav)
+        self.assertIn('map_yaml:="$map_yaml"', run_nav)
+        self.assertIn('keepout_yaml:="$keepout_yaml"', run_nav)
+        self.assertIn('bt_to_pose_xml:="$bt_to_pose_xml"', run_nav)
+        self.assertIn('bt_through_poses_xml:="$bt_through_poses_xml"', run_nav)
+
+    def test_run_nav_fails_when_a_required_nav2_config_is_missing(self):
+        """run-nav.sh must fail closed when a referenced config file is absent.
+        run-nav.sh 在引用的配置文件缺失时必须直接失败。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            fake_ros2 = base / 'ros2'
+            fake_ros2.write_text('#!/usr/bin/env bash\nexit 0\n')
+            fake_ros2.chmod(0o755)
+            ros_setup = base / 'ros_setup.sh'
+            ros_setup.write_text('export IIR_FAKE_ROS=1\n')
+            ws_setup = base / 'ws_setup.sh'
+            ws_setup.write_text('export IIR_FAKE_WS=1\n')
+
+            env = os.environ | {
+                'PATH': str(base) + ':' + os.environ['PATH'],
+                'IIR_DEPLOY_DIR': str(DEPLOY),
+                'IIR_ROS_SETUP': str(ros_setup),
+                'IIR_ROS_WS_SETUP': str(ws_setup),
+                'IIR_KEEPOUT_YAML': str(base / 'missing_keepout.yaml'),
+            }
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, '缺失配置时 run-nav.sh 未失败')
+            self.assertIn('missing_keepout.yaml', res.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

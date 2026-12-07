@@ -9,15 +9,35 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from nav2_common.launch import RewrittenYaml
 
 LIFECYCLE_NODES = ['map_server', 'amcl']
+
+# Repo-relative defaults resolved from this file so the release tree is relocatable.
+# 从本文件位置解析仓库内默认路径，保证发布树可整体迁移。
+_ROS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DEFAULT_PARAMS = os.path.join(_ROS_DIR, 'config', 'localization_params.yaml')
+_DEFAULT_MAP = os.path.join(
+    _ROS_DIR, 'config', 'maps', 'c50c-field-20261120',
+    'c50c-field-20261120.yaml')
 
 
 def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
+    map_yaml = LaunchConfiguration('map_yaml')
     use_sim_time = LaunchConfiguration('use_sim_time')
     autostart = LaunchConfiguration('autostart')
     log_level = LaunchConfiguration('log_level')
+
+    # The map YAML is injected here so no board-specific absolute path lives in
+    # the parameters file.
+    # 地图 YAML 在此注入，参数文件里不再保存板端绝对路径。
+    configured_params = RewrittenYaml(
+        source_file=params_file,
+        param_rewrites={
+            'map_server.ros__parameters.yaml_filename': map_yaml,
+        },
+        convert_types=True)
 
     tf_remap = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
 
@@ -31,7 +51,7 @@ def generate_launch_description():
             respawn_delay=2.0,
             arguments=['--ros-args', '--log-level', log_level],
             remappings=tf_remap,
-            parameters=[params_file],
+            parameters=[configured_params],
         ),
         Node(
             package='nav2_amcl',
@@ -42,7 +62,7 @@ def generate_launch_description():
             respawn_delay=2.0,
             arguments=['--ros-args', '--log-level', log_level],
             remappings=tf_remap,
-            parameters=[params_file],
+            parameters=[configured_params],
         ),
         Node(
             package='nav2_lifecycle_manager',
@@ -62,9 +82,13 @@ def generate_launch_description():
         SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '1'),
         DeclareLaunchArgument(
             'params_file',
-            default_value=os.path.expanduser(
-                '~/maps/c50c-field-20261120/localization_params.yaml'),
+            default_value=_DEFAULT_PARAMS,
             description='Absolute path to localization_params.yaml',
+        ),
+        DeclareLaunchArgument(
+            'map_yaml',
+            default_value=_DEFAULT_MAP,
+            description='Absolute path to the map YAML loaded by map_server',
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('autostart', default_value='true'),

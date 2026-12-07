@@ -221,6 +221,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Master/Web-Next
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -230,6 +233,20 @@ jobs:
           cargo clippy --all-targets -- -W dead_code -W unused_imports -W unused_variables
       - name: Rust tests
         run: cargo test -- --test-threads=1
+      - name: Cross-compile Web-Next (aarch64 musl)
+        # Release ships an aarch64-unknown-linux-musl binary; building it here
+        # keeps the ci-gate green before a v* tag reaches release.yml.
+        # 发布包使用 aarch64-unknown-linux-musl 二进制；在此交叉编译，使 v* 标签
+        # 触发 release.yml 之前 ci-gate 就能拦住回归。
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' &&
+           (github.base_ref == 'feat' || startsWith(github.base_ref, 'feat/')))
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --release --target aarch64-unknown-linux-musl
+          file target/aarch64-unknown-linux-musl/release/web_next
       - name: Browser tests
         # Run each browser test file in its own process to avoid shared-state interference.
         # 逐文件单独运行浏览器测试，避免共享状态串扰。

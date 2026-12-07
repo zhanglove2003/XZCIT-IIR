@@ -41,6 +41,8 @@ amcl:
 map_server:
   ros__parameters:
     use_sim_time: false
-    yaml_filename: "/home/orangepi/maps/c50c-field-20261129/c50c-field-20261129.yaml"
+    # Rewritten to an absolute path by nav2_localization.launch.py (map_yaml).
+    # 由 nav2_localization.launch.py 的 map_yaml 参数改写为绝对路径；此处仅为仓库内默认值。
+    yaml_filename: "Master/ROS/config/maps/c50c-field-20261120/c50c-field-20261120.yaml"
     topic_name: "map"
     frame_id: "map"
