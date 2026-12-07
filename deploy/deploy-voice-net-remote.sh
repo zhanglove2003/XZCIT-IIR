@@ -3,7 +3,7 @@ set -euo pipefail
 
 # 远程一键部署：推送开机语音自检与 WiFi 优先级脚本到目标小车并执行。
 # 用法:
-#   WWSXS_PSK=... HOTSPOT_Z_PSK=... OPI_PSK=... bash deploy/deploy-voice-net-remote.sh <目标小车IP> [WWSXS静态IP]
+#   IIR_WWSXS_PSK=... IIR_HOTSPOT_Z_PSK=... IIR_OPI_PSK=... bash deploy/deploy-voice-net-remote.sh <目标小车IP> [WWSXS静态IP]
 
 if [ $# -lt 1 ]; then
     echo "用法: bash $0 <目标小车IP> [WWSXS静态IP]" >&2
@@ -24,7 +24,7 @@ scp "${SSH_OPTS[@]}" "$DEPLOY_DIR/boot-selfcheck.sh" "$DEPLOY_DIR/fleet-voice-ne
 scp "${SSH_OPTS[@]}" "$DEPLOY_DIR/systemd/iir-boot-greeting.service" "${SSH_USER}@${TARGET_IP}:/tmp/iir-boot-voice/systemd/"
 
 REMOTE_ENV=""
-for var in WWSXS_PSK HOTSPOT_Z_PSK OPI_PSK IIR_SUDO_PASS IIR_WWSXS_GATEWAY IIR_WWSXS_DNS; do
+for var in IIR_WWSXS_PSK IIR_HOTSPOT_Z_PSK IIR_OPI_PSK IIR_SUDO_PASS IIR_WWSXS_GATEWAY IIR_WWSXS_DNS; do
     if [ -n "${!var:-}" ]; then
         REMOTE_ENV+="${var}=$(printf '%q' "${!var}") "
     fi

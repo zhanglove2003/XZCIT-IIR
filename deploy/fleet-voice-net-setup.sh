@@ -3,7 +3,7 @@ set -euo pipefail
 
 # 单机一键部署：开机语音自检 + WiFi 优先级与静态 IP + ES8388 取消静音 + sync 落盘。
 # 用法:
-#   WWSXS_PSK=... HOTSPOT_Z_PSK=... OPI_PSK=... bash deploy/fleet-voice-net-setup.sh [WWSXS静态IP]
+#   IIR_WWSXS_PSK=... IIR_HOTSPOT_Z_PSK=... IIR_OPI_PSK=... bash deploy/fleet-voice-net-setup.sh [WWSXS静态IP]
 # 若本机已有对应 WiFi profile，未传密码环境变量时自动继承既有密码。
 
 run_sudo() {
@@ -96,18 +96,18 @@ configure_wifi() {
     run_sudo nmcli con modify "$name" "${args[@]}"
 }
 
-WWSXS_PASS="${WWSXS_PSK:-$(read_existing_psk 'WWSXS-5G')}"
-if [ -z "$WWSXS_PASS" ]; then
-    WWSXS_PASS="$(read_existing_psk 'WWSXS')"
+IIR_WWSXS_PASS="${IIR_WWSXS_PSK:-$(read_existing_psk 'WWSXS-5G')}"
+if [ -z "$IIR_WWSXS_PASS" ]; then
+    IIR_WWSXS_PASS="$(read_existing_psk 'WWSXS')"
 fi
-Z_PASS="${HOTSPOT_Z_PSK:-$(read_existing_psk 'Z')}"
-OPI_PASS="${OPI_PSK:-$(read_existing_psk 'OPI')}"
+IIR_Z_PASS="${IIR_HOTSPOT_Z_PSK:-$(read_existing_psk 'Z')}"
+IIR_OPI_PASS="${IIR_OPI_PSK:-$(read_existing_psk 'OPI')}"
 
-configure_wifi "WWSXS-5G" 100 "$WWSXS_PASS" static
-configure_wifi "WWSXS" 80 "$WWSXS_PASS" static
-configure_wifi "Z" 50 "$Z_PASS" dhcp
-if [ -n "$OPI_PASS" ] || run_sudo nmcli con show "OPI" >/dev/null 2>&1; then
-    configure_wifi "OPI" 40 "$OPI_PASS" dhcp
+configure_wifi "WWSXS-5G" 100 "$IIR_WWSXS_PASS" static
+configure_wifi "WWSXS" 80 "$IIR_WWSXS_PASS" static
+configure_wifi "Z" 50 "$IIR_Z_PASS" dhcp
+if [ -n "$IIR_OPI_PASS" ] || run_sudo nmcli con show "OPI" >/dev/null 2>&1; then
+    configure_wifi "OPI" 40 "$IIR_OPI_PASS" dhcp
 fi
 
 # 强制刷盘，避免 Orange Pi ext4 commit=600 下直接断电导致新文件变 0 字节
