@@ -1,11 +1,19 @@
 name: XZCIT-IIR CI
 
-# Six mandatory jobs from WP_INTEGRATION_FIX FIX-06.
-# WP_INTEGRATION_FIX FIX-06 规定的六个强制 Job。
+# Branch governance aligned with XZCIT-IIR (dev/** -> feat/** via PR + ci-gate;
+# main is docs-only and never triggers this workflow), running the full modern
+# build/test suite from dev-xzcit-iir.
+# 对齐 XZCIT-IIR 分支治理（dev/** 推送即跑；feat/** 仅接受来自 dev/** 的 PR
+# 并以 ci-gate 为唯一必需检查；main 纯文档分支不触发），执行新版全套检查。
 on:
   push:
-    branches: ['dev/**', 'main']
+    branches:
+      - dev
+      - 'dev/**'
   pull_request:
+    branches:
+      - feat
+      - 'feat/**'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +24,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 0) Branch policy: feat/** only accepts PRs from dev / dev/**.
+  # 0）分支策略：feat 系仅允许从 dev 系通过 PR 合入。
+  branch-policy:
+    name: branch-policy
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Verify PR head branch is dev or dev/*
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" != "feat" ] && [[ "$BASE_REF" != feat/* ]]; then
+            echo "Target branch $BASE_REF is outside feat governance, skipping."
+            exit 0
+          fi
+          if [ "$HEAD_REF" != "dev" ] && [[ "$HEAD_REF" != dev/* ]]; then
+            echo "::error::PRs into feat/** must come from dev or dev/** (got: $HEAD_REF)"
+            exit 1
+          fi
+          echo "branch-policy passed: $HEAD_REF -> $BASE_REF"
+
   # 1) UTF-8 / LF / Python syntax gate.
   # 1）UTF-8 / LF / Python 语法门禁。
   encoding-check:
@@ -241,3 +272,54 @@ jobs:
           docker cp "$container:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
           docker rm "$container"
           CADDY_BIN="$RUNNER_TEMP/caddy" python3 deploy/test/test_caddy_dual.py
+
+  # 8) Aggregated gate required by XZCIT-IIR feat/** branch ruleset.
+  # 8）汇总门禁：对应 XZCIT-IIR feat/** 分支保护唯一必需检查 ci-gate。
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-24.04
+    needs:
+      - branch-policy
+      - encoding-check
+      - firmware-build
+      - firmware-host-test
+      - ros2-build-and-test
+      - gateway-and-deploy-test
+      - web-next-test
+      - caddy-validate
+    if: always()
+    steps:
+      - name: Aggregate required job results
+        env:
+          R_POLICY:   ${{ needs.branch-policy.result }}
+          R_ENCODING: ${{ needs.encoding-check.result }}
+          R_FW_BUILD: ${{ needs.firmware-build.result }}
+          R_FW_TEST:  ${{ needs.firmware-host-test.result }}
+          R_ROS2:     ${{ needs.ros2-build-and-test.result }}
+          R_GW_DEP:   ${{ needs.gateway-and-deploy-test.result }}
+          R_WEBNEXT:  ${{ needs.web-next-test.result }}
+          R_CADDY:    ${{ needs.caddy-validate.result }}
+        run: |
+          set -euo pipefail
+          fail=0
+          check() {
+            if [ "$2" = "failure" ] || [ "$2" = "cancelled" ]; then
+              echo "::error::Gate failed: job [$1] finished with $2"
+              fail=1
+            else
+              echo "Job [$1]: $2 (ok)"
+            fi
+          }
+          check "branch-policy"           "$R_POLICY"
+          check "encoding-check"          "$R_ENCODING"
+          check "firmware-build"          "$R_FW_BUILD"
+          check "firmware-host-test"      "$R_FW_TEST"
+          check "ros2-build-and-test"     "$R_ROS2"
+          check "gateway-and-deploy-test" "$R_GW_DEP"
+          check "web-next-test"           "$R_WEBNEXT"
+          check "caddy-validate"          "$R_CADDY"
+          if [ "$fail" -ne 0 ]; then
+            echo "ci-gate: FAILED"
+            exit 1
+          fi
+          echo "ci-gate: PASSED"
