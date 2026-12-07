@@ -4,7 +4,7 @@
  *  - /ws 控制通道：握手收 motion_license_session；1Hz view 心跳；
  *    ping/pong 测 RTT；上行控制消息；下行 status 只进 Store。
  *  - motion_license 由独立 Blob Worker 每 100ms 在自己的 /ws 连接上发送
- *    （seq 严格递增，ttl 350ms），主线程卡顿不影响许可续期。
+ *    （seq 严格递增，ttl 550ms），主线程卡顿不影响许可续期。
  *  - /ws/video 媒体通道：仅在 control / map 页开启，消息只进 Store。
  * ===================================================================== */
 (function () {
@@ -17,7 +17,7 @@
   var PING_MS = 5000;        // RTT 探测
   var RECONNECT_MS = 1500;   // 断线重连间隔
   var LICENSE_MS = 100;      // Worker 许可心跳周期
-  var LICENSE_TTL_MS = 350;
+  var LICENSE_TTL_MS = 550;
   var LIC_SESSION = Date.now().toString(16) + Math.random().toString(16).slice(2, 10);
 
   var ui = Store.state.ui;
@@ -29,8 +29,9 @@
   function connChanged() { Store.mark(F.CONN); }
 
   function viewPage() {
-    // 蓝图 §4.3(1)：page 取值 overview|control|map|idle；logs 页不占实时会话
-    return ui.page === 'logs' ? 'idle' : ui.page;
+    // Blueprint 4.3(1): page is overview|control|idle; logs is a sub-tab of control.
+    // 蓝图 4.3(1)：page 取值为 overview|control|idle；日志页已并入控制子标签栏。
+    return ui.page;
   }
 
   /* ------------------------------------------------------------------
@@ -66,6 +67,10 @@
     s.onopen = function () {
       connChanged();
       sendView();
+      // Sync WebSocket authentication state when a sessionStorage token is present.
+      // 若当前标签页已存在 sessionStorage 令牌，连接或重连后自动完成 WS 鉴权握手。
+      var tok = Store.getToken ? Store.getToken() : '';
+      if (tok) sendRaw({ t: 'manual_login', token: tok });
       clearInterval(beatTimer);
       beatTimer = setInterval(sendView, VIEW_BEAT_MS);
       clearInterval(pingTimer);
@@ -133,6 +138,9 @@
         Store.emit('toast', { kind: m.ok ? 'ok' : 'bad', message: m.message || '' });
         Store.emit('sensor_reply', m);
         break;
+      case 'interaction_reply':
+        Store.emit('interaction_reply', m);
+        break;
       case 'mic_status':
         if (m.message) {
           Store.emit('toast', { kind: m.ok ? 'ok' : 'bad', message: m.message });
@@ -154,11 +162,11 @@
    * 100ms 许可心跳：首选 Blob Web Worker（独立线程 / 独立连接）
    * 会话协议（对齐旧 console_page.html 的语义，兼容本后端 license_accept）：
    *  - 会话号由页面随机生成（非服务端下发号）：服务端 license.session 里的
-   *    旧值（上一页崩溃残留）在 350ms 失效后被本页 Takeover，序号从 0 重来；
+   *    旧值（上一页崩溃残留）在 550ms 失效后被本页 Takeover，序号从 0 重来；
    *  - seq 在页面生命周期内严格递增，WS 重连不清零 —— 否则服务端按
    *    seq_replay 永久拒绝（license_accept 对同会话不重置 last_seq）；
    *  - 被其他活页占用（session_mismatch）时继续按 100ms 节拍发送，旧页
-   *    停发 350ms 后自动接管；
+   *    停发 550ms 后自动接管；
    *  - 页面隐藏即发 motion_license_release 交还许可并断开许可连接，回前台
    *    自动重连接管——许可权随前台页（服务端 release 只清会话不锁停）。
    * ------------------------------------------------------------------ */
@@ -375,11 +383,11 @@
       connectCtrl();
     },
 
-    /** 路由切换：立即发 view，并按页面开关视频通道
-     *  （地图已并入控制页，视频通道只随控制页开关） */
+    /** Route change: send view and open /ws/video only when authenticated on control.
+     *  路由切换：立即发 view，并仅在已登录且处于控制页时开启视频通道。 */
     setPage: function (page) {
       sendView();
-      var want = page === 'control';
+      var want = page === 'control' && !!ui.authed;
       if (want && !videoWant) {
         videoWant = true;
         connectVideo();

@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""Machine-enforced architecture gate for the XZCIT-IIR repository.
+
+Read-only static checks (R1-R6) that fail fast when architectural drift re-appears.
+Pure standard library, no network, never executes inspected code, fast (< 5s).
+
+XZCIT-IIR 仓库的机器强制架构门禁。只读静态检查（R1-R6），在架构漂移回归时快速失败。
+仅用标准库、不联网、不执行被检代码、执行快（< 5s）。
+
+Rules / 规则:
+  R1  Retired subsystems must not be resurrected (retired paths/globs).
+  R2  Test hygiene: deploy/test only test files; no host-specific paths in tests;
+      ros2-test-baseline.txt must have 0 active lines.
+  R3  Logging discipline: no raw eprintln!/println! in Web-Next Rust production
+      (excluding #[cfg(test)] and logging.rs); no raw print( in Gateway/OTA/ROS
+      production (allowlist: opi_robot/scripts/, iir_interaction/asr.py).
+  R4  Module boundary + size ratchet: iir_common must not import Gateway/OTA;
+      ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
+  R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
+      registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
+  R6  Independent-service boundary: iir.target Requires= must not include
+      iir-ota-agent.service; Wants= must include iir-chassis.service.
+
+R1 uses `git ls-files` as the authoritative source so untracked leftovers (e.g.
+local __pycache__ under a retired directory) do not cause false positives; with
+no usable Git it falls back to a filesystem walk that skips cache/build dirs.
+R1 以 `git ls-files` 为权威源（本地 __pycache__ 等未跟踪残留不误报）；无可用 Git
+时回退文件树遍历并跳过缓存/构建目录。
+
+This script intentionally does NOT import/reuse scripts/check_encoding.py; the
+two tools differ in authority source, exit-code semantics and rule registry.
+本脚本刻意不复用 scripts/check_encoding.py：两者在权威源、退出码语义与规则注册上
+不兼容。
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import tokenize
+from dataclasses import dataclass, field
+from io import StringIO
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Policy constants / 策略常量
+# ---------------------------------------------------------------------------
+
+# R1: retired subsystems. Each entry is (kind, value); kind is "dir" (prefix) or
+# "glob" (fnmatch on the full POSIX path).
+# R1：已退役体系。每项为 (kind, value)，kind 为 "dir"（前缀）或 "glob"（全路径通配）。
+RETIRED_PATHS: tuple[tuple[str, str], ...] = (
+    ("dir", "Master/Web"),
+    ("dir", "Master/ROS/systemd"),
+    ("dir", "Master/ROS/ros2_ws/src/iir_navigation_vision"),
+    ("dir", "Master/ROS/ros2_ws/src/opi_robot/opi_robot/web_node"),
+    ("glob", "Master/Web-Next/deploy/c50c-*.service"),
+    ("glob", "output/wp4-depth-static-*"),
+    ("dir", "Drivers/BSP/d50a_rs485"),
+)
+
+# Directories skipped by the filesystem fallback and by per-rule scans.
+# 文件树回退与各规则扫描跳过的目录。
+SKIP_DIRS: frozenset[str] = frozenset({
+    ".git", "__pycache__", "build", "install", "log", "target",
+    "node_modules", ".pytest_cache", ".codeartsdoer",
+})
+
+# R4 size ratchet thresholds.
+# R4 体量棘轮阈值。
+ROS_RS_MAX_LINES = 800
+WEB_JS_MAX_LINES = 800
+
+# R2 host-specific markers forbidden in test files.
+# R2 测试文件中禁止的宿主机硬编码路径标记。
+HOST_PATH_MARKERS: tuple[str, ...] = ("/home/", "robot-task-worktrees")
+
+# R3 print allowlist (Python): exact filenames and path prefixes.
+# R3 打印白名单（Python）：精确文件名与前缀。
+PRINT_ALLOW_FILES: frozenset[str] = frozenset({"asr.py"})
+PRINT_ALLOW_PREFIXES: tuple[str, ...] = ("opi_robot/scripts/",)
+
+# R3 logging.rs is exempt for Rust.
+# R3 中 Rust 的 logging.rs 豁免。
+RUST_LOG_FILE = "logging.rs"
+
+# R5 closed allowlist of legacy OPI_*/WEB_* env var names that already exist.
+# New variables MUST use IIR_*. Names not listed here are violations.
+# R5 存量遗留 OPI_*/WEB_* 环境变量封闭白名单（新增变量一律用 IIR_*；未列出的判违规）。
+# NOTE(converge-to-IIR): OPI_BRIDGE_SERVER / OPI_MILEAGE_FILE / OPI_TEST_ISOLATED /
+# WEB_NEXT_BIN are not individually listed in deploy/ENV_SCHEMA.md yet; tracked
+# here for convergence to IIR_* in a later wave.
+ENV_PREFIX_ALLOWLIST: frozenset[str] = frozenset({
+    "OPI_BOOT_MARKER",
+    "OPI_BRIDGE_SERVER",
+    "OPI_BRIDGE_TOKEN",
+    "OPI_GATEWAY",
+    "OPI_GATEWAY_ALLOW_ORIGINS",
+    "OPI_GATEWAY_BACKEND",
+    "OPI_GATEWAY_CAPTURE_SERVICE",
+    "OPI_GATEWAY_CAPTURE_TIMEOUT_S",
+    "OPI_GATEWAY_HISTORY_FILE",
+    "OPI_GATEWAY_HOST",
+    "OPI_GATEWAY_MAX_HISTORY",
+    "OPI_GATEWAY_MEDIA_DIR",
+    "OPI_GATEWAY_PORT",
+    "OPI_GATEWAY_REQUIRE_CHARGING_STATUS",
+    "OPI_GATEWAY_URL",
+    "OPI_MILEAGE_FILE",
+    "OPI_TEST_ISOLATED",
+    "OPI_WEB_FAKE",
+    "OPI_WEB_PASSWORD_SHA256",
+    "OPI_WEB_PORT",
+    "WEB_NEXT_BIN",
+})
+
+# R6 systemd units.
+# R6 systemd 单元。
+OTA_AGENT_UNIT = "iir-ota-agent.service"
+CHASSIS_UNIT = "iir-chassis.service"
+IIR_TARGET = "deploy/systemd/iir.target"
+
+# R2 baseline file.
+BASELINE_PATH = ".github/ros2-test-baseline.txt"
+
+
+# ---------------------------------------------------------------------------
+# Data model / 数据模型
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Violation:
+    """A single gate violation. 单条门禁违规。"""
+
+    rule: str
+    path: str
+    line: int | None
+    message: str
+
+    def key(self) -> tuple:
+        rank = int(self.rule[1:]) if self.rule[1:].isdigit() else 99
+        return (rank, self.path, self.line or 0, self.message)
+
+
+@dataclass
+class RuleError:
+    """A rule could not run (e.g. missing file); maps to exit code 2. 规则无法执行。"""
+
+    rule: str
+    message: str
+
+
+@dataclass
+class RuleResult:
+    """Aggregated result for one rule. 单条规则的聚合结果。"""
+
+    rule: str
+    title: str
+    checked: int = 0
+    violations: list[Violation] = field(default_factory=list)
+    errors: list[RuleError] = field(default_factory=list)
+
+
+@dataclass
+class ScanContext:
+    """Inputs shared by all rule functions. 各规则函数共享的输入。"""
+
+    root: Path
+    source: str
+    files: list[str]
+    text_cache: dict[str, list[str] | None] = field(default_factory=dict)
+
+    def read_lines(self, rel: str) -> list[str] | None:
+        if rel in self.text_cache:
+            return self.text_cache[rel]
+        try:
+            data = (self.root / rel).read_text(encoding="utf-8")
+            lines = data.splitlines()
+        except (OSError, UnicodeDecodeError):
+            lines = None
+        self.text_cache[rel] = lines
+        return lines
+
+
+# ---------------------------------------------------------------------------
+# Infrastructure: inventory + noise stripping / 基础设施：清单与噪声剥离
+# ---------------------------------------------------------------------------
+
+def _is_skipped(rel_posix: str) -> bool:
+    return any(part in SKIP_DIRS for part in rel_posix.split("/"))
+
+
+def resolve_inventory(root: Path) -> tuple[str, list[str]]:
+    """Return (source, sorted POSIX-relative file list).
+
+    Uses `git ls-files` when the root is inside a Git work tree; otherwise walks
+    the filesystem skipping cache/build dirs. Returns ("git"|"filesystem", files).
+    返回 (source, 排序后的 POSIX 相对路径列表)。root 在 Git 工作树内时用
+    `git ls-files`，否则遍历文件树并跳过缓存/构建目录。
+    """
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=3,
+        )
+        if top.returncode == 0:
+            listing = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+                capture_output=True, timeout=3,
+            )
+            if listing.returncode == 0:
+                top_path = Path(top.stdout.strip())
+                files: list[str] = []
+                for raw in listing.stdout.split(b"\x00"):
+                    if not raw:
+                        continue
+                    rel = os.path.relpath((top_path / raw.decode("utf-8")).as_posix(), root.as_posix())
+                    rel = rel.replace(os.sep, "/")
+                    if rel.startswith(".."):
+                        continue
+                    if _is_skipped(rel):
+                        continue
+                    files.append(rel)
+                return "git", sorted(set(files))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            if name.endswith(".pyc"):
+                continue
+            full = Path(dirpath) / name
+            rel = os.path.relpath(full.as_posix(), root.as_posix()).replace(os.sep, "/")
+            if _is_skipped(rel):
+                continue
+            files.append(rel)
+    return "filesystem", sorted(set(files))
+
+
+def strip_rust(lines: list[str]) -> tuple[list[str], list[tuple[int, int]]]:
+    """Return (code_lines, cfg_test_ranges) for a Rust source.
+
+    Single-pass character state machine removes //, /* */ comments and string
+    literals (replacing with spaces, preserving columns), and records the line
+    ranges covered by `#[cfg(test)]` (both `mod x;` and `mod x { ... }` forms).
+    返回 (code_lines, cfg_test_ranges)。单遍字符状态机移除 //、/* */ 注释与字符串
+    字面量（替换为空格、保持列宽），并记录 `#[cfg(test)]` 覆盖的行区间（`mod x;`
+    与 `mod x { ... }` 两种形式）。
+    """
+    text = "\n".join(lines)
+    n = len(text)
+    out = list(text)
+    cfg_ranges: list[tuple[int, int]] = []
+    i = 0
+    state = "code"  # code | line_comment | block_comment | str | char
+    block_depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                out[i] = out[i + 1] = " "
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                block_depth = 1
+                out[i] = out[i + 1] = " "
+                i += 2
+                continue
+            if ch == '"':
+                state = "str"
+                out[i] = " "
+                i += 1
+                continue
+            if ch == "'":
+                # Treat as char literal only for simple 'x' / '\n' forms; else apostrophe.
+                m = re.match(r"'(?:\\.|[^\\'])'", text[i:])
+                if m:
+                    for k in range(i, i + m.end()):
+                        out[k] = " "
+                    i += m.end()
+                    continue
+                i += 1
+                continue
+            i += 1
+            continue
+        if state == "line_comment":
+            if ch == "\n":
+                state = "code"
+            else:
+                out[i] = " "
+            i += 1
+            continue
+        if state == "block_comment":
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                out[i] = out[i + 1] = " "
+                i += 2
+                continue
+            if ch == "*" and nxt == "/":
+                block_depth -= 1
+                out[i] = out[i + 1] = " "
+                i += 2
+                if block_depth == 0:
+                    state = "code"
+                continue
+            if ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+        if state == "str":
+            if ch == "\\":
+                if i + 1 < n and text[i + 1] != "\n":
+                    out[i] = out[i + 1] = " "
+                i += 2
+                continue
+            if ch == '"':
+                out[i] = " "
+                state = "code"
+                i += 1
+                continue
+            if ch != "\n":
+                out[i] = " "
+            i += 1
+            continue
+    code_lines = "".join(out).split("\n")
+
+    # cfg(test) ranges: find '#[cfg(test)]' then the following mod item body.
+    # cfg(test) 区间：定位 '#[cfg(test)]' 之后 mod 项的体范围。
+    for idx, line in enumerate(lines):
+        if "#[cfg(test)]" not in line:
+            continue
+        # Look from this line onward for 'mod' + '{' (block) or ';' (semicolon form).
+        j = idx
+        brace_seen = False
+        depth = 0
+        start_line = idx
+        while j < len(lines):
+            seg = strip_rust_single_line(lines[j])
+            if not brace_seen and re.search(r"\bmod\b", seg):
+                if "{" in seg:
+                    brace_seen = True
+                    depth += seg.count("{") - seg.count("}")
+                    if depth <= 0:
+                        cfg_ranges.append((start_line, j))
+                        break
+                elif ";" in seg:
+                    cfg_ranges.append((start_line, j))
+                    break
+            elif brace_seen:
+                depth += seg.count("{") - seg.count("}")
+                if depth <= 0:
+                    cfg_ranges.append((start_line, j))
+                    break
+            j += 1
+        else:
+            cfg_ranges.append((start_line, len(lines) - 1))
+    return code_lines, cfg_ranges
+
+
+def strip_rust_single_line(line: str) -> str:
+    """Remove // comments from a single line for keyword scanning. 单行去 // 注释。"""
+    idx = line.find("//")
+    return line if idx < 0 else line[:idx]
+
+
+def _in_ranges(lineno: int, ranges: list[tuple[int, int]]) -> bool:
+    # ranges are 0-based inclusive indices; lineno is 0-based.
+    return any(lo <= lineno <= hi for lo, hi in ranges)
+
+
+def parse_systemd_unit(text: str) -> dict[str, list[str]]:
+    """Parse a systemd unit into {directive: [tokens]} with continuation + comments.
+
+    解析 systemd 单元为 {指令: [tokens]}，处理续行与注释。
+    """
+    merged: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        stripped = raw.rstrip("\n")
+        if stripped.endswith("\\"):
+            buf += stripped[:-1] + " "
+            continue
+        buf += stripped
+        merged.append(buf)
+        buf = ""
+    if buf:
+        merged.append(buf)
+    units: dict[str, list[str]] = {}
+    for line in merged:
+        line = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        tokens = [t for t in value.strip().split() if t]
+        units.setdefault(key, []).extend(tokens)
+    return units
+
+
+# ---------------------------------------------------------------------------
+# Rules / 规则
+# ---------------------------------------------------------------------------
+
+def rule_r1_retired(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R1", "retired-subsystem resurrection")
+    res.checked = len(RETIRED_PATHS)
+    for kind, value in RETIRED_PATHS:
+        if kind == "dir":
+            prefix = value.rstrip("/")
+            for rel in ctx.files:
+                if rel == prefix or rel.startswith(prefix + "/"):
+                    res.violations.append(Violation("R1", rel, None, "retired path resurrected"))
+        else:
+            for rel in ctx.files:
+                if fnmatch.fnmatchcase(rel, value):
+                    res.violations.append(Violation("R1", rel, None, "retired path resurrected"))
+    return res
+
+
+def _basename(rel: str) -> str:
+    return rel.rsplit("/", 1)[-1]
+
+
+def _is_test_file(rel: str) -> bool:
+    parts = rel.split("/")
+    if any(p in ("test", "tests") for p in parts[:-1]):
+        return True
+    base = parts[-1]
+    return base.startswith("test_") or re.match(r".*_test\.(py|rs|js|cjs|sh)$", base) is not None
+
+
+def rule_r2_test_hygiene(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R2", "test hygiene and zero-baseline")
+    res.checked = 1
+    text_exts = (".py", ".rs", ".js", ".cjs", ".c", ".h", ".cpp", ".sh")
+    for rel in ctx.files:
+        if rel.startswith("deploy/test/") and rel.endswith(".py"):
+            base = _basename(rel)
+            if not (fnmatch.fnmatchcase(base, "test_*.py") or base == "conftest.py"):
+                res.violations.append(Violation("R2", rel, None, "non-test file in deploy/test"))
+        if _is_test_file(rel) and rel.endswith(text_exts):
+            lines = ctx.read_lines(rel)
+            if lines is None:
+                res.errors.append(RuleError("R2", f"cannot read {rel}"))
+                continue
+            for i, line in enumerate(lines, start=1):
+                for marker in HOST_PATH_MARKERS:
+                    if marker in line:
+                        res.violations.append(Violation("R2", rel, i, "host-specific path in test"))
+                        break
+    base_lines = ctx.read_lines(BASELINE_PATH)
+    if base_lines is None:
+        res.violations.append(Violation("R2", BASELINE_PATH, None, "baseline file missing"))
+    else:
+        active = [ln for ln in base_lines if ln.strip() and not ln.strip().startswith("#")]
+        if active:
+            res.violations.append(
+                Violation("R2", BASELINE_PATH, None, f"has {len(active)} active entry(ies), expected 0")
+            )
+    return res
+
+
+_EPRINTLN_RE = re.compile(r"(?<![A-Za-z0-9_!])(?:eprintln|println)\s*!")
+_PRINT_RE = re.compile(r"(?<![\w.])print\s*\(")
+
+
+def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R3", "logging discipline")
+    res.checked = 1
+    for rel in ctx.files:
+        if not rel.endswith(".rs"):
+            continue
+        if not rel.startswith("Master/Web-Next/src/"):
+            continue
+        if _basename(rel) == RUST_LOG_FILE or _is_test_file(rel):
+            continue
+        lines = ctx.read_lines(rel)
+        if lines is None:
+            res.errors.append(RuleError("R3", f"cannot read {rel}"))
+            continue
+        code_lines, cfg_ranges = strip_rust(lines)
+        for i, code in enumerate(code_lines):
+            if _in_ranges(i, cfg_ranges):
+                continue
+            if _EPRINTLN_RE.search(code):
+                res.violations.append(Violation("R3", rel, i + 1, "raw eprintln!/println! in production"))
+    # Python production print(
+    for rel in ctx.files:
+        if not rel.endswith(".py"):
+            continue
+        in_scope = (
+            rel.startswith("Master/Gateway/app/")
+            or rel.startswith("Master/OTA/app/")
+            or rel.startswith("Master/ROS/ros2_ws/src/")
+        )
+        if not in_scope:
+            continue
+        if _is_test_file(rel):
+            continue
+        if "/test/" in rel or "/tests/" in rel or "/scripts/" in rel:
+            continue
+        if _basename(rel) in PRINT_ALLOW_FILES:
+            continue
+        if any(rel.startswith("Master/ROS/ros2_ws/src/" + p) for p in PRINT_ALLOW_PREFIXES):
+            continue
+        lines = ctx.read_lines(rel)
+        if lines is None:
+            res.errors.append(RuleError("R3", f"cannot read {rel}"))
+            continue
+        for i, line in enumerate(lines, start=1):
+            if line.lstrip().startswith("#"):
+                continue
+            if _PRINT_RE.search(line):
+                res.violations.append(Violation("R3", rel, i, "raw print( in production"))
+    return res
+
+
+_IIC_REVERSE_IMPORT = (
+    re.compile(r"^\s*from\s+(?:Master\.)?(?:Gateway|OTA)(?:[.\s]|$)"),
+    re.compile(r"^\s*import\s+(?:Master\.)?(?:Gateway|OTA)(?:[.,\s]|$)"),
+)
+
+
+def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R4", "module boundary + size ratchet")
+    res.checked = 1
+    # iir_common must not import Gateway/OTA.
+    for rel in ctx.files:
+        if not (rel.startswith("Master/iir_common/") and rel.endswith(".py")):
+            continue
+        lines = ctx.read_lines(rel)
+        if lines is None:
+            res.errors.append(RuleError("R4", f"cannot read {rel}"))
+            continue
+        for i, line in enumerate(lines, start=1):
+            if line.lstrip().startswith("#"):
+                continue
+            if any(p.search(line) for p in _IIC_REVERSE_IMPORT):
+                res.violations.append(Violation("R4", rel, i, "reverse dependency on Gateway|OTA"))
+    # Size ratchet: ros/*.rs (exclude tests.rs) and web/js/*.js.
+    for rel in ctx.files:
+        if re.match(r"^Master/Web-Next/src/ros/[^/]+\.rs$", rel):
+            if _basename(rel) == "tests.rs":
+                continue
+            n = _line_count(ctx, rel)
+            if n is not None and n > ROS_RS_MAX_LINES:
+                res.violations.append(Violation("R4", rel, None, f"{n} lines exceeds {ROS_RS_MAX_LINES}"))
+        elif re.match(r"^Master/Web-Next/web/js/[^/]+\.js$", rel):
+            n = _line_count(ctx, rel)
+            if n is not None and n > WEB_JS_MAX_LINES:
+                res.violations.append(Violation("R4", rel, None, f"{n} lines exceeds {WEB_JS_MAX_LINES}"))
+    return res
+
+
+def _line_count(ctx: ScanContext, rel: str) -> int | None:
+    lines = ctx.read_lines(rel)
+    return None if lines is None else len(lines)
+
+
+_ENV_PATTERNS = (
+    re.compile(r"os\.environ\.(?:get|setdefault|pop)\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
+    re.compile(r"os\.environ\[\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
+    re.compile(r"os\.getenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
+    re.compile(r"\bgetenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
+    re.compile(r"env::var(?:_os)?\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\""),
+)
+_ENV_PATTERNS_DOTALL = (
+    re.compile(r"os\.environ\.(?:get|setdefault|pop)\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", re.DOTALL),
+    re.compile(r"os\.getenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", re.DOTALL),
+    re.compile(r"env::var(?:_os)?\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\"", re.DOTALL),
+)
+_ENV_SERVICE_RE = re.compile(r"^\s*Environment=([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_ENV_SHELL_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+
+
+def _env_candidates(rel: str, lines: list[str]) -> set[str]:
+    names: set[str] = set()
+    for line in lines:
+        for pat in _ENV_PATTERNS:
+            names.update(pat.findall(line))
+        if rel.endswith(".service"):
+            m = _ENV_SERVICE_RE.match(line)
+            if m:
+                names.add(m.group(1))
+        if rel.endswith((".sh", ".service")):
+            names.update(_ENV_SHELL_RE.findall(line))
+    if rel.endswith((".py", ".rs")):
+        text = "\n".join(lines)
+        for pat in _ENV_PATTERNS_DOTALL:
+            names.update(pat.findall(text))
+    return {n for n in names if n.startswith("OPI_") or n.startswith("WEB_")}
+
+
+def rule_r5_env_prefix(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R5", "env-var prefix anti-proliferation")
+    res.checked = 1
+    for rel in ctx.files:
+        if not rel.endswith((".py", ".rs", ".sh", ".service")):
+            continue
+        lines = ctx.read_lines(rel)
+        if lines is None:
+            continue
+        for name in _env_candidates(rel, lines):
+            if name not in ENV_PREFIX_ALLOWLIST:
+                res.violations.append(
+                    Violation("R5", rel, None, f"unregistered {name} env var; use IIR_*")
+                )
+    return res
+
+
+def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R6", "independent-service boundary")
+    res.checked = 1
+    lines = ctx.read_lines(IIR_TARGET)
+    if lines is None:
+        res.errors.append(RuleError("R6", f"cannot read {IIR_TARGET}"))
+        return res
+    units = parse_systemd_unit("\n".join(lines))
+    requires = units.get("Requires", [])
+    wants = units.get("Wants", [])
+    if OTA_AGENT_UNIT in requires:
+        res.violations.append(Violation("R6", IIR_TARGET, None, "Requires= must not include iir-ota-agent.service"))
+    if CHASSIS_UNIT not in wants:
+        res.violations.append(Violation("R6", IIR_TARGET, None, "Wants= must include iir-chassis.service"))
+    return res
+
+
+RULES = (
+    rule_r1_retired,
+    rule_r2_test_hygiene,
+    rule_r3_log_discipline,
+    rule_r4_boundaries_and_size,
+    rule_r5_env_prefix,
+    rule_r6_systemd_boundary,
+)
+
+
+# ---------------------------------------------------------------------------
+# Orchestration / 编排
+# ---------------------------------------------------------------------------
+
+def run_checks(root: Path) -> tuple[str, list[RuleResult]]:
+    source, files = resolve_inventory(root)
+    ctx = ScanContext(root=root, source=source, files=files)
+    results: list[RuleResult] = []
+    for func in RULES:
+        try:
+            results.append(func(ctx))
+        except Exception as exc:  # pragma: no cover - defensive: keep other rules running
+            rule_id = getattr(func, "__name__", "R?").upper().replace("RULE_", "")[:2]
+            r = RuleResult(rule_id, "rule crashed")
+            r.errors.append(RuleError(rule_id, f"rule crashed: {exc}"))
+            results.append(r)
+    return source, results
+
+
+def build_report(root: Path, source: str, results: list[RuleResult]) -> dict:
+    violations = []
+    errors = []
+    summary = {}
+    for r in results:
+        summary[r.rule] = {"checked": r.checked, "hits": len(r.violations), "errors": len(r.errors)}
+        for v in r.violations:
+            violations.append({"rule": v.rule, "path": v.path, "line": v.line, "message": v.message})
+        for e in r.errors:
+            errors.append({"rule": e.rule, "message": e.message})
+    violations.sort(key=lambda d: (int(d["rule"][1:]), d["path"], d["line"] or 0, d["message"]))
+    if errors:
+        exit_code = 2
+    elif violations:
+        exit_code = 1
+    else:
+        exit_code = 0
+    return {
+        "root": root.as_posix(),
+        "source": source,
+        "violations": violations,
+        "errors": errors,
+        "summary": summary,
+        "exit_code": exit_code,
+    }
+
+
+def print_text_report(report: dict) -> None:
+    print(f"source={report['source']}")
+    parts = []
+    for rule in ("R1", "R2", "R3", "R4", "R5", "R6"):
+        s = report["summary"].get(rule, {})
+        parts.append(f"{rule} checked={s.get('checked', 0)} hits={s.get('hits', 0)}")
+    print("SUMMARY " + " | ".join(parts))
+    for v in report["violations"]:
+        loc = v["path"] if v["line"] is None else f"{v['path']}:{v['line']}"
+        print(f"[{v['rule']}] {loc}: {v['message']}")
+    for e in report["errors"]:
+        print(f"[{e['rule']}] ERROR: {e['message']}")
+    if report["exit_code"] == 0:
+        print("ARCH CHECK PASSED (R1-R6)")
+    elif report["exit_code"] == 1:
+        print(f"ARCH CHECK FAILED: {len(report['violations'])} violation(s)")
+    else:
+        print("ARCH CHECK ERROR: rule execution error(s)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Machine-enforced architecture gate (R1-R6).")
+    parser.add_argument("--root", default=str(Path(__file__).resolve().parent.parent),
+                        help="Repository root to scan (default: repo containing scripts/).")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        print("ARCH CHECK ERROR: root not found", file=sys.stderr)
+        return 2
+
+    source, results = run_checks(root)
+    report = build_report(root, source, results)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print_text_report(report)
+    return report["exit_code"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

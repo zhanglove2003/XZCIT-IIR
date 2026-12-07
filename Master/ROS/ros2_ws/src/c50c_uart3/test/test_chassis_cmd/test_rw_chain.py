@@ -357,6 +357,6 @@ def test_a_candidate_commit_is_recorded():
     """
     hashes = fw_v3_harness.firmware_hashes()
     assert set(hashes) == set(fw_v3_harness.RECORDED_SHA256)
-    for rel in ('BALANCE/chassis_ack.c', 'BALANCE/Inc/chassis_ack.h'):
+    for rel in ('App/protocol/protocol_v3.c', 'App/protocol/protocol_v3.h'):
         assert hashes[rel] == fw_v3_harness.RECORDED_SHA256[rel], (
             f'{rel} 哈希与记录不一致：v3 契约源码已变更，本证据失效')

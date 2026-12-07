@@ -335,12 +335,28 @@ class RosStraightInput:
             self._chain.set_safety_permission(False, 'malformed_permission',
                                               0.0, float(self._clock()))
             return False
+        reverse = payload.get('reverse')
+        if (reverse is not None and
+                (not isinstance(reverse, dict) or
+                 any(not isinstance(reverse.get(key), bool)
+                     for key in ('allowed', 'left', 'right')))):
+            self.state.safety_malformed += 1
+            self._chain.set_safety_permission(False, 'malformed_permission',
+                                              0.0, float(self._clock()))
+            return False
+        manual_evidence = payload.get('manual_evidence')
         self.state.received_safety += 1
         allowed = payload['allowed']
         reason = str(payload.get('reason') or ('ok' if allowed else 'denied'))
         ttl = float(payload['ttl_s'])
-        self._chain.set_safety_permission(allowed, reason, ttl,
-                                          float(self._clock()))
+        if reverse is None:
+            self._chain.set_safety_permission(allowed, reason, ttl,
+                                              float(self._clock()),
+                                              manual_evidence=manual_evidence)
+        else:
+            self._chain.set_safety_permission(allowed, reason, ttl,
+                                              float(self._clock()), reverse=reverse,
+                                              manual_evidence=manual_evidence)
         return True
 
     def _on_twist(self, msg: Any, kind: str) -> bool:

@@ -97,7 +97,11 @@
     img: null,
     ui: {
       page: 'overview',
+      ctlTab: 'manual',     // Active control sub-tab: manual | sensors | map | inspection | ota.
+                            // 当前控制页子标签：manual | sensors | map | inspection | ota。
       authed: false,        // admin 已登录（服务端按连接记，断线重连需重登）
+      token: '',            // Tab-scoped admin bearer token mirrored in sessionStorage.
+                            // 当前标签页作用域内的管理员令牌（同步持久化到 sessionStorage）。
       rtt: null,            // ping-pong RTT ms
       lic: { state: 'idle', seq: 0, ageMs: null }, // 100ms 许可心跳（Worker）
       gear: 0,              // 手动速度 m/s（默认空档 0，需先恢复再挂挡）
@@ -113,11 +117,47 @@
     logs: { items: [], lastFrameAge: null, t: 0 },
   };
 
+  var TOKEN_KEY = 'iir-admin-token';
+
+  function readSessionToken() {
+    try {
+      return (window.sessionStorage && window.sessionStorage.getItem(TOKEN_KEY)) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function writeSessionToken(token) {
+    try {
+      if (!window.sessionStorage) return;
+      if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+      else window.sessionStorage.removeItem(TOKEN_KEY);
+    } catch (e) { /* sessionStorage unavailable */ }
+  }
+
+  state.ui.token = readSessionToken();
+
   var dirty = 0;
 
   C.Store = {
     FLAGS: F,
     state: state,
+
+    /** Return the current tab-scoped admin token from memory or sessionStorage.
+     *  读取当前标签页内存或 sessionStorage 中的管理员令牌。 */
+    getToken: function () {
+      if (!state.ui.token) state.ui.token = readSessionToken();
+      return state.ui.token || '';
+    },
+
+    /** Persist or clear the tab-scoped admin token in memory and sessionStorage.
+     *  在内存与 sessionStorage 中保存或清除当前标签页管理员令牌。 */
+    setToken: function (token) {
+      var clean = token ? String(token).trim() : '';
+      state.ui.token = clean;
+      writeSessionToken(clean);
+      return clean;
+    },
 
     /** 置脏位（WS onmessage / 交互回调里调用） */
     mark: function (flags) { dirty |= flags; },

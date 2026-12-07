@@ -1,0 +1,30 @@
+[Unit]
+Description=IIR OTA Agent (independent from iir.target)
+Documentation=file:///opt/iir/current/docs/ORANGE_PI_SECTION3_RESULTS.md
+# User units have no network-online.target; do not require the system target.
+# 用户级 unit 没有 network-online.target，不依赖系统 target。
+
+# Do not add PartOf=iir.target: a failed business upgrade must leave OTA
+# reachable for automatic or manual recovery.
+# 禁止添加 PartOf=iir.target：业务升级失败时 OTA 必须仍在线以便自动/手动救砖。
+
+[Service]
+Type=exec
+# Installed as a user unit: the user manager rejects User= and
+# SupplementaryGroups= with status 216/GROUP. The login user is already in
+# dialout for chassis access.
+# 本 unit 按用户级安装：用户管理器会以 216/GROUP 拒绝 User= 与
+# SupplementaryGroups=。登录用户本身已在 dialout 组，可访问底盘。
+EnvironmentFile=%h/.config/iir/wp5.env
+Environment=IIR_OTA_HOST=127.0.0.1
+Environment=IIR_OTA_PORT=8090
+# systemd does not expand env vars in WorkingDirectory; run-ota-agent.sh cd's
+# to ${IIR_DEPLOY_DIR}/../Master/OTA before exec.
+# systemd 的 WorkingDirectory 不展开环境变量；由 run-ota-agent.sh 在 exec 前
+# 切换到 ${IIR_DEPLOY_DIR}/../Master/OTA。
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-ota-agent.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

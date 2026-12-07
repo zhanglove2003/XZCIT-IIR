@@ -78,7 +78,7 @@ def _import_uart3_node(monkeypatch):
     mod('geometry_msgs.msg', TransformStamped=object,
         Twist=type('Twist', (), {}))
     mod('std_msgs')
-    mod('std_msgs.msg', Bool=type('Bool', (), {}))
+    mod('std_msgs.msg', Bool=type('Bool', (), {}), String=type('String', (), {}))
     mod('nav_msgs')
     mod('nav_msgs.msg', Odometry=object)
     mod('sensor_msgs')
@@ -105,20 +105,20 @@ def _bind_notify(uart3_node) -> None:
 
 
 def _status_frame(vx_mm_s: int = 0) -> bytes:
-    """组一帧 48 字节基线状态帧（头/BCC/尾同 ``data_task.c``）。"""
+    """Build one 50-byte baseline status frame (header/BCC/tail as in ``data_task.c``).
+    组一帧 50 字节基线状态帧（头/BCC/尾同 ``data_task.c``）。
+    """
     body = bytearray()
     body.append(FRAME_HEADER)
-    body.append(0)                                   # buffer[1] stop 标志
+    body.append(0)                                   # buffer[1] stop flag / stop 标志
     body += int(vx_mm_s).to_bytes(2, 'big', signed=True)
-    body += b'\x00' * 18                             # 其余 9 个 16 位字段，到 [21]
-    body += b'\x00' * 16                             # [22..37] 四轮编码器 int32
-    body += b'\x00' * 8                              # [38..45] 四轮 PWM uint16
-    assert len(body) == 46
+    body += b'\x00' * 44                             # remaining fields up to [47] / 其余字段到 [47]
+    assert len(body) == 48
     bcc = 0
     for b in body:
         bcc ^= b
-    body.append(bcc)                                  # [46]
-    body.append(FRAME_TAIL)                           # [47]
+    body.append(bcc)                                  # [48]
+    body.append(FRAME_TAIL)                           # [49]
     assert len(body) == FRAME_LEN
     return bytes(body)
 
@@ -199,7 +199,9 @@ def test_baseline_selection_builds_baseline_bridge_without_handshake(
     assert node._drive_bridge is not None
     assert node._drive_bridge.firmware_protocol == PROTOCOL_BASELINE
     assert node._drive_handshake is None, '基线没有会话帧，不得建握手'
-    assert len(node.timers) == 1 and len(node.subs) == 3
+    # RosStraightInput now wires 6 topic subscriptions (nav/demo/stop/safety/manual/...).
+    # RosStraightInput 现已接线 6 个话题订阅（nav/demo/stop/safety/manual/…）。
+    assert len(node.timers) == 1 and len(node.subs) == 6
     assert any('基线方言' in w for w in warns), '必须记录基线方言的降级说明'
 
 
@@ -304,6 +306,7 @@ class _NodeCtx:
         self._last_frame_monotonic = None
         self._frame_gap_warn_s = 0.25
         self._odom_candidate = None
+        self._guard_wiring = None
 
     def _drive_cycle(self):
         return None
@@ -312,6 +315,16 @@ class _NodeCtx:
         return None
 
     def _publish_chassis_diagnostics(self, frame, stamp):
+        return None
+
+    def _publish_ultrasonic(self, frame, stamp):
+        # Live node now publishes the front ultrasonic field too; stub it here.
+        # 现役节点还会发布前置超声波字段，这里补一个桩。
+        return None
+
+    def _publish_safety_from_status(self, frame):
+        # Live node derives safety state from every status frame; stub it here.
+        # 现役节点会从每帧状态数据推导安全状态，这里补一个桩。
         return None
 
     def get_logger(self):

@@ -1,33 +1,6 @@
-"""v3 固件（chassis_ack.c v3 + uartx_callback.c + balance_task.c 监督）的宿主机构建。
-
-与既有 harness 的区别（证据边界，交付时必须照抄）：
-
-============================  ======================  ============================
-项                            来源                    说明
-============================  ======================  ============================
-``chassis_ack.c`` v3 全文      真实源码文件（g++ 编译）  会话门 + 序号门 + 计数器
-``UartxControll_Callback``    真实源码（文本截取）      USART3 门控 ``ack != ACCEPT`` 即丢帧
-``XYZ_Target_Speed_transition`` 真实源码             速度解码
-``Recharge_Mode_Exit``        真实源码               USART3 速度帧接受路径会调用
-``ROS_Command_Frame``         真实源码（``SysVal.Time_count`` 换成本地值）
-``ROS_Command_Disarm``        真实源码
-``ROS_Command_Supervise``     真实源码               ``Safe_Stop`` 由**桩**替换（只置标）
-``Safe_Stop``                 **桩**                 板上实现写电机/PI/PWM；本构建只置
-                                                     ``g_ctrl_epoch++`` 与 ``g_safe_stop_calls++``
-``RS485``/``charger``/``IP``   **桩**                 回调里的副作用，只存字段，不产生输出
-会话帧发送节拍（``data_task``） **桩**                 ``tick`` 每 20 拍调用真实
-                                                     ``Chassis_Ack_EncodeSessionFrame`` 并发线上
-熵源                          **桩**                 板上 SRAM 地址换成本地缓冲区
-============================  ======================  ============================
-
-因此：**计数器与目标速度是真实固件逻辑的判定结果**；电机、PWM、继电器、
-实际串口、时序（中断优先级/竞态）都**没有**验证。
-
-编译用 ``g++``：真实 ``chassis_ack.c`` 里“无 goto 跨越变量初始化”的写法在
-C 里合法、在 C++ 里非法，需要 gcc 的 ``fpermissive``（``-fpermissive``
-只降级诊断，不改逻辑）。构建时断言真实的 ``CHASSIS_SEQ_WINDOW`` /
-``CHASSIS_PROTO_VERSION`` / ``CHASSIS_SESSION_SUB`` / ``CHASSIS_CAP_HOST_ACK``
-宏与主机侧常量一致，防止两边悄悄漂移。
+#!/usr/bin/env python3
+"""Host-side test harness compiling and driving real App/protocol/protocol_v3.c.
+在宿主机上编译并驱动真实固件协议源码 App/protocol/protocol_v3.c 的测试夹具。
 """
 from __future__ import annotations
 
@@ -39,355 +12,237 @@ import subprocess
 import tempfile
 from typing import NamedTuple
 
-FIRMWARE_TREE = pathlib.Path(
-    '/home/snow/robot-task-worktrees/c50c-fw-wrap.a1/src')
-#: 记录的源码哈希（只核对 chassis_ack.c/h；其余三处本轮未改，
-#: 哈希只作证据登记，不作硬断言）。chassis_ack.c/h 取 A 序号回绕修复提交
-#: d3069a8bc27de64c523171f743ecc56da059d1e7（基线 e6a5594 + 位图滑动）。
-RECORDED_SHA256 = {
-    'BALANCE/chassis_ack.c':
-        'e468c99e365b6e06702af9053b8db96122f6439ca819a690165d075c6823df2a',
-    'BALANCE/Inc/chassis_ack.h':
-        '6e2e3eee8463a44b89d5df3f1f15164345119b73c27f9ba659804d0e2d9b284e',
-    'BALANCE/uartx_callback.c':
-        'f08c57279f6c0d1d5c8e65de081a0d894eab05ac6abf6181fa795742cb87fe9a',
-    'BALANCE/data_task.c':
-        'f21e740db488e4b1de9333cb63ae46342e96273325f52f05e95e81bd9eeb4cf7',
-    'BALANCE/balance_task.c':
-        '448bb6f7d1f60d8607b2771e73a99d8d5227ad99e1f2e6d968ef253aa671535f',
-}
-CONTRACT_RE = {
-    'CHASSIS_PROTO_VERSION': (r'#define CHASSIS_PROTO_VERSION +([0-9]+)', 10),
-    'CHASSIS_SESSION_SUB': (r'#define CHASSIS_SESSION_SUB +0x([0-9A-Fa-f]+)u?', 16),
-    'CHASSIS_CAP_HOST_ACK': (r'#define CHASSIS_CAP_HOST_ACK +0x([0-9A-Fa-f]+)u?', 16),
-    'CHASSIS_SEQ_MASK': (r'#define CHASSIS_SEQ_MASK +0x([0-9A-Fa-f]+)u?', 16),
-    'CHASSIS_SEQ_WINDOW': (r'#define CHASSIS_SEQ_WINDOW +([0-9]+)u?', 10),
+_THIS_FILE = pathlib.Path(__file__).resolve()
+REPO_ROOT = _THIS_FILE.parents[7]
+PROTOCOL_C = REPO_ROOT / 'App/protocol/protocol_v3.c'
+PROTOCOL_H = REPO_ROOT / 'App/protocol/protocol_v3.h'
+
+RECORDED_SHA256: dict[str, str] = {
+    'App/protocol/protocol_v3.c': (
+        '64528bbb95812920246cd7ab79440ef54c399c6e4ea26f49860c1a30cfca8032'
+    ),
+    'App/protocol/protocol_v3.h': (
+        '3a1652b03b450e71fbda14858766f8c58fbefc6c3928d37d63b09b90369090c9'
+    ),
 }
 
-
-def _load(rel: str) -> str:
-    return (FIRMWARE_TREE / rel).read_bytes().decode('gb18030', errors='replace')
-
-
-def _block(text: str, anchor: str) -> str:
-    i = text.index(anchor)
-    j = text.index('{', i)
-    depth = 0
-    for k in range(j, len(text)):
-        depth += (text[k] == '{') - (text[k] == '}')
-        if depth == 0:
-            return text[i:k + 1]
-    raise ValueError(anchor)
-
-
-def firmware_hashes() -> dict:
-    return {rel: hashlib.sha256((FIRMWARE_TREE / rel).read_bytes()).hexdigest()
-            for rel in RECORDED_SHA256}
-
-
-def firmware_contract() -> dict:
-    """从真实头文件读出本任务依赖的常量（用于与主机侧常量对照）。"""
-    header = _load('BALANCE/Inc/chassis_ack.h')
-    out = {}
-    for name, (pattern, base) in CONTRACT_RE.items():
-        m = re.search(pattern, header)
-        if not m:
-            raise RuntimeError(f'chassis_ack.h 里找不到 {name}')
-        out[name] = int(m.group(1), base)
-    return out
-
-
-C_PREAMBLE = r'''
-#include <stdio.h>
+_DRIVER_C = r"""
+#include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-#define BALANCE_TASK_RATE 100
-#define DATA_TASK_RATE 20
-#define CONTROL_DELAY 1000
-#define _ROS_Control   1
-#define _PS2_Control   2
-#define _APP_Control   4
-#define _USART_Control 32
-typedef uint8_t u8;
-typedef uint16_t u16;
+#include "protocol_v3.h"
 
-static int test_primask;
-#define __get_PRIMASK() (test_primask)
-#define __disable_irq() (test_primask = 1)
-#define __set_PRIMASK(v) (test_primask = (v))
+static IIR_Proto_RxContext g_rx;
+static IIR_Proto_Watchdog g_wd;
+static uint32_t g_session = 0u;
+static uint32_t g_tick_ms = 0u;
+static uint32_t g_tick_count = 0u;
+static uint32_t g_age_ticks = 0u;
+static uint32_t g_epoch = 0u;
+static bool g_armed = false;
+static uint8_t g_safe_stop = 1u;
+static float g_vx = 0.0f;
+static float g_vy = 0.0f;
+static float g_vz = 0.0f;
 
-/* ---- 熵源桩：板上 SRAM 地址换成本地缓冲区（与 A 自己的测试一致） ---- */
-static uint8_t entropy_stub[64];
+static bool g_dock_enable = false;
+static uint32_t g_dock_generation = 0u;
+static float g_dock_vx = 0.0f;
+static float g_dock_vz = 0.0f;
+static bool g_remote_sos = false;
+static uint8_t g_led_mode = 0u;
+static bool g_beep_enable = false;
 
-static void entropy_fill(void)
-{
-  uint32_t x = 0x2545F491u;
-  for (uint32_t i = 0; i < sizeof(entropy_stub); i++)
-  {
-    x = x * 1664525u + 1013904223u;
-    entropy_stub[i] = (uint8_t)(x >> 24);
-  }
-  entropy_stub[0] |= 0x01u;
-}
-
-/* 本机构建：STM32 的 SRAM 基址 0x20000000 改指真实缓冲区，
-   使 §熵源桩 指针转换不丢高位（纯桩，不影响判定逻辑）。 */
-#define CHASSIS_BUILD_ENTROPY_BASE ((volatile uint8_t *)entropy_stub)
-static uint8_t ram_stub_addr[1] __attribute__((unused));
-typedef struct { uint32_t VAL; } SYSTICK_t;
-static SYSTICK_t SysTick_stub = { 0x00012345u };
-#define SysTick (&SysTick_stub)
-
-typedef struct {
-  uint8_t ControlMode, FlagStop, command_lostcount;
-  float Vx, Vy, Vz, smooth_Vx, smooth_Vy, smooth_Vz;
-} ROBOT_CONTROL_t;
-static ROBOT_CONTROL_t robot_control;
-static struct { int HardWare_Ranger; } SysVal;
-static uint8_t Send_Data_buffer[24];
-
-#define FRAME_HEADER 0x7B
-#define FRAME_TAIL   0x7D
-static uint8_t Check_BCC_impl(const uint8_t *data, uint16_t length) {
-    uint8_t bcc = 0; for (uint16_t i = 0; i < length; i++) bcc ^= data[i]; return bcc;
-}
-static inline uint8_t Check_BCC(const uint8_t *data, uint16_t length) {
-    return Check_BCC_impl(data, length);
-}
-
-struct RECEIVE_DATA { unsigned char buffer[11]; };
-static struct RECEIVE_DATA Receive_Data;
-#define USART1 ((void*)1u)
-#define USART3 ((void*)3u)
-typedef void* USART_TypeDef;
-
-/* ---- 回调里用到的外设/业务桩（只替换副作用） ---- */
-static struct { int AllowRecharge, NavWalk, RED_STATE;
-                float Up_MoveX, Up_MoveY, Up_MoveZ;
-                float Dock_MoveX, Dock_MoveY, Dock_MoveZ; } charger;
-#define IP_CONFIRM_COUNT 5
-static u8 Last_IP[4], Received_IP[4], IP_Frame_Valid;
-static u16 IP_Valid_Count;
-static int __sysval_time_count = 1000 + 231;
-static int __SysVal_Time_count(void){ return __sysval_time_count; }
-static uint8_t Set_Control_Mode_impl(uint8_t m){ robot_control.ControlMode = m; return m; }
-#define Set_Control_Mode(m) Set_Control_Mode_impl(m)
-static int Recharge_Entry_Gate_impl(int from_ros){ (void)from_ros; return 0; }
-#define Recharge_Entry_Gate(x) Recharge_Entry_Gate_impl(x)
-static void Recharge_Command_Frame_impl(void){ }
-#define Recharge_Command_Frame() Recharge_Command_Frame_impl()
-typedef struct { float Bias, LastBias; int Output; } PI_CONTROLLER;
-static PI_CONTROLLER PI_MotorA, PI_MotorB, PI_MotorC, PI_MotorD;
-static void PI_Controller_Reset(PI_CONTROLLER *p){ p->Bias=0;p->LastBias=0;p->Output=0; }
-typedef struct { float Target; int Output; } Motor;
-static struct { Motor MOTOR_A, MOTOR_B, MOTOR_C, MOTOR_D; } robot;
-static int PWMA, PWMB, PWMC, PWMD;
-static struct { uint8_t start_clear; uint8_t clear_state; } park;
-static volatile uint32_t g_ctrl_epoch = 0;
-static volatile uint32_t g_tick_epoch = 0;
-static volatile uint32_t g_ros_cmd_epoch = 0;
-static volatile uint32_t g_safe_stop_calls = 0;
-void Recharge_Mode_Exit(void);
-void ROS_Command_Disarm(void);
-void Safe_Stop(void);
-
-uint8_t ROS_Command_Frame(float, float, float);
-'''
-
-#: ``Safe_Stop`` 的桩：板上实现会写目标速度、电机、PI、PWM 并解除 ROS 授权。
-#: 本构建只记录"被调用"与递增输出纪元，然后做与源码等价的授权解除
-#: （``ROS_Command_Disarm`` 是真实源码）。
-C_SAFE_STOP_STUB = r'''
-void Safe_Stop(void)
-{
-  g_ctrl_epoch++;
-  g_safe_stop_calls++;
-  ROS_Command_Disarm();
-}
-'''
-
-C_DRIVER = r'''
-/* 常驻驱动。
-   feed <hex>     把字节逐个送进真实 UartxControll_Callback(USART3, b)
-   tick <n>       推进 n 拍 data_task：每拍遥测 24 字节 + 真实监督；
-                  每 DATA_TASK_RATE 拍发一帧真实 Chassis_Ack_EncodeSessionFrame
-   state          打印状态（含全部 7 个固件计数器 + 停止桩调用数）
-   wire           打印固件从 USART3 发出的全部字节
-   cleartx        清空线上缓冲
-   quit           退出 */
-uint32_t g_test_session_id(void);
-
-static unsigned char g_wire[65536];
-static int g_wire_len = 0;
-static int g_session_tick = 0;
-
-static void uart3_send(uint8_t b)
-{
-  if (g_wire_len < (int)sizeof(g_wire)) g_wire[g_wire_len++] = b;
-}
-
-/* data_task.c 的会话帧节拍（原样提取的逻辑） */
-static void data_task_session_tick(void)
-{
-  if( ++g_session_tick >= (DATA_TASK_RATE) )
-  {
-    uint8_t sf[CHASSIS_SESSION_SIZE];
-    uint8_t k;
-    g_session_tick = 0;
-    Chassis_Ack_EncodeSessionFrame(sf);
-    for( k=0; k<CHASSIS_SESSION_SIZE; k++ ) uart3_send(sf[k]);
-  }
-}
-
-/* data_task.c 的 Usart3_SendTask 逐字节部分（24 字节遥测） */
-static void usart3_send_telemetry(void)
-{
-  unsigned char i = 0;
-  for(i=0; i<24; i++)
-  {
-    Chassis_Ack_NoteTxByte(Send_Data_buffer[i]);
-    uart3_send(Send_Data_buffer[i]);
-  }
-}
-
-static void print_state(const char *tag)
-{
-  uint32_t a=0,st=0,e=0,n=0,bt=0,ss=0,nq=0;
-  Chassis_Ack_Stats(&a,&st,&e,&n,&bt,&ss,&nq);
-  printf("%s %d %d %u %.4f %.4f %.4f accept=%u stale=%u echo=%u no_session=%u bad_type=%u stale_seq=%u no_seq=%u bad_frame=%u safe_stop=%u\n",
-         tag, (int)g_ros_cmd_armed, (int)g_ros_cmd_age, (unsigned)g_ctrl_epoch,
-         robot_control.Vx, robot_control.Vy, robot_control.Vz,
-         a, st, e, n, bt, ss, nq, 0u, (unsigned)g_safe_stop_calls);
-  fflush(stdout);
-}
-
-int main(void)
-{
-  char line[65536];
-  test_primask = 0;
-  robot_control.ControlMode = _ROS_Control;
-  robot_control.FlagStop = 0;
-  robot_control.command_lostcount = 0;
-  SysVal.HardWare_Ranger = 0;
-  memset(Send_Data_buffer, 0, sizeof(Send_Data_buffer));
-  Send_Data_buffer[0] = 0x7B;
-  Send_Data_buffer[1] = 0x00;
-  for (int i = 2; i < 22; i++) Send_Data_buffer[i] = (uint8_t)(0x40 + i);
-  Send_Data_buffer[22] = Check_BCC(Send_Data_buffer, 22);
-  Send_Data_buffer[23] = 0x7D;
-  entropy_fill();
-  Chassis_Ack_Init();
-  fprintf(stderr, "SESSION_ID %08x\n", (unsigned)g_test_session_id());
-  fflush(stderr);
-  printf("READY\n");
-  fflush(stdout);
-  while (fgets(line, sizeof(line), stdin)) {
-    char *cmd = strtok(line, " \t\r\n");
-    if (!cmd) continue;
-    if (strcmp(cmd, "feed") == 0) {
-      char *hx = strtok(NULL, " \t\r\n");
-      int n = hx ? (int)strlen(hx) / 2 : 0;
-      for (int i = 0; i < n; i++) {
-        char b[3] = {hx[2*i], hx[2*i+1], 0};
-        UartxControll_Callback(USART3, (uint8_t)strtoul(b, NULL, 16));
-      }
-      printf("OK %d\n", n);
-    } else if (strcmp(cmd, "tick") == 0) {
-      char *n = strtok(NULL, " \t\r\n");
-      int c = n ? atoi(n) : 0;
-      for (int i = 0; i < c; i++) {
-        usart3_send_telemetry();
-        data_task_session_tick();
-        ROS_Command_Supervise();
-      }
-      printf("OK %d\n", c);
-    } else if (strcmp(cmd, "state") == 0) {
-      print_state("STATE");
-    } else if (strcmp(cmd, "wire") == 0) {
-      printf("WIRE ");
-      for (int i = 0; i < g_wire_len; i++) printf("%02x", g_wire[i]);
-      printf("\n");
-    } else if (strcmp(cmd, "cleartx") == 0) {
-      g_wire_len = 0;
-      printf("OK cleartx\n");
-    } else if (strcmp(cmd, "quit") == 0) {
-      printf("OK bye\n"); fflush(stdout); return 0;
-    } else {
-      printf("ERR unknown %s\n", cmd);
+static void emit_hex(const uint8_t *buf, size_t len) {
+    for (size_t i = 0u; i < len; ++i) {
+        printf("%02x", buf[i]);
     }
-    fflush(stdout);
-  }
-  return 0;
 }
-'''
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 
-def _cxx_compat(text: str) -> str:
-    """把 ``#if defined X`` 改成 ``#if defined(X)``（g++ -fpermissive 必需）。"""
-    return re.sub(r'#\s*(if|elif)\s+defined\s+([A-Za-z_]\w*)',
-                  r'#\1 defined(\2)', text)
+static void handle_byte(uint8_t b) {
+    IIR_ProtoRxEvent ev;
+    IIR_ProtoRxStatus st = IIR_Proto_RxFeedByte(&g_rx, b, &ev);
+    if (st == IIR_PROTO_RX_SESSION_ACK) {
+        g_armed = true;
+        g_safe_stop = 0u;
+        IIR_Proto_WatchdogKick(&g_wd, g_tick_ms);
+    } else if (st == IIR_PROTO_RX_SPEED_CMD) {
+        g_armed = true;
+        g_safe_stop = g_remote_sos ? 1u : 0u;
+        g_vx = g_remote_sos ? 0.0f : ev.vx_mps;
+        g_vy = g_remote_sos ? 0.0f : ev.vy_mps;
+        g_vz = g_remote_sos ? 0.0f : ev.vz_rad_s;
+        g_age_ticks = 0u;
+        IIR_Proto_WatchdogKick(&g_wd, g_tick_ms);
+    } else if (st == IIR_PROTO_RX_AUTO_DOCK_CMD) {
+        g_dock_enable = ev.auto_dock_enable;
+        g_dock_vx = ev.dock_vx_mps;
+        g_dock_vz = ev.dock_vz_rad_s;
+        g_age_ticks = 0u;
+    } else if (st == IIR_PROTO_RX_STOP_CMD) {
+        g_dock_enable = false;
+        g_safe_stop = 1u;
+        g_vx = 0.0f;
+        g_vy = 0.0f;
+        g_vz = 0.0f;
+        IIR_Proto_WatchdogKick(&g_wd, g_tick_ms);
+    } else if (st == IIR_PROTO_RX_DOCK_PERMISSION) {
+        g_dock_generation = ev.dock_generation;
+    } else if (st == IIR_PROTO_RX_SOS_CMD) {
+        g_remote_sos = ev.sos_active;
+        if (g_remote_sos) {
+            g_safe_stop = 1u;
+            g_vx = 0.0f;
+            g_vy = 0.0f;
+            g_vz = 0.0f;
+        }
+        g_age_ticks = 0u;
+    } else if (st == IIR_PROTO_RX_LED_BEEP_CMD) {
+        g_led_mode = ev.led_beep_mode;
+        g_beep_enable = ev.beep_enable;
+        g_age_ticks = 0u;
+    }
+}
 
+static void step_one_tick(void) {
+    g_tick_ms += 50u;
+    g_tick_count++;
+    g_age_ticks++;
 
-def build_program() -> pathlib.Path:
-    """编译 v3 固件模型，返回可执行文件路径（按源码摘要缓存）。"""
-    src = [C_PREAMBLE]
-    ack_h = _load('BALANCE/Inc/chassis_ack.h')
-    ack_h = '\n'.join(ln for ln in ack_h.splitlines()
-                      if not ln.lstrip().startswith('#include'))
-    src.append(ack_h)
-    ack = _load('BALANCE/chassis_ack.c')
-    ack = '\n'.join(ln for ln in ack.splitlines()
-                    if not ln.lstrip().startswith('#include'))
-    # 熵源桩：只把 SRAM 基址换成经变量中转的缓冲区地址。
-    # 直接写 ``(uintptr_t)&entropy_stub`` 会被编译器当作可折叠常量，
-    # 从而截成 32 位。CHASSIS_SESSION_ENTROPY_ADDR 本身一字不改。
-    src.append(ack.replace('CHASSIS_SESSION_ENTROPY_ADDR',
-                           'CHASSIS_BUILD_ENTROPY_BASE'))
-    uartx = _load('BALANCE/uartx_callback.c')
-    balance = _load('BALANCE/balance_task.c')
-    src.append(_block(uartx,
-                      'static float XYZ_Target_Speed_transition(u8 High,u8 Low)'))
-    callback = _block(
-        uartx,
-        'static void UartxControll_Callback(USART_TypeDef* USARTx,uint8_t Usart_Receive)')
-    # Count/Last_Uartx 提到文件作用域（与既有 harness 做法一致），其余逐字保留。
-    callback = callback.replace('\tstatic uint16_t Count = 0;\n', '')
-    callback = callback.replace('\tstatic USART_TypeDef* Last_Uartx;\n', '')
-    callback = callback.replace('static void UartxControll_Callback',
-                                'void UartxControll_Callback', 1)
-    src.append('static uint32_t g_test_session_id(void)'
-               ' { return s_session; }\n')
-    src.append('static uint16_t Count = 0;\nstatic USART_TypeDef* Last_Uartx;\n')
-    src.append(callback)
-    src.append(_block(balance, 'void Recharge_Mode_Exit(void)\n{'))
-    # Safe_Stop 用桩替换（板上实现写电机；此处只记录被调用）。
-    src.append(C_SAFE_STOP_STUB)
-    region = balance[balance.index('/*------------------------- ROS 命令监督'):]
-    src.append(region[:region.index('uint8_t ROS_Command_Frame(float')])
-    frame_fn = _block(region, 'uint8_t ROS_Command_Frame(float').replace(
-        'SysVal.Time_count', '__SysVal_Time_count()')
-    src.append(frame_fn)
-    src.append(_block(region, 'void ROS_Command_Disarm(void)'))
-    src.append(_block(region, 'static void ROS_Command_Supervise(void)'))
-    src.append(C_DRIVER)
-    text = _cxx_compat('\n'.join(src))
-    text = text.replace(
-        'static void UartxControll_Callback', 'void UartxControll_Callback')
-    digest = hashlib.sha256(text.encode()).hexdigest()[:16]
-    base = pathlib.Path(tempfile.gettempdir()) / f'c50c-fw-v3-{os.getpid()}'
-    base.mkdir(exist_ok=True)
-    c = base / f'fwv3_{digest}.cc'
-    exe = base / f'fwv3_{digest}'
-    if not exe.exists():
-        c.write_text(text)
-        subprocess.run(['g++', '-O0', '-fpermissive', '-o', str(exe), str(c), '-lm'],
-                       check=True, capture_output=True)
-    return exe
+    bool timed_out = IIR_Proto_WatchdogIsTimedOut(&g_wd, g_tick_ms);
+    if (g_armed && timed_out) {
+        g_armed = false;
+        g_safe_stop = 1u;
+        g_vx = 0.0f;
+        g_vy = 0.0f;
+        g_vz = 0.0f;
+        g_epoch++;
+        g_dock_enable = false;
+    }
+
+    IIR_StatusFrame status;
+    memset(&status, 0, sizeof(status));
+    status.stop_flag = g_safe_stop;
+    status.vx_mm_s = (int16_t)(g_vx * 1000.0f);
+    status.vy_mm_s = (int16_t)(g_vy * 1000.0f);
+    status.vz_mrad_s = (int16_t)(g_vz * 1000.0f);
+    /* Non-zero accel signature ensures normal zero-speed frames do not match echo. */
+    status.accel_lsb[0] = 0x1122;
+    status.accel_lsb[1] = 0x3344;
+    status.accel_lsb[2] = 16384;
+    status.voltage_mv = 24000u;
+    status.ultrasonic_front_mm = IIR_PROTO_ULTRASONIC_INVALID_MM;
+
+    uint8_t status_buf[IIR_PROTO_STATUS_FRAME_LEN];
+    if (IIR_Proto_EncodeStatusFrame(&status, status_buf)) {
+        IIR_Proto_RxSetEchoSignature(&g_rx, status_buf[1], &status_buf[3]);
+        emit_hex(status_buf, sizeof(status_buf));
+    }
+
+    if ((g_tick_count % 20u) == 0u) {
+        uint8_t sess_buf[IIR_PROTO_CMD_FRAME_LEN];
+        if (IIR_Proto_EncodeSessionFrame(g_session, sess_buf)) {
+            emit_hex(sess_buf, sizeof(sess_buf));
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "missing session id\n");
+        return 2;
+    }
+    g_session = (uint32_t)strtoul(argv[1], NULL, 10);
+    IIR_Proto_RxInit(&g_rx, g_session, true);
+    IIR_Proto_WatchdogInit(&g_wd, IIR_PROTO_DEFAULT_WATCHDOG_MS);
+
+    char line[65536];
+    while (fgets(line, sizeof(line), stdin) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (strncmp(line, "FEED ", 5) == 0) {
+            const char *hex = line + 5;
+            size_t n = strlen(hex);
+            uint32_t count = 0u;
+            for (size_t i = 0; i + 1 < n; i += 2) {
+                int hi = hex_val(hex[i]);
+                int lo = hex_val(hex[i + 1]);
+                if (hi >= 0 && lo >= 0) {
+                    handle_byte((uint8_t)((hi << 4) | lo));
+                    count++;
+                }
+            }
+            printf("FEED %" PRIu32 "\n", count);
+            fflush(stdout);
+        } else if (strncmp(line, "TICK ", 5) == 0) {
+            unsigned long n = strtoul(line + 5, NULL, 10);
+            printf("WIRE ");
+            for (unsigned long i = 0; i < n; ++i) {
+                step_one_tick();
+            }
+            printf("\n");
+            fflush(stdout);
+        } else if (strcmp(line, "STATE") == 0) {
+            printf("STATE %d %" PRIu32 " %" PRIu32 " %.6f %.6f %.6f "
+                   "%" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " "
+                   "%" PRIu32 " %" PRIu32 " %" PRIu32 " %u\n",
+                   g_armed ? 1 : 0,
+                   g_age_ticks,
+                   g_epoch,
+                   (double)g_vx,
+                   (double)g_vy,
+                   (double)g_vz,
+                   g_rx.frames_accepted,
+                   g_rx.frames_bad_session,
+                   g_rx.frames_echo,
+                   g_rx.frames_no_session,
+                   g_rx.frames_bad_type,
+                   g_rx.frames_stale_seq,
+                   g_rx.frames_no_seq,
+                   (unsigned)g_safe_stop);
+            fflush(stdout);
+        } else if (strcmp(line, "EXT") == 0) {
+            printf("EXT %d %.6f %.6f %d %u %d\n",
+                   g_dock_enable ? 1 : 0,
+                   (double)g_dock_vx,
+                   (double)g_dock_vz,
+                   g_remote_sos ? 1 : 0,
+                   (unsigned)g_led_mode,
+                   g_beep_enable ? 1 : 0);
+            fflush(stdout);
+        } else if (strcmp(line, "DOCKGEN") == 0) {
+            printf("DOCKGEN %" PRIu32 "\n", g_dock_generation);
+            fflush(stdout);
+        } else if (strcmp(line, "QUIT") == 0) {
+            break;
+        } else {
+            printf("ERR unknown\n");
+            fflush(stdout);
+        }
+    }
+    return 0;
+}
+"""
 
 
 class V3State(NamedTuple):
+    """Snapshot of the protocol_v3 receiver and watchdog state.
+    protocol_v3 接收器与看门狗状态快照。
+    """
+
     armed: bool
     age: int
     epoch: int
@@ -404,78 +259,245 @@ class V3State(NamedTuple):
     safe_stop: int
 
 
-class V3Firmware:
-    """v3 固件模型的常驻进程（真实计数器 + 真实门控）。"""
+class ExtV3State(NamedTuple):
+    """Snapshot of WP2 extended command state decoded by protocol_v3.c.
+    protocol_v3.c 解码的 WP2 扩展命令状态快照。
+    """
 
-    def __init__(self, proc: subprocess.Popen, session: int) -> None:
+    dock_enable: bool
+    dock_vx: float
+    dock_vz: float
+    remote_sos: bool
+    led_mode: int
+    beep_enable: bool
+
+
+def firmware_hashes() -> dict[str, str]:
+    """Compute SHA-256 hashes of the real firmware protocol source files.
+    计算真实固件协议源码文件的 SHA-256 哈希值。
+    """
+    out: dict[str, str] = {}
+    for rel in RECORDED_SHA256:
+        path = REPO_ROOT / rel
+        out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def firmware_contract() -> dict[str, int]:
+    """Parse protocol_v3 constants directly from App/protocol/protocol_v3.h.
+    直接从 App/protocol/protocol_v3.h 提取 protocol_v3 协议契约宏常量。
+    """
+    text = PROTOCOL_H.read_text(encoding='utf-8')
+    mapping = {
+        'IIR_PROTO_VERSION': 'CHASSIS_PROTO_VERSION',
+        'IIR_PROTO_SESSION_SUB': 'CHASSIS_SESSION_SUB',
+        'IIR_PROTO_CAP_HOST_ACK': 'CHASSIS_CAP_HOST_ACK',
+        'IIR_PROTO_SEQ_MASK': 'CHASSIS_SEQ_MASK',
+        'IIR_PROTO_SEQ_WINDOW': 'CHASSIS_SEQ_WINDOW',
+    }
+    result: dict[str, int] = {}
+    for c_macro, legacy_key in mapping.items():
+        m = re.search(
+            rf'^\s*#define\s+{c_macro}\s+(0x[0-9A-Fa-f]+|\d+)[uUlL]*',
+            text,
+            flags=re.MULTILINE,
+        )
+        if m is None:
+            raise AssertionError(f'Missing macro {c_macro} in {PROTOCOL_H}')
+        result[legacy_key] = int(m.group(1), 0)
+    return result
+
+
+_COMPILED_BIN: pathlib.Path | None = None
+
+
+def _ensure_compiled() -> pathlib.Path:
+    """Compile App/protocol/protocol_v3.c with the host C11 test driver.
+    使用宿主机 C11 编译器联合编译真实协议实现与测试驱动二进制。
+    """
+    global _COMPILED_BIN
+    digest_src = (
+        PROTOCOL_C.read_bytes()
+        + PROTOCOL_H.read_bytes()
+        + _DRIVER_C.encode('utf-8')
+    )
+    key = hashlib.sha256(digest_src).hexdigest()[:16]
+    bin_path = pathlib.Path(tempfile.gettempdir()) / f'iir_fw_v3_harness_{key}'
+    if _COMPILED_BIN == bin_path and bin_path.exists():
+        return bin_path
+
+    if not bin_path.exists():
+        with tempfile.TemporaryDirectory() as tmpdir:
+            driver_c = pathlib.Path(tmpdir) / 'driver.c'
+            driver_c.write_text(_DRIVER_C, encoding='utf-8')
+            tmp_bin = pathlib.Path(tmpdir) / 'harness'
+            cmd = [
+                'gcc',
+                '-std=c11',
+                '-O2',
+                '-Wall',
+                '-Wextra',
+                '-Werror',
+                f'-I{PROTOCOL_H.parent}',
+                str(PROTOCOL_C),
+                str(driver_c),
+                '-o',
+                str(tmp_bin),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f'Failed to compile fw_v3_harness C driver:\n{res.stderr}'
+                )
+            os.replace(tmp_bin, bin_path)
+
+    _COMPILED_BIN = bin_path
+    return bin_path
+
+
+class V3Firmware:
+    """Subprocess wrapper driving the compiled App/protocol/protocol_v3.c C code.
+    通过子进程管道驱动编译后 App/protocol/protocol_v3.c 的 Python 封装类。
+    """
+
+    def __init__(self, proc: subprocess.Popen[str], session: int) -> None:
         self._proc = proc
         self.session = session
+        self._wire = bytearray()
+        self._closed = False
 
     @classmethod
     def start(cls) -> 'V3Firmware':
-        exe = build_program()
-        proc = subprocess.Popen([str(exe)], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, bufsize=1)
-        assert proc.stderr is not None
-        line = proc.stderr.readline().strip().split()
-        if len(line) != 2 or line[0] != 'SESSION_ID':
-            proc.kill()
-            raise RuntimeError(f'v3 固件模型启动失败: {line!r}')
-        session = int(line[1], 16)
-        if proc.stdout.readline().strip() != 'READY':
-            proc.kill()
-            raise RuntimeError('v3 固件模型未发出 READY')
-        return cls(proc, session)
+        """Launch a fresh firmware protocol instance with a random non-zero session ID.
+        启动带有随机非零 32 位会话 ID 的独立固件协议实例。
+        """
+        bin_path = _ensure_compiled()
+        rand_int = int.from_bytes(os.urandom(4), 'big')
+        if rand_int == 0:
+            rand_int = 0x12345678
+        proc = subprocess.Popen(
+            [str(bin_path), str(rand_int)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        return cls(proc, rand_int)
 
-    def _cmd(self, line: str) -> list[str]:
-        assert self._proc.stdin is not None and self._proc.stdout is not None
+    def _cmd(self, line: str) -> str:
+        if self._closed or self._proc.stdin is None or self._proc.stdout is None:
+            raise RuntimeError('V3Firmware instance already closed')
         self._proc.stdin.write(line + '\n')
         self._proc.stdin.flush()
-        out = self._proc.stdout.readline().strip().split()
-        if not out or out[0] == 'ERR':
-            raise RuntimeError(f'v3 固件模型拒绝命令 {line!r}: {out}')
-        return out
+        resp = self._proc.stdout.readline()
+        if not resp:
+            stderr = self._proc.stderr.read() if self._proc.stderr else ''
+            raise RuntimeError(f'fw_v3_harness EOF (stderr={stderr!r})')
+        return resp.rstrip('\r\n')
 
-    def close(self) -> None:
-        try:
-            self._cmd('quit')
-        except Exception:   # noqa: BLE001
-            pass
-        self._proc.kill()
-        self._proc.wait(timeout=5)
-
-    # ------------------------------------------------------------ 数据面
-    def feed_bytes(self, data: bytes) -> int:
-        if data:
-            self._cmd('feed ' + data.hex())
-        return len(data)
+    def feed_bytes(self, data: bytes | bytearray | memoryview) -> int:
+        """Feed raw serial bytes into IIR_Proto_RxFeedByte.
+        向底层 IIR_Proto_RxFeedByte 喂入原始串口字节流。
+        """
+        raw = bytes(data)
+        if not raw:
+            return 0
+        resp = self._cmd('FEED ' + raw.hex())
+        parts = resp.split()
+        if len(parts) != 2 or parts[0] != 'FEED':
+            raise RuntimeError(f'Unexpected FEED response: {resp!r}')
+        return int(parts[1])
 
     def tick(self, n: int = 1) -> None:
-        if n > 0:
-            self._cmd(f'tick {n}')
+        """Advance simulated ticks (50 ms/tick), updating watchdog and emitting wire frames.
+        推进仿真周期（每拍 50 ms），维护看门狗并生成上行遥测与会话帧。
+        """
+        if n <= 0:
+            return
+        resp = self._cmd(f'TICK {int(n)}')
+        if not resp.startswith('WIRE '):
+            raise RuntimeError(f'Unexpected TICK response: {resp!r}')
+        hex_payload = resp[5:].strip()
+        if hex_payload:
+            self._wire.extend(bytes.fromhex(hex_payload))
 
-    # ------------------------------------------------------------ 观测面
     @property
     def wire(self) -> bytes:
-        out = self._cmd('wire')
-        hexs = out[1] if len(out) > 1 else ''
-        return bytes.fromhex(hexs) if hexs else b''
+        """All un-cleared bytes transmitted on TX wire by the firmware.
+        固件在 TX 线上发出且尚未清除的全部字节序列。
+        """
+        return bytes(self._wire)
 
     def clear_wire(self) -> None:
-        self._cmd('cleartx')
+        """Clear buffered TX wire bytes after consumer read.
+        读取后清空已消费的 TX 线缓冲字节。
+        """
+        self._wire.clear()
 
     @property
     def state(self) -> V3State:
-        out = self._cmd('state')
-        kv = dict(item.split('=') for item in out[7:])
-        return V3State(armed=int(out[1]) == 1, age=int(out[2]),
-                       epoch=int(out[3]), vx=float(out[4]),
-                       vy=float(out[5]), vz=float(out[6]),
-                       accept=int(kv['accept']), stale=int(kv['stale']),
-                       echo=int(kv['echo']),
-                       no_session=int(kv['no_session']),
-                       bad_type=int(kv['bad_type']),
-                       stale_seq=int(kv['stale_seq']),
-                       no_seq=int(kv['no_seq']),
-                       safe_stop=int(kv['safe_stop']))
+        """Read current V3State snapshot from the C receiver context.
+        读取底层 C 接收器上下文的当前 V3State 状态快照。
+        """
+        resp = self._cmd('STATE')
+        out = resp.split()
+        if len(out) != 15 or out[0] != 'STATE':
+            raise RuntimeError(f'Unexpected STATE response: {resp!r}')
+        return V3State(
+            armed=int(out[1]) == 1,
+            age=int(out[2]),
+            epoch=int(out[3]),
+            vx=float(out[4]),
+            vy=float(out[5]),
+            vz=float(out[6]),
+            accept=int(out[7]),
+            stale=int(out[8]),
+            echo=int(out[9]),
+            no_session=int(out[10]),
+            bad_type=int(out[11]),
+            stale_seq=int(out[12]),
+            no_seq=int(out[13]),
+            safe_stop=int(out[14]),
+        )
+
+    @property
+    def ext_state(self) -> ExtV3State:
+        """Read current ExtV3State snapshot of decoded WP2 extended commands.
+        读取底层已解码 WP2 扩展指令的当前 ExtV3State 状态快照。
+        """
+        resp = self._cmd('EXT')
+        out = resp.split()
+        if len(out) != 7 or out[0] != 'EXT':
+            raise RuntimeError(f'Unexpected EXT response: {resp!r}')
+        return ExtV3State(
+            dock_enable=int(out[1]) == 1,
+            dock_vx=float(out[2]),
+            dock_vz=float(out[3]),
+            remote_sos=int(out[4]) == 1,
+            led_mode=int(out[5]),
+            beep_enable=int(out[6]) == 1,
+        )
+
+    def close(self) -> None:
+        """Terminate the compiled firmware harness subprocess cleanly.
+        干净终止编译后的固件测试夹具子进程。
+        """
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._proc.stdin and not self._proc.stdin.closed:
+                self._proc.stdin.write('QUIT\n')
+                self._proc.stdin.flush()
+                self._proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self._proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait()
+
+    def __del__(self) -> None:
+        self.close()

@@ -60,6 +60,8 @@ LICENSE_EXPIRY_GRACE_S = 0.050  # expires_mono 过期宽限（容忍发送到接
 SCAN_STALE_S = 0.300            # 雷达帧龄上限（按 header.stamp）
 ULTRASONIC_STALE_S = 0.300      # 超声消息龄上限（断流）
 ULTRASONIC_RELEASE_M = 0.50     # >= 该值不采信（地面回波/超量程）
+ULTRASONIC_STOP_M = 0.05        # 与 fusion_node 的近距停车门限一致
+MANUAL_LIDAR_STOP_M = 0.40     # 手动有效扫描近障碍门限（m）
 COMMAND_FRESH_S = 1.0           # 单路命令龄上限（与既有 RosStraightInput 一致）
 NAV_FRESH_S = 1.0               # nav 命令龄上限（沿用既有口径）
 SCAN_MIN_POINTS = 1             # 扇区内至少几个有效点才放行
@@ -253,9 +255,8 @@ def ultrasonic_state(range_m, msg_age_s=None, *, stale_s=ULTRASONIC_STALE_S,
 def direction_sectors(vx, vz):
     """按命令方向返回需检查的 LaserScan 角中心（度）；非有限值返回 None。
 
-    已取负后的轮差速——``vz > 0`` = 顺时针右转查右 -90°；``vz < 0`` =
-    左转查左 +90°（B4 用户实测定案：命令层 + = 顺时针，REP-103 反向）。
-    guard 收到的就是这条命令层 vz，不得再按 REP-103 取反。
+    当前固件以逆时针角速度为正：``vz > 0`` 左转查左 +90°；
+    ``vz < 0`` 右转查右 -90°。接线更改后的实际方向待上机验证。
     ``vx > 0`` 查前 0°；``vx < 0`` 查后 180°。同时平移+转向时，**将要扫过
     的弧**（平移方向与转向侧之间的 45° 方向，例如前左 +45°）也算扫过区域。
     中心角按 ``Sector.contains``（``wrap_rad`` 口径）取值：右后为 -135°、
@@ -264,7 +265,7 @@ def direction_sectors(vx, vz):
     if not _finite(vx, vz):
         return None
     fwd = FORWARD_DIR_DEG if vx > 0.0 else (REAR_DIR_DEG if vx < 0.0 else None)
-    side = RIGHT_DIR_DEG if vz > 0.0 else (LEFT_DIR_DEG if vz < 0.0 else None)
+    side = LEFT_DIR_DEG if vz > 0.0 else (RIGHT_DIR_DEG if vz < 0.0 else None)
     centers = []
     if fwd is not None:
         centers.append(fwd)
@@ -405,6 +406,25 @@ def scan_check(scan, stamp_mono, now, vx, vz, *,
         if len(pts) < min_points:
             return False, 'scan_blocked', 'sector_%+.0f_deg' % c
     return True, 'ok', ''
+
+
+def scan_obstacle(scan, stamp_mono, now, vx, vz, *,
+                  stale_s=SCAN_STALE_S, half_deg=SECTOR_HALF_DEG,
+                  stop_m=MANUAL_LIDAR_STOP_M):
+    """手动模式只报告新鲜、有效扫描中已测得的近障碍；未知数据不算障碍。"""
+    if scan is None or stamp_mono is None:
+        return False
+    try:
+        age = float(now) - float(stamp_mono)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(age) or age < 0.0 or age > stale_s:
+        return False
+    centers = direction_sectors(vx, vz)
+    if centers is None:
+        return False
+    return any(r < stop_m for center in centers
+               for r in sector_points(scan, center, half_deg=half_deg) or ())
 
 
 def motion_check(scan, stamp_mono, now, vx, vz, *,
@@ -670,17 +690,17 @@ class MotionGuard:
         self._latch(reason)
         return self._zero(reason)
 
-    def decide(self, *, ultrasonic='ok'):
+    def decide(self, *, ultrasonic='ok', ultrasonic_range=None,
+               ultrasonic_age_s=None):
         """一拍输出：``(vx, vy, vz, source, zero_reason)``。
 
         - 锁停或许可失效：四路零速并清缓存。
-        - 超声 ``invalid``/``stale`` 或雷达按方向不 ok：锁停并清缓存
-          （手动与自动同等）。``ultrasonic`` 缺省 ``'ok'``；调用方没有
-          传感器证据时必须显式传 ``'invalid'``/``'stale'``，
-          :meth:`decide_step` 负责这一步。
+        - 自动运动遇到超声 ``invalid``/``stale`` 或雷达方向不可信时锁停。
+          手动忽略传感器未知，只拦截新鲜证据确认的近障碍。
         - 否则按 PRIORITY 选命令，再按**该命令的运动方向**检查雷达；
           方向不 ok 同样锁停。
-        - 没有来源持有非零命令时输出零速 ``no_demand``（不锁停）。
+        - 没有来源持有非零命令时只输出零速 ``no_demand``，不因传感器
+          缺失锁停；许可、监督停车等硬门仍然有效。
         """
         now = self._now()
         if self._latched:
@@ -699,6 +719,27 @@ class MotionGuard:
             self._last_fault = 'license_expired'
             self._latch('license_expired')
             return self._zero('license_expired')
+        if self._rearm_pending:
+            # 已请求解停、但 `_latched` 因显式 rearm 已解除：不输出非零，也不
+            # 把原因当故障（锁停与否以 `_latched` 为准）。许可/超声/雷达故障
+            # 反而优先：它们会让 `_latch` 重新置位，下一拍就是权威原因。
+            return self._zero('rearm_pending')
+        picked = self._pick(now)
+        if picked is None:
+            # 闲置时没有运动方向，传感器缺失不应锁停；命令到达后再依据
+            # 对应方向与实时传感器证据判定。上游许可/急停/会话门不变。
+            return self._zero('no_demand')
+        ch, (vx, vy, vz) = picked
+        if ch == 'manual':
+            if (vx > 0.0 and ultrasonic == 'ok' and ultrasonic_range is not None and
+                    float(ultrasonic_range) <= ULTRASONIC_STOP_M):
+                self._last_fault = 'ultrasonic_obstacle'
+                return self._zero('ultrasonic_obstacle')
+            scan, stamp_mono = self._last_scan
+            if scan_obstacle(scan, stamp_mono, now, vx, vz):
+                self._last_fault = 'scan_obstacle'
+                return self._zero('scan_obstacle')
+            return (vx, vy, vz, ch, '')
         if ultrasonic == 'stale':
             self._last_fault = 'ultrasonic_stale'
             self._latch('ultrasonic_stale')
@@ -707,19 +748,6 @@ class MotionGuard:
             self._last_fault = 'ultrasonic_invalid'
             self._latch('ultrasonic_invalid')
             return self._zero('ultrasonic_invalid')
-        if self._rearm_pending:
-            # 已请求解停、但 `_latched` 因显式 rearm 已解除：不输出非零，也不
-            # 把原因当故障（锁停与否以 `_latched` 为准）。许可/超声/雷达故障
-            # 反而优先：它们会让 `_latch` 重新置位，下一拍就是权威原因。
-            return self._zero('rearm_pending')
-        picked = self._pick(now)
-        if picked is None:
-            # 四路都没有可执行命令：只校验雷达新鲜度（零速帧不需要方向扇区）。
-            ok, why, _detail = self.scan_for_direction(0.0, 0.0)
-            if not ok:
-                return self._reject_scan(why)
-            return self._zero('no_demand')
-        ch, (vx, vy, vz) = picked
         ok, why, _detail = self.scan_for_direction(vx, vz)
         if not ok:
             return self._reject_scan(why)
@@ -737,7 +765,8 @@ class MotionGuard:
         state, _ = ultrasonic_state(ultrasonic_range, ultrasonic_age_s,
                                     stale_s=self.ultrasonic_stale_s,
                                     release_m=self.ultrasonic_release_m)
-        return self.decide(ultrasonic=state)
+        return self.decide(ultrasonic=state, ultrasonic_range=ultrasonic_range,
+                           ultrasonic_age_s=ultrasonic_age_s)
 
     # ------------------------------------------------------------ 诊断
     def _event(self, kind, detail):

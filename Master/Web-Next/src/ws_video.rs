@@ -33,8 +33,9 @@ const SCAN_PERIOD_MS: u64 = 100;
 const MAP_PERIOD_MS: u64 = 1000;
 /// 位姿推送周期（ms）：静态地图下独立轻量 pose 帧按 5Hz 推。
 const POSE_PERIOD_MS: u64 = 200;
-/// 图像推送周期（ms）：最多 IMG_HZ=5 帧/秒。
-const IMG_PERIOD_MS: u64 = 200;
+/// Image push period (ms): ~16 fps cap for smooth JPEG preview over /ws/video.
+/// 图像推送周期（ms）：约 16 fps 上限，兼顾流畅实时预览与带宽占用。
+const IMG_PERIOD_MS: u64 = 60;
 /// 显示帧发送可写等待时限（ms）。
 const DISPLAY_SEND_TIMEOUT_MS: u64 = 500;
 /// 连续丢弃多少帧后主动断开（慢客户端降级）。
@@ -123,7 +124,7 @@ pub async fn handle_socket(socket: WebSocket) {
                 }
                 if drops >= VIDEO_DROP_LIMIT {
                     // 慢客户端降级：主动断开，页面会自动重连（web_debug.py:2500-2505）。
-                    eprintln!("视频客户端连续 {VIDEO_DROP_LIMIT} 帧不可写，主动断开（慢客户端降级）");
+                    crate::log_warn!("视频客户端连续 {VIDEO_DROP_LIMIT} 帧不可写，主动断开（慢客户端降级）");
                     break;
                 }
             }
@@ -152,7 +153,8 @@ fn build_frames(
     let media = fake::media_slot().read().expect("media poisoned");
     let mut out = Vec::with_capacity(4);
 
-    // 相机帧：仅存在已登录且在控制页的会话时推送（看/开分离）。
+    // Always stream 5 Hz JPEG preview when live control is open; Web UI hides #cam once WHEP connects.
+    // 控制页打开时始终按 5 Hz 下发 JPEG 实时预览帧；WHEP 实时视频连上后前端会自动隐藏 #cam。
     if media.image_seq != *last_img_seq
         && !media.image_b64.is_empty()
         && now >= *next_img

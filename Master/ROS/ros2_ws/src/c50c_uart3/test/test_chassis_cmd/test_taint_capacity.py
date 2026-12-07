@@ -20,7 +20,7 @@ from c50c_uart3.chassis_cmd.ownership import (
     endpoint_is_tainted,
 )
 from sim_confirm import mark_endpoint_clean, mark_chain_clean, \
-    new_receipt as _new_receipt
+    new_receipt as _new_receipt, grant_safety, TEST_SAFETY_MAX_AGE_S
 
 _SIM = _new_receipt('test_taint_capacity')
 
@@ -84,7 +84,9 @@ def _build(port: SlottedPort, *, clean: bool = True):
     """造一条命令链。``clean=True`` 时先给端口注入模拟干净状态。"""
     if clean:
         mark_endpoint_clean(port, receipt=_SIM)
-    arb = Arbiter(nav_timeout_s=0.3, nav_cmd_max_age_s=0.5)
+    arb = Arbiter(nav_timeout_s=0.3, nav_cmd_max_age_s=0.5,
+                  safety_max_age_s=TEST_SAFETY_MAX_AGE_S)
+    grant_safety(arb)
     arb.on_publisher_count(1, 0)
     arb.on_firmware_confirm(True)          # 模拟确认：仅测试用
     tr = OwnerSerialTransport(port)

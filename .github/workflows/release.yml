@@ -1,224 +1,164 @@
-# =====================================================================
-# XZCIT-IIR 标签自动发布（香橙派部署包 + STM32F407 固件）
-#
-# 触发：
-#   - 推送 v* 标签（建议在 feat 分支上打 tag，例如 feat/differential）
-#   - workflow_dispatch 手动演练（不创建 Release，仅产出 Artifacts）
-#
-# 发布前门禁（任一失败即中止发布）：
-#   gate-rust-test        —— Master/Web-Next 的 cargo test
-#   gate-stm32-host-test  —— tests/Makefile 宿主机 C 单测
-#
-# 产物：
-#   1. web-next-<tag>-aarch64-linux-musl.tar.gz
-#      香橙派全静态部署包：web_next 二进制 + web/ + deploy 脚本与 systemd 单元
-#   2. stm32f407-firmware-<tag>.tar.gz + 独立 Diff_Car.hex/.bin
-#      根 Makefile（HAL 主固件）现场编译，不使用仓库里历史预编译文件
-#   3. SHA256SUMS.txt 全量校验文件
-#
-# 编译入口核对结论：
-#   根 Makefile              → HAL 主固件，TARGET=Diff_Car，产出 build/Diff_Car.{elf,hex,bin}
-#   STM32F407_StdPeriph/CMakeLists.txt → 旧栈（StdPeriph）回退工程，产物同为 Diff_Car.*，
-#                              但树不同（FWLIB/USER/HARDWARE），不参与本流水线发布。
-#   因此这里统一用根 Makefile 编译「当前主固件」。
-# =====================================================================
-name: XZCIT Release
+name: Release OTA Package
 
+# Build the ARM64 (musl) Web-Next binary together with the STM32 firmware, assemble
+# the real release tree, build the OTA package and publish the four release assets
+# defined by C-RELEASE@1 on the triggering v* tag.
+# 交叉编译 ARM64 (musl) Web-Next 与 STM32 固件，组装真实发布树，生成 OTA 包，
+# 并把 C-RELEASE@1 规定的四个发布资产上传到触发用的 v* tag。
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+    tags: ['v*']
 
 permissions:
   contents: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false   # 发布流水线不允许中途互相取消
-
-env:
-  # tag 推送 → 用 tag 名；手动演练 → manual-<run编号>，避免分支名带斜杠破坏文件名。
-  TAG_NAME: ${{ github.event_name == 'push' && github.ref_name || format('manual-{0}', github.run_number) }}
-
 jobs:
-  # ── 门禁一：Web-Next 单测 ───────────────────────────────────────
-  gate-rust-test:
-    name: gate-rust-test
+  build-release:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: Master/Web-Next
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
         with:
-          workspaces: Master/Web-Next
+          python-version: '3.12'
 
-      - name: cargo test（Web-Next 单测）
-        run: cargo test
+      - name: Resolve release version
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$VER" = "$GITHUB_REF_NAME" ]; then
+            echo "unexpected ref '$GITHUB_REF_NAME' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "TAG=v$VER" >> "$GITHUB_ENV"
 
-  # ── 门禁二：STM32 宿主机 C 单测 ─────────────────────────────────
-  gate-stm32-host-test:
-    name: gate-stm32-host-test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 宿主机 C 单测（tests/Makefile，编译并运行全部测试）
-        run: make -C tests -j4
-
-  # ── 产物一：香橙派 Web-Next 全静态部署包（aarch64 musl）──────────
-  build-web-next:
-    name: build-web-next-aarch64-musl
-    needs: gate-rust-test
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: Master/Web-Next
-    steps:
-      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
+            cmake ninja-build rsync
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: Master/Web-Next
-
-      # build.rs 垫片自动指定 rust-lld，链接无需外部交叉工具链；
-      # musl 目标默认 crt-static，产出全静态二进制。
-      - name: cargo build --release --target aarch64-unknown-linux-musl
-        run: cargo build --release --target aarch64-unknown-linux-musl
-
-      - name: 校验产物为全静态 aarch64 ELF
+      - name: Build firmware
         run: |
           set -euo pipefail
-          BIN=target/aarch64-unknown-linux-musl/release/web_next
-          test -f "$BIN" || { echo "::error::未找到 $BIN"; exit 1; }
-          file "$BIN"
-          file "$BIN" | grep -q "ARM aarch64" || { echo "::error::不是 aarch64 ELF"; exit 1; }
-          file "$BIN" | grep -qi "statically linked" || {
-            echo "::error::不是全静态链接，禁止发布"
-            exit 1
+          cmake --preset stm32-diff-release -DIIR_FW_VERSION="$VER"
+          cmake --build --preset stm32-diff-release
+
+      - name: Build Web-Next (aarch64 musl)
+
+        run: |
+          set -euo pipefail
+          cargo build --release \
+            --target aarch64-unknown-linux-musl \
+            --manifest-path Master/Web-Next/Cargo.toml
+
+      - name: Assemble release tree
+        run: |
+          set -euo pipefail
+          rm -rf release_tree
+          mkdir -p release_tree/Master
+          excludes=(--exclude 'target/' --exclude 'build/' --exclude '__pycache__/'
+                    --exclude '.pytest_cache/' --exclude '*.pyc')
+          rsync -a "${excludes[@]}" deploy release_tree/
+          for d in iir_common Gateway OTA ROS Web-Next; do
+            rsync -a "${excludes[@]}" "Master/$d" release_tree/Master/
+          done
+          # Place the musl binary at the path the deploy scripts resolve.
+          # 把 musl 二进制放到 deploy 脚本解析的路径。
+          musl_bin="Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
+          dst="release_tree/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
+          mkdir -p "$(dirname "$dst")"
+          cp "$musl_bin" "$dst"
+          # Fail instead of producing a broken package when required entries are missing.
+          # 缺少必需条目时直接失败，禁止生成坏包。
+          test -f release_tree/deploy/health.sh \
+            || { echo "missing required entry: deploy/health.sh" >&2; exit 1; }
+          test -f release_tree/Master/iir_common/__init__.py \
+            || { echo "missing required entry: Master/iir_common/__init__.py" >&2; exit 1; }
+          test -f "$dst" \
+            || { echo "missing required entry: musl web_next" >&2; exit 1; }
+          tar -czf xzcit_iir_master.tar.gz -C release_tree deploy Master
+
+      - name: Build OTA package
+        run: |
+          set -euo pipefail
+          python3 scripts/build_ota_package.py \
+            --version "$VER" \
+            --firmware build/stm32-diff-release/xzcit_iir_diff.bin \
+            --master-bundle "$PWD/xzcit_iir_master.tar.gz" \
+            --output "xzcit-iir-ota-$VER.tar.gz"
+          cp build/stm32-diff-release/xzcit_iir_diff.bin xzcit_iir_diff.bin
+
+      - name: Generate latest.json and SHA256SUMS
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pkg = f"xzcit-iir-ota-{ver}.tar.gz"
+          fw = "xzcit_iir_diff.bin"
+
+          def sha256(path: str) -> str:
+              digest = hashlib.sha256()
+              with open(path, "rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          latest = {
+              "schema_version": 1,
+              "version": ver,
+              "tag": tag,
+              "package": pkg,
+              "package_sha256": sha256(pkg),
+              "package_size": os.path.getsize(pkg),
+              "firmware": fw,
+              "firmware_sha256": sha256(fw),
+              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "download": {
+                  "package": f"https://github.com/{repo}/releases/download/{tag}/{pkg}"
+              },
           }
+          with open("latest.json", "w", encoding="utf-8", newline="\n") as stream:
+              json.dump(latest, stream, ensure_ascii=False, separators=(",", ":"))
+              stream.write("\n")
 
-      - name: 打包部署产物（web_next + web/ + deploy 脚本与 systemd 单元）
-        run: |
-          set -euo pipefail
-          STAGE="$RUNNER_TEMP/stage"
-          mkdir -p "$STAGE/deploy"
-          cp target/aarch64-unknown-linux-musl/release/web_next "$STAGE/"
-          cp -r web "$STAGE/web"
-          cp deploy/ros_bridge_shim.py deploy/relocalize.py "$STAGE/deploy/"
-          cp deploy/*.service "$STAGE/deploy/"
-          tar czf "$RUNNER_TEMP/web-next-${{ env.TAG_NAME }}-aarch64-linux-musl.tar.gz" \
-            -C "$STAGE" .
-          ls -lh "$RUNNER_TEMP"/web-next-*.tar.gz
+          assets = [pkg, fw, "latest.json"]
+          lines = [f"{sha256(name)}  {name}" for name in assets]
+          lines.sort(key=lambda line: line.split("  ", 1)[1])
+          with open("SHA256SUMS", "w", encoding="utf-8", newline="\n") as stream:
+              stream.write("\n".join(lines) + "\n")
+          PY
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: web-next-package
-          path: ${{ runner.temp }}/web-next-*.tar.gz
-          if-no-files-found: error
-
-  # ── 产物二：STM32F407 固件（根 Makefile / HAL，现场编译）─────────
-  build-firmware:
-    name: build-stm32-firmware
-    needs: gate-stm32-host-test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      # 与 ci.yml 的 stm32-host-tests 保持同一套工具链来源：
-      # 官方 GNU tarball + 缓存，避免 apt 镜像挂起导致发布卡死。
-      # 官方包自带 newlib 头文件，arm_math.h 可直接编过。
-      - name: 恢复 arm-none-eabi 工具链压缩包缓存
-        id: arm-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi.tar.xz
-          key: arm-gnu-13.3.rel1-${{ runner.os }}
-
-      - name: 下载 arm-none-eabi 工具链（缓存未命中时）
-        if: steps.arm-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -sSfL --retry 3 --retry-delay 5 --max-time 300 \
-            -o "$HOME/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi.tar.xz" \
-            "https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi.tar.xz"
-
-      - name: 解压工具链并自检
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/arm-gnu-toolchain"
-          tar -xJf "$HOME/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi.tar.xz" \
-            -C "$HOME/arm-gnu-toolchain" --strip-components=1
-          echo "$HOME/arm-gnu-toolchain/bin" >> "$GITHUB_PATH"
-          "$HOME/arm-gnu-toolchain/bin/arm-none-eabi-gcc" --version | head -1
-
-      - name: 现场编译主固件（根 Makefile / HAL，TARGET=Diff_Car）
-        run: |
-          set -euo pipefail
-          # 仓库里 build/Diff_Car.hex|bin 是被跟踪的历史预编译产物。
-          # 发布包必须来自本次现场编译，先删干净再 make，否则会静默发布旧固件。
-          rm -f build/Diff_Car.hex build/Diff_Car.bin build/Diff_Car.elf
-          make -j"$(nproc)"
-          test -f build/Diff_Car.hex || { echo "::error::未生成 build/Diff_Car.hex"; exit 1; }
-          test -f build/Diff_Car.bin || { echo "::error::未生成 build/Diff_Car.bin"; exit 1; }
-          ls -l build/Diff_Car.elf build/Diff_Car.hex build/Diff_Car.bin
-
-      - name: 归集固件产物
-        run: |
-          set -euo pipefail
-          mkdir -p firmware
-          cp build/Diff_Car.elf build/Diff_Car.hex build/Diff_Car.bin firmware/
-          tar czf "stm32f407-firmware-${{ env.TAG_NAME }}.tar.gz" -C firmware .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stm32-firmware
+          name: xzcit-iir-release-${{ env.VER }}
           path: |
-            stm32f407-firmware-*.tar.gz
-            firmware/Diff_Car.hex
-            firmware/Diff_Car.bin
-          if-no-files-found: error
+            xzcit-iir-ota-*.tar.gz
+            xzcit_iir_diff.bin
+            SHA256SUMS
+            latest.json
 
-  # ── 发布：SHA256SUMS + GitHub Release ─────────────────────────
-  release:
-    name: github-release
-    needs: [build-web-next, build-firmware]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: 汇集产物并生成 SHA256SUMS.txt
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          find artifacts -type f -exec mv {} dist/ \;
-          cd dist
-          sha256sum * > SHA256SUMS.txt
-          echo "=== SHA256SUMS.txt ==="
-          cat SHA256SUMS.txt
-          ls -lh
-
-      # 手动演练只出 Artifacts，不建 Release；tag 推送才正式发布。
-      - name: 创建 GitHub Release
-        if: github.event_name == 'push'
+      - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
+          tag_name: ${{ env.TAG }}
           files: |
-            dist/web-next-*
-            dist/stm32f407-firmware-*
-            dist/Diff_Car.hex
-            dist/Diff_Car.bin
-            dist/SHA256SUMS.txt
+            xzcit-iir-ota-${{ env.VER }}.tar.gz
+            xzcit_iir_diff.bin
+            SHA256SUMS
+            latest.json

@@ -17,10 +17,13 @@
 //!   `last_frame_age` 仍然统计它（它是连接活性的真实信号）。
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::watch;
 
 use crate::safety::{self, Hub};
 use crate::state;
@@ -36,8 +39,29 @@ const OUTBOUND_CAP: usize = 64;
 /// （与 /ws/video 的慢客户端降级同一哲学）。
 const CONTROL_SEND_TIMEOUT_MS: u64 = 2000;
 
+/// Bound reply delivery so a stalled client cannot retain its media session.
+/// 限制回执发送时间，避免停滞的客户端持有媒体会话。
+async fn send_interaction_reply(tx: &Sender<Message>, reply: Value) -> bool {
+    let send = tx.send(Message::Text(reply.to_string().into()));
+    if !matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(CONTROL_SEND_TIMEOUT_MS),
+            send
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        crate::log_warn!("WP5 回执发送失败，关闭该连接的媒体会话");
+        return false;
+    }
+    true
+}
+
 /// `/ws` 端点。
-pub async fn endpoint(upgrade: WebSocketUpgrade) -> Response {
+pub async fn endpoint(headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !crate::interaction::origin_allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     upgrade.on_upgrade(|socket| handle_socket(socket))
 }
 
@@ -50,6 +74,82 @@ struct ConnState {
     refused_once: bool,
     /// 最近一次收到任何消息的单调时刻（CLIENT_TIMEOUT 判定）。
     last_msg_ms: u64,
+    interaction_generation: u64,
+    interaction_state: watch::Sender<u64>,
+    interaction_jobs: Sender<InteractionJob>,
+}
+
+struct InteractionJob {
+    generation: u64,
+    request_id: String,
+    msg: Value,
+}
+
+impl ConnState {
+    fn invalidate_interaction(&mut self) {
+        self.interaction_generation += 1;
+        self.interaction_state
+            .send_replace(self.interaction_generation);
+    }
+}
+
+/// Serialize service requests outside the control socket loop.
+/// 在控制连接循环之外串行处理服务请求。
+async fn interaction_worker(
+    conn: u64,
+    hub: &'static Hub,
+    mut jobs: mpsc::Receiver<InteractionJob>,
+    mut generation: watch::Receiver<u64>,
+    replies: Sender<Message>,
+) {
+    let mut active = *generation.borrow_and_update();
+    loop {
+        tokio::select! {
+            biased;
+            changed = generation.changed() => {
+                if changed.is_err() { break; }
+                let next = *generation.borrow_and_update();
+                if active != next {
+                    crate::interaction::close_owner(conn, active).await;
+                    active = next;
+                }
+            }
+            job = jobs.recv() => {
+                let Some(job) = job else { break };
+                let current = *generation.borrow();
+                if job.generation != current || !hub.manual_authenticated(conn) {
+                    let reply = json!({"t":"interaction_reply","request_id":job.request_id,"ok":false,"message":"会话已失效"});
+                    if !send_interaction_reply(&replies, reply).await { break; }
+                    continue;
+                }
+                let result = crate::interaction::execute(conn, job.generation, &job.msg).await;
+                let current = *generation.borrow();
+                if current != job.generation || !hub.manual_authenticated(conn) {
+                    crate::interaction::close_owner(conn, job.generation).await;
+                    active = *generation.borrow_and_update();
+                    continue;
+                }
+                let close_connection = job.msg.get("action").and_then(Value::as_str) == Some("create")
+                    && result.as_ref().is_err_and(|error| error.outcome_unknown);
+                if close_connection { hub.conn_closed(conn); }
+                let reply = match result {
+                    Ok(data) => json!({"t":"interaction_reply","request_id":job.request_id,"ok":true,"data":data}),
+                    Err(error) => {
+                        let message = if close_connection {
+                            format!("{}；连接将关闭，请重新登录", error.message)
+                        } else { error.message };
+                        json!({"t":"interaction_reply","request_id":job.request_id,"ok":false,"message":message})
+                    }
+                };
+                if !send_interaction_reply(&replies, reply).await { break; }
+                if close_connection {
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(CONTROL_SEND_TIMEOUT_MS), replies.send(Message::Close(None))).await;
+                    break;
+                }
+            }
+        }
+    }
+    crate::interaction::close_owner(conn, active).await;
 }
 
 pub async fn handle_socket(socket: WebSocket) {
@@ -88,18 +188,30 @@ pub async fn handle_socket(socket: WebSocket) {
             )
             .await;
             if !matches!(sent, Ok(Ok(()))) {
-                eprintln!("控制客户端 {conn} 发送超时（对端长期不读），主动断开");
+                crate::log_warn!("控制客户端 {conn} 发送超时（对端长期不读），主动断开");
                 break;
             }
         }
     });
 
+    let (interaction_jobs, interaction_rx) = mpsc::channel(32);
+    let (interaction_state, interaction_watch) = watch::channel(0);
+    tokio::spawn(interaction_worker(
+        conn,
+        hub,
+        interaction_rx,
+        interaction_watch,
+        tx.clone(),
+    ));
     let mut state = ConnState {
         conn,
         live: false,
         page: None,
         refused_once: false,
         last_msg_ms: safety::now_ms(),
+        interaction_generation: 0,
+        interaction_state,
+        interaction_jobs,
     };
     let mut status_ticker =
         tokio::time::interval(std::time::Duration::from_millis(STATUS_PERIOD_MS));
@@ -129,6 +241,7 @@ pub async fn handle_socket(socket: WebSocket) {
             {
                 state.live = false;
                 hub.conn_closed(state.conn);
+                state.invalidate_interaction();
                 // 修复：CLIENT_TIMEOUT 强制登出必须通知前端——conn_closed 只删
                 // 服务端会话，socket 仍开，前端 ui.authed 仍为 true、登录表单
                 // 保持隐藏，所有控制操作都被服务端拒绝。后台节流页签的 view
@@ -145,9 +258,11 @@ pub async fn handle_socket(socket: WebSocket) {
         }
     }
 
-    drop(tx);
-    let _ = writer.await;
     hub.conn_closed(state.conn);
+    state.invalidate_interaction();
+    drop(state);
+    drop(tx);
+    writer.abort();
 }
 
 /// 解析并处理一条文本帧；回执在处理函数内直接入队。
@@ -200,6 +315,10 @@ async fn process_msg(
             .unwrap_or_default();
         fields.sort();
         hub.ws_log_add("rx", json!({ "t": kind, "fields": fields }));
+    } else if kind == "interaction" {
+        // Keep SDP out of the control log; it contains media addresses.
+        // 信令包含媒体地址，不写入控制日志。
+        hub.ws_log_add("rx", json!({"t": kind, "action": msg.get("action")}));
     } else {
         hub.ws_log_add("rx", msg.clone());
     }
@@ -207,6 +326,7 @@ async fn process_msg(
     match kind {
         "view" => handle_view(hub, state, msg, tx).await,
         "manual_login" => handle_login(hub, state, msg, tx).await,
+        "manual_logout" => handle_logout(hub, state, tx).await,
         "manual_start" => handle_manual_start(hub, state, msg, tx).await,
         "manual_heartbeat" => {
             // 被顶替（本连接不再是 owner）时返回提示文案，由调用方补发
@@ -223,6 +343,7 @@ async fn process_msg(
         "cruise_set" => handle_cruise_set(hub, state, msg, tx).await,
         "ultrasonic_rearm" => handle_ultrasonic_rearm(hub, state, tx).await,
         "sensor_restart" => handle_sensor_restart(hub, state, msg, tx).await,
+        "interaction" => handle_interaction(hub, state, msg, tx).await,
         "speaker_test" => handle_speaker_test(hub, state, tx).await,
         "speaker_volume" => handle_speaker_volume(hub, state, msg, tx).await,
         "mic_record_start" => handle_mic_record_start(hub, state, tx).await,
@@ -254,6 +375,56 @@ async fn send_reply(tx: &Sender<Message>, value: Value, log: bool) {
 
 async fn send_manual_error(tx: &Sender<Message>, message: &str) {
     send_reply(tx, json!({ "t": "manual_error", "message": message }), true).await;
+}
+
+/// Keep legacy device writers out of the WP5 audio ownership path.
+/// 阻止旧设备写入路径绕过 WP5 音频所有权。
+async fn reject_legacy_audio(tx: &Sender<Message>) -> bool {
+    if !crate::interaction::enabled() {
+        return false;
+    }
+    send_reply(
+        tx,
+        json!({"t":"sensor_status","ok":false,
+        "message":"WP5 已接管音频，请使用对讲、喊话或离线语音功能"}),
+        false,
+    )
+    .await;
+    true
+}
+
+/// Authenticate each signaling request on the existing control connection.
+/// 在现有控制连接上逐条鉴权信令请求。
+async fn handle_interaction(
+    hub: &'static Hub,
+    state: &ConnState,
+    msg: &Value,
+    tx: &Sender<Message>,
+) {
+    let request_id = msg.get("request_id").and_then(Value::as_str);
+    let Some(request_id) = request_id.filter(|id| !id.is_empty() && id.len() <= 80) else {
+        send_manual_error(tx, "WP5 请求标识缺失或过长").await;
+        return;
+    };
+    let result = if let Err(error) = require_drive_auth(hub, state) {
+        Err(error)
+    } else if state.page.as_deref() != Some("control") {
+        Err("请先进入控制页面")
+    } else {
+        state
+            .interaction_jobs
+            .try_send(InteractionJob {
+                generation: state.interaction_generation,
+                request_id: request_id.to_string(),
+                msg: msg.clone(),
+            })
+            .map_err(|_| "音视频请求繁忙")
+    };
+    if let Err(message) = result {
+        let reply =
+            json!({"t":"interaction_reply","request_id":request_id,"ok":false,"message":message});
+        let _ = tx.try_send(Message::Text(reply.to_string().into()));
+    }
 }
 
 /// `motion_license`：100ms Worker 心跳。不要求登录——许可只决定
@@ -338,38 +509,47 @@ async fn handle_license_release(hub: &'static Hub, msg: &Value) {
 
 /// `view`：页面心跳（1Hz）。先处理 view 再处理手动消息的顺序由
 /// 上层调用顺序保证（web_debug.py:2608-2636）。
-async fn handle_view(hub: &'static Hub, state: &mut ConnState, msg: &Value, tx: &Sender<Message>) {
+async fn handle_view(hub: &'static Hub, state: &mut ConnState, msg: &Value, _tx: &Sender<Message>) {
     let page = msg
         .get("page")
         .and_then(Value::as_str)
         .unwrap_or("idle")
         .to_string();
-    if page == "control" && !hub.manual_logged_in(state.conn) {
-        // 控制页未登录：提示一次，live 保持 false。
-        if state.live || !state.refused_once {
-            state.refused_once = true;
-            send_manual_error(tx, "请先登录手动控制").await;
-        }
+    if state.page.as_deref() == Some("control") && page != "control" {
+        state.invalidate_interaction();
+    }
+    if page == "control" && !hub.manual_authenticated(state.conn) {
+        // Keep control session non-live while unauthenticated (no toast spam; UI opens login modal).
+        // 未登录访问控制页时保持 live 为 false（不刷错误提示，由前端弹窗引导登录）。
         state.live = false;
         state.page = Some(page);
         return;
     }
     let (live, _control_page) = hub.view_touch(state.conn, &page);
     state.live = live;
-    state.page = Some(page.clone());
+    state.page = Some(page);
     state.refused_once = false;
     if !live {
-        // 离开实时页：手动会话按原语义断开（web_debug.py:2631-2632）。
+        // Leave live page: keep token-based auth or clear active manual owner.
+        // 离开实时页：清理活跃手动控制占用并保持只读状态。
         hub.manual_disconnect(state.conn);
     }
 }
 
-/// `manual_login`：校验 admin + SHA-256，回发 manual_auth。
+/// Authenticate via unified admin token or legacy username/password and reply `manual_auth`.
+/// `manual_login`：支持统一管理员令牌或旧版 admin + SHA-256 校验，并回发 `manual_auth`。
 async fn handle_login(hub: &'static Hub, state: &mut ConnState, msg: &Value, tx: &Sender<Message>) {
-    let username = msg.get("username").and_then(Value::as_str).unwrap_or("");
-    let password = msg.get("password").and_then(Value::as_str).unwrap_or("");
     let session_id = msg.get("session_id").and_then(Value::as_str);
-    let ok = hub.manual_login_with_session(state.conn, username, password, session_id);
+    let ok = if let Some(token) = msg.get("token").and_then(Value::as_str) {
+        hub.manual_login_token_with_session(state.conn, token, session_id)
+    } else {
+        let username = msg.get("username").and_then(Value::as_str).unwrap_or("");
+        let password = msg.get("password").and_then(Value::as_str).unwrap_or("");
+        hub.manual_login_with_session(state.conn, username, password, session_id)
+    };
+    if !ok {
+        state.invalidate_interaction();
+    }
     send_reply(tx, json!({ "t": "manual_auth", "ok": ok }), true).await;
     if ok && state.page.as_deref() == Some("control") {
         // 蓝图语义「已登录 + 在控制页」即刻成立：登录成功时若本连接已经
@@ -377,6 +557,14 @@ async fn handle_login(hub: &'static Hub, state: &mut ConnState, msg: &Value, tx:
         hub.view_touch(state.conn, "control");
         state.live = true;
     }
+}
+
+/// Clear WebSocket control authentication on explicit logout while keeping read-only stream open.
+/// 主动退出登录时撤销当前连接的控制鉴权并停止手动输出，同时保留只读状态推送。
+async fn handle_logout(hub: &'static Hub, state: &mut ConnState, tx: &Sender<Message>) {
+    hub.manual_disconnect(state.conn);
+    state.invalidate_interaction();
+    send_reply(tx, json!({ "t": "manual_auth", "ok": false }), true).await;
 }
 
 /// `manual_start`：接管底盘控制（自动取消正在进行的巡航/导航）。
@@ -428,6 +616,17 @@ async fn handle_cruise_set(
     }
     match msg.get("on") {
         Some(Value::Bool(on)) => {
+            let _mapping_guard = if *on {
+                Some(crate::mapping::operation_lock().await)
+            } else {
+                None
+            };
+            if *on {
+                if let Some(error) = crate::mapping::navigation_error().await {
+                    send_manual_error(tx, &error).await;
+                    return;
+                }
+            }
             if crate::ros::enabled() {
                 // ros 模式：下发经垫片并按 cmd_ack 如实回显；失败不落状态
                 // （契约 commandMap cruise_set 行：通道不可用→manual_error）。
@@ -480,8 +679,8 @@ async fn handle_ultrasonic_rearm(hub: &'static Hub, state: &ConnState, tx: &Send
 }
 
 /// `sensor_restart`：重启传感器对应的后台服务（白名单制，目标必须映射到
-/// 确切的 systemd --user 单元）。相机/雷达同属 opi-robot.service 进程组
-/// （start_web.sh 幂等拉起相机/雷达/融合/SLAM），底盘是独立单元
+/// 确切的 systemd --user 单元）。相机由 iir-camera.service 独立管理；雷达仍由
+/// opi-robot.service 管理，底盘是独立单元
 /// c50c-chassis.service（ExecStartPre sleep 20，重启约 20-30s 恢复）。
 /// 喇叭/矩阵麦克风没有守护进程——如实拒绝，不假装重启。fake 模式下本机
 /// 没有这些单元，systemctl 报错原样回显（不冒充成功）。
@@ -496,20 +695,15 @@ async fn handle_sensor_restart(
         return;
     }
     let sensor = msg.get("sensor").and_then(Value::as_str).unwrap_or("");
-    let (unit, label) = match sensor {
-        "camera" => ("opi-robot.service", "相机（视觉/雷达进程组）"),
-        "lidar" => ("opi-robot.service", "雷达（视觉/雷达进程组）"),
-        "chassis" => ("c50c-chassis.service", "底盘桥"),
-        _ => {
-            send_reply(
-                tx,
-                json!({ "t": "sensor_status", "ok": false,
+    let Some((unit, label)) = sensor_restart_target(sensor) else {
+        send_reply(
+            tx,
+            json!({ "t": "sensor_status", "ok": false,
                         "message": "该设备没有后台服务，无法重启" }),
-                true,
-            )
-            .await;
-            return;
-        }
+            true,
+        )
+        .await;
+        return;
     };
     let tx = tx.clone();
     let unit = unit.to_string();
@@ -549,10 +743,17 @@ async fn handle_sensor_restart(
     });
 }
 
-/// `speaker_test`：车体喇叭放三声 880 Hz 提示音。走 raw ALSA（aplay：
-/// 板上没有 PulseAudio/PipeWire），阻塞 ~0.6 s，放 spawn_blocking 里不占
-/// ws 任务。fake 模式没有声卡硬件也要真响（本机若有 aplay 就照放，失败
-/// 原样回错，不冒充成功）。
+fn sensor_restart_target(sensor: &str) -> Option<(&'static str, &'static str)> {
+    match sensor {
+        "camera" => Some(("iir-camera.service", "相机")),
+        "lidar" => Some(("opi-robot.service", "雷达（视觉/雷达进程组）")),
+        "chassis" => Some(("c50c-chassis.service", "底盘桥")),
+        _ => None,
+    }
+}
+
+/// `speaker_test`: play three 880 Hz chime tones via PulseAudio AEC sink (WP5) or raw ALSA (legacy).
+/// `speaker_test`：车体喇叭放三声 880 Hz 提示音（WP5 下走 PulseAudio AEC 混音，传统模式走 raw ALSA），阻塞 ~0.6 s，放 spawn_blocking 里。
 async fn handle_speaker_test(hub: &'static Hub, state: &ConnState, tx: &Sender<Message>) {
     if let Err(e) = require_drive_auth(hub, state) {
         send_manual_error(tx, e).await;
@@ -578,8 +779,8 @@ async fn handle_speaker_test(hub: &'static Hub, state: &ConnState, tx: &Sender<M
     });
 }
 
-/// `speaker_volume`：调喇叭音量（0–100 %，映射到 es8388 的 `PCM` 混音
-/// 控件）。每次都真写 amixer 并回读，回包带 `volume` 供滑块校正。
+/// `speaker_volume`: set speaker volume (0-100%, mapped to es8388 PCM mixer control).
+/// `speaker_volume`：调喇叭音量（0–100 %，映射到 es8388 的 `PCM` 混音控件），WP5 与传统模式通用，写 amixer 并回读供滑块校正。
 async fn handle_speaker_volume(
     hub: &'static Hub,
     state: &ConnState,
@@ -634,6 +835,9 @@ fn mic_stop_message(info: &crate::mic::StopInfo, auto_stopped: bool) -> String {
 /// `mic_record_start`：启动板上麦克风录音（raw ALSA `arecord`，最长 60s），
 /// 并挂 61s 自动停止看护任务以免连接断开后写满 `/tmp`。
 async fn handle_mic_record_start(hub: &'static Hub, state: &ConnState, tx: &Sender<Message>) {
+    if reject_legacy_audio(tx).await {
+        return;
+    }
     if let Err(e) = require_drive_auth(hub, state) {
         send_manual_error(tx, e).await;
         return;
@@ -737,6 +941,9 @@ async fn handle_mic_record_stop(hub: &'static Hub, state: &ConnState, tx: &Sende
 
 /// `mic_play`：经车体喇叭（es8388 `aplay`）播放最近录制的音频。
 async fn handle_mic_play(hub: &'static Hub, state: &ConnState, tx: &Sender<Message>) {
+    if reject_legacy_audio(tx).await {
+        return;
+    }
     if let Err(e) = require_drive_auth(hub, state) {
         send_manual_error(tx, e).await;
         return;
@@ -927,6 +1134,15 @@ async fn handle_patrol_start(hub: &'static Hub, state: &ConnState, tx: &Sender<M
         send_manual_error(tx, e).await;
         return;
     }
+    let _mapping_guard = crate::mapping::operation_lock().await;
+    if let Some(error) = crate::mapping::navigation_error().await {
+        let mut frame = hub.patrol_status_frame();
+        frame["t"] = json!("patrol_status");
+        frame["ok"] = json!(false);
+        frame["message"] = json!(error);
+        send_reply(tx, frame, true).await;
+        return;
+    }
     let (ok, message) = hub.patrol_start();
     let mut frame = hub.patrol_status_frame();
     frame["t"] = json!("patrol_status");
@@ -935,11 +1151,9 @@ async fn handle_patrol_start(hub: &'static Hub, state: &ConnState, tx: &Sender<M
     send_reply(tx, frame, true).await;
 }
 
-async fn handle_motion_stop(hub: &'static Hub, state: &ConnState, tx: &Sender<Message>) {
-    if let Err(e) = require_drive_auth(hub, state) {
-        send_manual_error(tx, e).await;
-        return;
-    }
+/// Execute emergency stop (`motion_stop`) unconditionally as a safety fallback even when unauthenticated.
+/// 作为安全兜底，`motion_stop`（停止 / 全局停止）在未登录状态下也允许直接触发执行。
+async fn handle_motion_stop(hub: &'static Hub, _state: &ConnState, tx: &Sender<Message>) {
     hub.motion_stop();
     // ros 模式：撤回下游鉴权 + 取消在途 nav 目标（web_debug.py:935-947
     // lock_stop 第一动作；safety.rs:562-563 nav_cancel）。
@@ -974,6 +1188,16 @@ async fn handle_motion_rearm(hub: &'static Hub, state: &ConnState, tx: &Sender<M
 async fn handle_nav_goal(hub: &'static Hub, state: &ConnState, msg: &Value, tx: &Sender<Message>) {
     if let Err(e) = require_drive_auth(hub, state) {
         send_manual_error(tx, e).await;
+        return;
+    }
+    let _mapping_guard = crate::mapping::operation_lock().await;
+    if let Some(error) = crate::mapping::navigation_error().await {
+        send_reply(
+            tx,
+            json!({"t": "nav_status", "state": "failed", "error": error}),
+            true,
+        )
+        .await;
         return;
     }
     let x = msg.get("x").and_then(Value::as_f64);
@@ -1021,5 +1245,209 @@ async fn handle_nav_cancel(hub: &'static Hub, state: &ConnState, tx: &Sender<Mes
             ctl.nav.error.clone()
         };
         send_manual_error(tx, &err).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    #[test]
+    fn sensor_restart_targets_camera_service_without_restarting_it() {
+        assert_eq!(
+            sensor_restart_target("camera"),
+            Some(("iir-camera.service", "相机"))
+        );
+        assert_eq!(
+            sensor_restart_target("lidar"),
+            Some(("opi-robot.service", "雷达（视觉/雷达进程组）"))
+        );
+        assert_eq!(
+            sensor_restart_target("chassis"),
+            Some(("c50c-chassis.service", "底盘桥"))
+        );
+        assert_eq!(sensor_restart_target("unknown"), None);
+    }
+
+    fn test_hub() -> &'static Hub {
+        static INIT: OnceLock<()> = OnceLock::new();
+        INIT.get_or_init(|| {
+            let cfg = Config {
+                fake: true,
+                port: 0,
+                password_sha256: None,
+                admin_token: Some("ws-test-token".into()),
+                bridge_token: None,
+                boot_marker: PathBuf::from("/tmp/c50c-ws-control-test-boot"),
+            };
+            let _ = safety::init_hub(&cfg);
+        });
+        safety::global()
+    }
+
+    fn make_state(conn: u64) -> (ConnState, mpsc::Receiver<Message>, Sender<Message>) {
+        let (tx, rx) = mpsc::channel(16);
+        let (interaction_jobs, _interaction_rx) = mpsc::channel(4);
+        let (interaction_state, _interaction_watch) = watch::channel(0);
+        let state = ConnState {
+            conn,
+            live: false,
+            page: None,
+            refused_once: false,
+            last_msg_ms: safety::now_ms(),
+            interaction_generation: 0,
+            interaction_state,
+            interaction_jobs,
+        };
+        (state, rx, tx)
+    }
+
+    /// Verify unauthenticated connections can view control & trigger motion_stop, while writes are rejected until token login.
+    /// 验证未登录连接可只读进入控制页并触发急停，而其他控制写操作在令牌登录前一律被拒绝。
+    // The global test lock is a std Mutex intentionally held across `.await`;
+    // tokio::test uses a single-threaded runtime, so it cannot deadlock and it
+    // serializes this global-state test against other modules' tests.
+    // 全局测试锁为 std Mutex，故意跨 `.await` 持有；tokio::test 采用单线程
+    // 运行时，不会死锁，并让此全局态用例与其他模块用例串行。
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn test_unauthenticated_readonly_estop_and_token_auth_flow() {
+        let _guard = crate::test_support::lock_globals();
+        let hub = test_hub();
+        let prev_token = {
+            let mut ctl = hub.control.lock().unwrap();
+            ctl.admin_token.replace("ws-test-token".into())
+        };
+        let conn = hub.next_conn_id();
+        let (mut state, mut rx, tx) = make_state(conn);
+
+        // Entering control page without login keeps live=false silently (UI opens modal).
+        // 未登录进入控制页保持 live=false 且不刷错误帧（由前端弹出登录框）。
+        process_text(hub, &mut state, r#"{"t":"view","page":"control"}"#, &tx).await;
+        assert!(!state.live);
+        assert!(rx.try_recv().is_err());
+
+        // Write operations without login are rejected with a login prompt.
+        // 未登录执行恢复/导航等写操作会被拦截并返回请先登录提示。
+        process_text(hub, &mut state, r#"{"t":"motion_rearm"}"#, &tx).await;
+        let msg = match rx.recv().await.unwrap() {
+            Message::Text(s) => serde_json::from_str::<Value>(&s).unwrap(),
+            _ => panic!("expected text"),
+        };
+        assert_eq!(msg["t"], "manual_error");
+        assert!(msg["message"].as_str().unwrap().contains("请先登录"));
+
+        // Emergency stop succeeds even without login (safety fallback).
+        // 急停 / 全局停止在未登录状态下仍可直接触发执行（安全兜底）。
+        process_text(hub, &mut state, r#"{"t":"motion_stop"}"#, &tx).await;
+        let stop_msg = match rx.recv().await.unwrap() {
+            Message::Text(s) => serde_json::from_str::<Value>(&s).unwrap(),
+            _ => panic!("expected text"),
+        };
+        assert_eq!(stop_msg["t"], "patrol_status");
+        assert_eq!(stop_msg["ok"], true);
+        assert_eq!(stop_msg["locked"], true);
+
+        // Token login authenticates the WebSocket connection and allows writes.
+        // 使用管理员令牌登录后放行后续控制写操作，退出后再次拦截。
+        process_text(
+            hub,
+            &mut state,
+            r#"{"t":"manual_login","token":"ws-test-token","session_id":"sess-ws-1"}"#,
+            &tx,
+        )
+        .await;
+        let auth_msg = match rx.recv().await.unwrap() {
+            Message::Text(s) => serde_json::from_str::<Value>(&s).unwrap(),
+            _ => panic!("expected text"),
+        };
+        assert_eq!(auth_msg["t"], "manual_auth");
+        assert_eq!(auth_msg["ok"], true);
+        assert!(hub.manual_authenticated(conn));
+
+        process_text(hub, &mut state, r#"{"t":"manual_logout"}"#, &tx).await;
+        let logout_msg = match rx.recv().await.unwrap() {
+            Message::Text(s) => serde_json::from_str::<Value>(&s).unwrap(),
+            _ => panic!("expected text"),
+        };
+        assert_eq!(logout_msg["t"], "manual_auth");
+        assert_eq!(logout_msg["ok"], false);
+        assert!(!hub.manual_authenticated(conn));
+
+        hub.control.lock().unwrap().admin_token = prev_token;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn mapping_blocks_motion_start_commands_but_allows_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = crate::test_support::lock_globals();
+        let directory = std::env::temp_dir().join(format!("iir-ws-map-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let script = directory.join("mapping-control.sh");
+        std::fs::write(&script, "#!/bin/sh\necho recording\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let previous = std::env::var_os("IIR_DEPLOY_DIR");
+        unsafe {
+            std::env::set_var("IIR_DEPLOY_DIR", &directory);
+        }
+        let hub = test_hub();
+        let old_token = hub
+            .control
+            .lock()
+            .unwrap()
+            .admin_token
+            .replace("ws-test-token".into());
+        let (mut state, mut rx, tx) = make_state(hub.next_conn_id());
+        process_text(
+            hub,
+            &mut state,
+            r#"{"t":"manual_login","token":"ws-test-token","session_id":"map-test"}"#,
+            &tx,
+        )
+        .await;
+        let auth = rx.recv().await.unwrap();
+        let Message::Text(text) = auth else {
+            panic!("expected auth text")
+        };
+        let auth: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(auth["ok"], true);
+        process_text(hub, &mut state, r#"{"t":"view","page":"control"}"#, &tx).await;
+        assert!(state.live);
+        for (request, reply) in [
+            (r#"{"t":"cruise_set","on":true}"#, "manual_error"),
+            (r#"{"t":"patrol_start"}"#, "patrol_status"),
+            (r#"{"t":"nav_goal","x":1.0,"y":1.0}"#, "nav_status"),
+        ] {
+            process_text(hub, &mut state, request, &tx).await;
+            let received = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("missing reply")
+                .unwrap();
+            let Message::Text(text) = received else {
+                panic!("expected text")
+            };
+            let msg: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(msg["t"], reply);
+            assert!(text.contains("地图录入"), "{text}");
+        }
+        process_text(hub, &mut state, r#"{"t":"motion_stop"}"#, &tx).await;
+        let Message::Text(text) = rx.recv().await.unwrap() else {
+            panic!("expected text")
+        };
+        let msg: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(msg["ok"], true);
+        hub.control.lock().unwrap().admin_token = old_token;
+        unsafe {
+            if let Some(value) = previous {
+                std::env::set_var("IIR_DEPLOY_DIR", value);
+            } else {
+                std::env::remove_var("IIR_DEPLOY_DIR");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

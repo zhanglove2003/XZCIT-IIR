@@ -121,6 +121,11 @@
     }
   }
 
+  &#interaction-talk.active {
+    background: var(--accent);
+    color: #fff;
+  }
+
   /* 紧急停止：常驻警示，不做抬升花活 */
   &.estop {
     background: var(--bad);

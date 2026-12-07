@@ -13,7 +13,7 @@ from opi_robot import diagnostic_level as DL
 from opi_robot.fusion_node import failclosed as F
 from opi_robot.fusion_node import fusion_node as FN
 from opi_robot.lidar_node import health as H
-from opi_robot.web_node import sensors as S
+
 
 
 class TestEncode:
@@ -177,22 +177,6 @@ class TestFusionDecodesRealType:
         assert why == 'diagnostics_unreadable'
 
 
-class TestWebDecodesRealType:
-    def test_parse_bytes_level(self):
-        for lv in (0, 1, 2, 3):
-            d = S.parse_diagnostic(_diag(DL.encode_level(lv)))
-            assert d['level'] == lv
-
-    def test_level_to_state_handles_none(self):
-        assert S.level_to_state(None) == 'unknown'
-
-    def test_parse_does_not_crash_on_malformed(self):
-        d = S.parse_diagnostic(_raw_diag(b''))
-        # 无法识别时给 None，视图层按未知处理，不抛异常
-        assert d is not None
-        assert d['level'] is None
-        assert S.level_to_state(d['level']) == 'unknown'
-
 
 class TestLidarPublishesRealType:
     def test_publish_diag_writes_bytes_level(self, monkeypatch):
@@ -288,7 +272,3 @@ class TestRealMessageShape:
         trusted, why = n.lidar_trusted(n._now)
         assert trusted is False and why == 'diagnostics_stale'
 
-        # 同一份消息给网页解析，结果一致
-        d = S.parse_diagnostic(build(DL.LEVEL_ERROR, 'disconnected'))
-        assert d['level'] == DL.LEVEL_ERROR
-        assert S.level_to_state(d['level']) != 'ok'

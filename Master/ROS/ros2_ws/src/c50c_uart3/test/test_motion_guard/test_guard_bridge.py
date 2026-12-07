@@ -369,7 +369,12 @@ def test_attach_creates_subscriptions_via_stub_modules(monkeypatch):
                           'rearm_request']
     assert '/manual_cmd_vel' in topics and '/auto_cmd_vel' in topics
     assert node.subs[2].qos is qos.qos_profile_sensor_data
-    assert all(isinstance(s.qos, int) for s in node.subs if s.topic != 'scan')
+    # Ultrasonic is also sensor data (BEST_EFFORT) after the QoS fix; the rest
+    # still use an integer depth.
+    # 超声订阅在 QoS 修复后同样使用 sensor-data（BEST_EFFORT）；其余仍用整数深度。
+    assert node.subs[1].qos is qos.qos_profile_sensor_data
+    assert all(isinstance(s.qos, int) for s in node.subs
+               if s.topic not in ('scan', 'ultrasonic'))
 
 
 @pytest.mark.parametrize('authorize_first', [True, False])

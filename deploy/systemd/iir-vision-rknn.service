@@ -1,0 +1,17 @@
+[Unit]
+PartOf=iir.target
+Description=IIR RKNN inspection vision
+# Installed as a user unit: the user manager has no network-online.target.
+# 本 unit 按用户级安装：用户管理器不存在 network-online.target。
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+# Model and labels are always loaded from the OTA-managed current release.
+# 模型与标签始终从 OTA 管理的 current 发布目录加载。
+Environment=IIR_RKNN_MODEL=/opt/iir/models/current/defect.rknn
+Environment=IIR_RKNN_LABELS=/opt/iir/models/current/labels.txt
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-vision.sh
+
+[Install]
+WantedBy=default.target

@@ -16,7 +16,7 @@
 
 1. guard 已用真实 ``FdPort`` 建好（``port.is_real``）；
 2. ``drive_enable`` 为真且端口获授权（``fd_authorised``）；
-3. 固件方言为基线（本桥只发 11 字节基线帧——**本桥不会向 v3 固件写帧**）；
+3. 独占写入要求基线方言；v3 仅可使用不写帧的共存决策模式；
 4. 没有另一套写入路径（直行命令桥）同时挂在同一个 fd 上；
 5. 每拍发送会**覆盖**直行桥刚写入的字节，所以只有本节点没有任何其它
    订阅线程在发运动命令时才启用：检测方式 = 自己创建订阅器后，
@@ -94,7 +94,8 @@ class GuardWiring:
             return 'drive_enable_false'
         if not self.fd_authorised:
             return 'fd_not_authorised'
-        if self.firmware_protocol != self.baseline_protocol:
+        if (self.firmware_protocol != self.baseline_protocol and not
+                (self.firmware_protocol == 'v3' and self.coexist)):
             return 'firmware_not_baseline'
         if self.has_other_writer:
             return 'other_writer_present'
@@ -182,6 +183,8 @@ class GuardWiring:
         arbiter = getattr(chain, '_arbiter', None)
         if arbiter is None:
             return
+        if self.bridge is not None and arbiter.take_session_restart():
+            self.bridge.guard.stop('global_stop')
         stopped = bool(self.bridge is not None and self.bridge.guard.stopped)
         if stopped:
             arbiter.on_guard_stop(True)
@@ -242,6 +245,8 @@ class GuardWiring:
         """``(ok, why)``：见模块文档的写入门 1–5。"""
         if self.bridge is None:
             return False, 'not_attached'
+        if self.coexist:
+            return False, 'coexist'
         if not self.bridge.port_is_writable():
             return False, 'port'
         if not self.authorized:

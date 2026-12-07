@@ -10,8 +10,7 @@ setup(
     packages=[package_name,
               package_name + '.cam_node',
               package_name + '.lidar_node',
-              package_name + '.fusion_node',
-              package_name + '.web_node'],
+              package_name + '.fusion_node'],
     data_files=[
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
@@ -20,9 +19,7 @@ setup(
             glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'),
             glob('config/*.yaml')),
-        # 控制台页面由 web_debug.py 从自身目录读取，必须随包安装。
-        (os.path.join('lib', package_name, 'web_node'),
-            ['opi_robot/web_node/console_page.html']),
+
         # 诊断与 QoS 验证脚本随包安装，部署后可直接在目标机运行：
         #   python3 ~/ros2_ws/install/lib/opi_robot/real_ros_diag_check.py ...
         (os.path.join('lib', package_name),
@@ -40,7 +37,7 @@ setup(
             'lidar_node = opi_robot.lidar_node.lidar_node:main',
             'camera_node = opi_robot.cam_node.camera_node:main',
             'fusion_node = opi_robot.fusion_node.fusion_node:main',
-            'web_debug = opi_robot.web_node.web_debug:main',
+
         ],
     },
 )

@@ -1,0 +1,287 @@
+"""Unit tests for ``app.wifi`` validation and the ``nmcli`` backend.
+``app.wifi`` 参数校验与 ``nmcli`` 后端的单元测试。
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+
+import pytest
+
+from app import wifi
+
+_VALID = {'ssid': 'IIR-AP', 'password': 'S3cretPass!'}
+_SECRET = _VALID['password']
+
+
+def _completed(returncode=0, stdout='', stderr=''):
+    return subprocess.CompletedProcess(args=['nmcli'], returncode=returncode,
+                                       stdout=stdout, stderr=stderr)
+
+
+def test_nmcli_bin_defaults_to_nmcli(monkeypatch):
+    monkeypatch.delenv('IIR_BLE_NMCLI_BIN', raising=False)
+    assert wifi.nmcli_bin() == 'nmcli'
+
+
+def test_nmcli_bin_reads_environment(monkeypatch):
+    monkeypatch.setenv('IIR_BLE_NMCLI_BIN', '  /usr/bin/nmcli  ')
+    assert wifi.nmcli_bin() == '/usr/bin/nmcli'
+
+
+def test_nmcli_bin_blank_falls_back(monkeypatch):
+    monkeypatch.setenv('IIR_BLE_NMCLI_BIN', '   ')
+    assert wifi.nmcli_bin() == 'nmcli'
+
+
+def test_validate_config_rejects_non_dict():
+    assert wifi.validate_config(None) == (None, 'invalid_ssid')
+    assert wifi.validate_config(['ssid']) == (None, 'invalid_ssid')
+
+
+@pytest.mark.parametrize(
+    'ssid',
+    [None, 42, '', 'a' * 33, 'bad\nssid', 'bad\rssid', 'bad\x00ssid'],
+)
+def test_validate_config_rejects_bad_ssid(ssid):
+    cfg = {'ssid': ssid, 'password': _SECRET}
+    assert wifi.validate_config(cfg) == (None, 'invalid_ssid')
+
+
+def test_validate_config_rejects_unencodable_ssid():
+    assert wifi.validate_config({'ssid': '\ud800', 'password': _SECRET}) == (
+        None,
+        'invalid_ssid',
+    )
+
+
+def test_validate_config_accepts_32_byte_ssid():
+    ssid = 'a' * 32
+    normalized, error = wifi.validate_config({'ssid': ssid, 'password': _SECRET})
+    assert error is None
+    assert normalized == {'ssid': ssid, 'password': _SECRET}
+
+
+@pytest.mark.parametrize('password', [None, 12345678, 'short7!', 'p' * 64, 'bad\npass99'])
+def test_validate_config_rejects_bad_password(password):
+    cfg = {'ssid': 'IIR-AP', 'password': password}
+    assert wifi.validate_config(cfg) == (None, 'invalid_password')
+
+
+def test_validate_config_minimal_success():
+    assert wifi.validate_config(dict(_VALID)) == ({'ssid': 'IIR-AP', 'password': _SECRET}, None)
+
+
+def test_validate_config_keeps_non_empty_token_only():
+    cfg = dict(_VALID, token='tok')
+    assert wifi.validate_config(cfg)[0]['token'] == 'tok'
+    assert 'token' not in wifi.validate_config(dict(_VALID, token=''))[0]
+    assert 'token' not in wifi.validate_config(dict(_VALID, token=123))[0]
+
+
+def test_validate_config_rejects_bad_ip_cidr():
+    assert wifi.validate_config(dict(_VALID, ip_cidr='192.168.1.42')) == (None, 'invalid_ip')
+    assert wifi.validate_config(dict(_VALID, ip_cidr='999.1.1.1/24')) == (None, 'invalid_ip')
+    assert wifi.validate_config(dict(_VALID, ip_cidr=123)) == (None, 'invalid_ip')
+
+
+def test_validate_config_normalizes_ip_cidr_and_gateway():
+    cfg = dict(_VALID, ip_cidr=' 192.168.1.42/24 ', gateway=' 192.168.1.1 ')
+    normalized, error = wifi.validate_config(cfg)
+    assert error is None
+    assert normalized['ip_cidr'] == '192.168.1.42/24'
+    assert normalized['gateway'] == '192.168.1.1'
+
+
+def test_validate_config_rejects_bad_gateway():
+    cfg = dict(_VALID, ip_cidr='192.168.1.42/24', gateway='not-an-ip')
+    assert wifi.validate_config(cfg) == (None, 'invalid_gateway')
+
+
+def test_validate_config_rejects_gateway_without_static_ip():
+    cfg = dict(_VALID, gateway='192.168.1.1')
+    assert wifi.validate_config(cfg) == (None, 'invalid_ip')
+
+
+def test_validate_config_normalizes_dns_list_and_string():
+    as_list = wifi.validate_config(dict(_VALID, dns=['8.8.8.8', ' 1.1.1.1 ']))[0]
+    assert as_list['dns'] == '8.8.8.8,1.1.1.1'
+    as_string = wifi.validate_config(dict(_VALID, dns='8.8.8.8;1.1.1.1'))[0]
+    assert as_string['dns'] == '8.8.8.8,1.1.1.1'
+
+
+@pytest.mark.parametrize('dns', ['999.1.1.1', ['8.8.8.8', 'bad'], 123, []])
+def test_validate_config_rejects_bad_dns(dns):
+    assert wifi.validate_config(dict(_VALID, dns=dns)) == (None, 'invalid_dns')
+
+
+def test_validate_config_empty_optional_values_are_absent():
+    cfg = dict(_VALID, ip_cidr='', gateway='', dns='')
+    normalized, error = wifi.validate_config(cfg)
+    assert error is None
+    assert normalized == {'ssid': 'IIR-AP', 'password': _SECRET}
+
+
+def test_build_scan_args_matches_contract():
+    assert wifi.build_scan_args() == [
+        '-t',
+        '-f',
+        'SSID,SIGNAL,SECURITY,IN-USE',
+        'dev',
+        'wifi',
+        'list',
+    ]
+
+
+def test_parse_scan_returns_structured_entries():
+    stdout = '\n'.join([
+        'IIR-AP:82:WPA2:*',
+        'OpenNet:40:--: ',
+        'Escaped\\:Name:55:WPA2:true',
+        '',
+        'too:few:fields',
+        'BadSignal:nope:WPA2:no',
+    ])
+    assert wifi.parse_scan(stdout) == [
+        {'ssid': 'IIR-AP', 'signal': 82, 'security': 'WPA2', 'in_use': True},
+        {'ssid': 'OpenNet', 'signal': 40, 'security': '--', 'in_use': False},
+        {'ssid': 'Escaped:Name', 'signal': 55, 'security': 'WPA2', 'in_use': True},
+    ]
+
+
+def test_parse_scan_empty_output():
+    assert wifi.parse_scan('') == []
+    assert wifi.parse_scan(None) == []
+
+
+def test_build_connect_args_dhcp():
+    assert wifi.build_connect_args(dict(_VALID)) == [
+        'dev', 'wifi', 'connect', 'IIR-AP', 'password', _SECRET,
+    ]
+
+
+def test_build_connect_args_static_ip_and_dns():
+    cfg = dict(
+        _VALID,
+        ip_cidr='192.168.1.42/24',
+        gateway='192.168.1.1',
+        dns='8.8.8.8,1.1.1.1',
+    )
+    assert wifi.build_connect_args(cfg) == [
+        'dev', 'wifi', 'connect', 'IIR-AP', 'password', _SECRET,
+        'ip4', '192.168.1.42/24',
+        'gw4', '192.168.1.1',
+        'ipv4.dns', '8.8.8.8,1.1.1.1',
+    ]
+
+
+def test_build_connect_args_dns_without_static_ip():
+    args = wifi.build_connect_args(dict(_VALID, dns='8.8.8.8'))
+    assert args[-2:] == ['ipv4.dns', '8.8.8.8']
+    assert 'ip4' not in args
+
+
+def test_run_nmcli_uses_argument_array_without_shell(monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setenv('IIR_BLE_NMCLI_BIN', '/usr/bin/nmcli')
+    sentinel = _completed()
+    with patch('app.wifi.subprocess.run', return_value=sentinel) as run:
+        result = wifi.run_nmcli(['dev', 'wifi', 'list'], timeout=7.5)
+    assert result is sentinel
+    run.assert_called_once_with(
+        ['/usr/bin/nmcli', 'dev', 'wifi', 'list'],
+        capture_output=True,
+        text=True,
+        timeout=7.5,
+        check=False,
+    )
+    assert 'shell' not in run.call_args.kwargs
+
+
+def test_scan_wifi_sorts_and_truncates(monkeypatch):
+    from unittest.mock import patch
+
+    stdout = '\n'.join(f'net{index}:{index}:WPA2:' for index in range(20))
+    with patch('app.wifi.run_nmcli', return_value=_completed(stdout=stdout)):
+        networks = wifi.scan_wifi()
+    assert len(networks) == 15
+    assert [item['signal'] for item in networks] == list(range(19, 4, -1))
+
+
+def test_scan_wifi_timeout_returns_empty(caplog):
+    from unittest.mock import patch
+
+    caplog.set_level(logging.WARNING, logger='app.wifi')
+    with patch('app.wifi.run_nmcli',
+               side_effect=subprocess.TimeoutExpired(cmd='nmcli', timeout=30)):
+        assert wifi.scan_wifi() == []
+    assert 'wifi scan failed: TimeoutExpired' in caplog.text
+
+
+def test_scan_wifi_oserror_returns_empty():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli', side_effect=OSError('no nmcli')):
+        assert wifi.scan_wifi() == []
+
+
+def test_scan_wifi_nonzero_exit_returns_empty():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli', return_value=_completed(returncode=2)):
+        assert wifi.scan_wifi() == []
+
+
+def test_connect_wifi_validates_before_running_any_command():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli') as run:
+        assert wifi.connect_wifi({'ssid': 'IIR-AP', 'password': 'short'}) == (
+            False,
+            'invalid_password',
+        )
+    run.assert_not_called()
+
+
+def test_connect_wifi_success():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli', return_value=_completed()) as run:
+        assert wifi.connect_wifi(dict(_VALID)) == (True, None)
+    # ``run_nmcli`` is patched here, so the argument list excludes the binary.
+    # 此处已打桩 ``run_nmcli``，故参数列表不含可执行文件名。
+    assert run.call_args.args[0] == [
+        'dev', 'wifi', 'connect', 'IIR-AP', 'password', _SECRET,
+    ]
+
+
+def test_connect_wifi_timeout_reports_nmcli_failed():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli',
+               side_effect=subprocess.TimeoutExpired(cmd='nmcli', timeout=30)):
+        assert wifi.connect_wifi(dict(_VALID)) == (False, 'nmcli_failed')
+
+
+def test_connect_wifi_oserror_reports_nmcli_failed():
+    from unittest.mock import patch
+
+    with patch('app.wifi.run_nmcli', side_effect=OSError('spawn failed')):
+        assert wifi.connect_wifi(dict(_VALID)) == (False, 'nmcli_failed')
+
+
+def test_connect_wifi_failure_never_logs_secrets(caplog):
+    from unittest.mock import patch
+
+    caplog.set_level(logging.DEBUG, logger='app.wifi')
+    with patch('app.wifi.run_nmcli',
+               return_value=_completed(returncode=4, stderr=f'Error: secrets: {_SECRET}')):
+        assert wifi.connect_wifi(dict(_VALID, token='admin-token-value')) == (
+            False,
+            'nmcli_failed',
+        )
+    assert _SECRET not in caplog.text
+    assert 'admin-token-value' not in caplog.text
+    assert 'nmcli connect exited with rc=4' in caplog.text

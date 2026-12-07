@@ -1,0 +1,10 @@
+.fail
+load-module module-native-protocol-unix
+load-module module-udev-detect
+# Pin the speech defaults so a stale user preference (e.g. a default-source the
+# stock PulseAudio instance left on the webcam, which has no microphone) can
+# never route capture away from the USB mic or output to the HDMI port.
+# 固定语音默认设备：防止发行版 PulseAudio 残留的用户偏好（如把默认源指到无麦克风的摄像头）
+# 把采集错路由出 USB 麦克风、把输出错路由到 HDMI。
+set-default-source alsa_input.usb-Timesintelli_USB_Audio_Device_123482-00.multichannel-input
+set-default-sink alsa_output.platform-es8388-sound.stereo-fallback

@@ -118,19 +118,51 @@ fn run(cmd: &str, args: &[String]) -> Result<String, String> {
     }
 }
 
+/// Sink used when IIR_AUDIO_SINK is unset. The old `iir_aec_sink` virtual sink is
+/// gone: echo cancellation happens inside the microphone module, so announcements
+/// go straight to the ES8388 codec, whose audible output is the headphone port.
+/// 未设置 IIR_AUDIO_SINK 时的默认播放端。旧的 iir_aec_sink 虚拟 sink 已取消：
+/// 回声消除在麦克风模块内完成，播报直接走 ES8388 编解码器，其可出声通路是耳机口。
+const DEFAULT_PULSE_SINK: &str = "alsa_output.platform-es8388-sound.stereo-fallback";
+
+/// Choose playback CLI and args: PulseAudio sink in WP5 mode, raw ALSA otherwise.
+/// 根据是否处于 WP5/PulseAudio 环境选择播放命令（WP5 走 paplay 混音至配置的 sink，避免与对讲争抢声卡）。
+fn playback_command(
+    use_pulse: bool,
+    sink_override: Option<&str>,
+    alsa_card: u32,
+    wav_path: &str,
+) -> (&'static str, Vec<String>, String) {
+    if use_pulse {
+        let sink = sink_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PULSE_SINK);
+        return (
+            "paplay",
+            vec!["--device".into(), sink.to_string(), wav_path.to_string()],
+            format!("pulse:{sink}"),
+        );
+    }
+    let dev = format!("plughw:{alsa_card},0");
+    (
+        "aplay",
+        vec!["-q".into(), "-D".into(), dev.clone(), wav_path.to_string()],
+        dev,
+    )
+}
+
 /// 播放三声测试音。阻塞 ~0.6 s，调用方放进 spawn_blocking。
 pub fn play_test_tone() -> Result<Value, String> {
     let path = write_test_tone().map_err(|e| format!("生成测试音失败：{e}"))?;
-    let dev = format!("plughw:{},0", card());
-    let res = run(
-        "aplay",
-        &[
-            "-q".into(),
-            "-D".into(),
-            dev.clone(),
-            path.display().to_string(),
-        ],
-    );
+    let pulse_env = std::env::var("PULSE_SERVER")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let sink_env = std::env::var("IIR_AUDIO_SINK").ok();
+    let use_pulse = crate::interaction::enabled() || pulse_env;
+    let wav_str = path.display().to_string();
+    let (cmd, args, dev) = playback_command(use_pulse, sink_env.as_deref(), card(), &wav_str);
+    let res = run(cmd, &args);
     let _ = std::fs::remove_file(&path);
     res.map(|_| json!({ "device": dev, "tones": TONE_COUNT }))
 }
@@ -239,5 +271,23 @@ mod tests {
         // 三声 + 两段间隔 ≈ 0.54 s @48k mono 16bit ≈ 51.8 KB
         let samples = (bytes.len() - 44) / 2;
         assert!(samples > RATE as usize / 2, "samples={samples}");
+    }
+
+    #[test]
+    fn playback_command_uses_the_configured_sink_in_wp5() {
+        let (cmd, args, dev) = playback_command(true, None, 2, "/tmp/test.wav");
+        assert_eq!(cmd, "paplay");
+        assert_eq!(args, vec!["--device", DEFAULT_PULSE_SINK, "/tmp/test.wav"]);
+        assert_eq!(dev, format!("pulse:{DEFAULT_PULSE_SINK}"));
+
+        let (cmd2, args2, dev2) = playback_command(true, Some("custom_sink"), 2, "/tmp/test.wav");
+        assert_eq!(cmd2, "paplay");
+        assert_eq!(args2, vec!["--device", "custom_sink", "/tmp/test.wav"]);
+        assert_eq!(dev2, "pulse:custom_sink");
+
+        let (cmd3, args3, dev3) = playback_command(false, None, 2, "/tmp/test.wav");
+        assert_eq!(cmd3, "aplay");
+        assert_eq!(args3, vec!["-q", "-D", "plughw:2,0", "/tmp/test.wav"]);
+        assert_eq!(dev3, "plughw:2,0");
     }
 }

@@ -1,0 +1,142 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.backends import FlashError
+from app.runtime import VersionVerificationError, build_backends, build_version_verifier
+from app.telemetry import TelemetryError
+
+
+def test_version_matches_fresh_post_flash_report():
+    starts = []
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.2.3', 'fw_version_timestamp': 101.0})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: starts.append(True),
+                                    clock=lambda: 101.5, monotonic=lambda: 0.0, sleep=lambda _: None)
+    assert verify('1.2.3', 100.0) == '1.2.3'
+    assert starts == [True]
+
+
+def test_version_mismatch_fails():
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.2.4', 'fw_version_timestamp': 101.0})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: None,
+                                    clock=lambda: 101.5, monotonic=lambda: 0.0, sleep=lambda _: None)
+    with pytest.raises(VersionVerificationError, match='mismatch'):
+        verify('1.2.3', 100.0)
+
+
+def test_version_timeout_fails():
+    times = iter([0.0, 16.0])
+    reader = SimpleNamespace(raw_snapshot=lambda: {})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: None,
+                                    clock=lambda: 101.0, monotonic=lambda: next(times), sleep=lambda _: None)
+    with pytest.raises(VersionVerificationError, match='timeout'):
+        verify('1.2.3', 100.0)
+
+
+def test_flash_is_blocked_when_chassis_stop_fails(tmp_path):
+    settings = SimpleNamespace(root=tmp_path, flash_device='/dev/iir_chassis_isp',
+                               flash_init_seq='rts,-dtr,dtr,,', flash_exit_seq='')
+    def runner(*args, **kwargs):
+        return SimpleNamespace(returncode=1, stderr='stop failed', stdout='')
+    flasher, _, _ = build_backends(settings, command_runner=runner)
+    with pytest.raises(FlashError, match='stop failed'):
+        flasher.flash(tmp_path / 'fw.bin', version='1.0.0', progress=lambda *_: None)
+
+
+def test_version_waits_after_telemetry_failure():
+    readings = iter([TelemetryError('503'), {'fw_version': '1.2.3', 'fw_version_timestamp': 101.0}])
+    def read():
+        result = next(readings)
+        if isinstance(result, Exception):
+            raise result
+        return result
+    verify = build_version_verifier(SimpleNamespace(), SimpleNamespace(raw_snapshot=read),
+                                    start=lambda: None, clock=lambda: 101.5,
+                                    monotonic=lambda: 0, sleep=lambda _: None)
+    assert verify('1.2.3', 100) == '1.2.3'
+
+
+@pytest.mark.parametrize('timestamp', [True, float('nan'), float('inf')])
+def test_invalid_timestamp_cannot_verify(timestamp):
+    times = iter([0, 1, 16])
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.2.3', 'fw_version_timestamp': timestamp})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: None,
+                                    clock=lambda: 1, monotonic=lambda: next(times), sleep=lambda _: None)
+    with pytest.raises(VersionVerificationError, match='timeout'):
+        verify('1.2.3', 0)
+
+
+def test_start_time_counts_toward_version_deadline():
+    now = [0]
+    def start():
+        now[0] = 16
+    reader = SimpleNamespace(raw_snapshot=lambda: pytest.fail('deadline already expired'))
+    verify = build_version_verifier(SimpleNamespace(), reader, start=start,
+                                    monotonic=lambda: now[0], sleep=lambda _: None)
+    with pytest.raises(VersionVerificationError, match='timeout'):
+        verify('1.2.3', 0)
+
+
+def test_late_matching_response_cannot_verify():
+    times = iter([0, 1, 16])
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.2.3', 'fw_version_timestamp': 101})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: None,
+                                    clock=lambda: 101.5, monotonic=lambda: next(times), sleep=lambda _: None)
+    with pytest.raises(VersionVerificationError, match='timeout'):
+        verify('1.2.3', 100)
+
+
+def test_directory_artifacts_are_rejected_by_file_installers(tmp_path):
+    settings = SimpleNamespace(root=tmp_path, flash_device='/dev/iir_chassis_isp',
+                               flash_init_seq='', flash_exit_seq='')
+    _, host, model = build_backends(settings)
+    for backend, dirname in ((host, 'release-dir'), (model, 'model-dir')):
+        directory = tmp_path / dirname
+        directory.mkdir()
+        with pytest.raises(ValueError, match='not a directory'):
+            backend.apply(directory, version='1.2.0')
+
+
+def test_user_scope_and_host_restart_unit_from_settings(tmp_path):
+    """User-scope chassis unit and custom host restart unit are honored.
+    验证用户级底盘单元配置与自定义上位机重启单元配置生效。
+    """
+    from app.settings import Settings
+    import tarfile
+
+    commands = []
+
+    def runner(cmd, **_kwargs):
+        commands.append(cmd)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    settings = Settings(
+        root=tmp_path,
+        flash_device='/dev/iir_chassis_isp',
+        flash_init_seq='rts,-dtr,dtr,,',
+        chassis_service='iir-stage4-readonly.service',
+        chassis_scope='user',
+        host_restart_unit='iir-gateway.service',
+    )
+    fw = tmp_path / 'fw.bin'
+    fw.write_bytes(b'fw')
+    flasher, host, _ = build_backends(settings, command_runner=runner)
+    flasher.flash(fw, version='1.0.2', progress=lambda *_: None)
+    assert commands[0] == ['systemctl', '--user', 'stop', 'iir-stage4-readonly.service']
+    assert commands[1][0] == 'stm32flash'
+
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.0.2', 'fw_version_timestamp': 101.0})
+    verify = build_version_verifier(settings, reader, clock=lambda: 101.5,
+                                    monotonic=lambda: 0.0, sleep=lambda _: None,
+                                    command_runner=runner)
+    assert verify('1.0.2', 100.0) == '1.0.2'
+    assert commands[2] == ['systemctl', '--user', 'start', 'iir-stage4-readonly.service']
+
+    archive = tmp_path / 'host.tar.gz'
+    health = tmp_path / 'health.sh'
+    health.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(health, arcname='deploy/health.sh')
+    result = host.apply(archive, version='1.0.2')
+    assert result['success'] is True
+    assert ['systemctl', '--user', 'restart', 'iir-gateway.service'] in commands

@@ -200,3 +200,53 @@ class TestPermission:
             True, 'ok', True, 'ok', 'emergebcy', '')
         assert allowed is False
         assert reason.startswith('unknown_action:')
+
+
+class TestUltrasonicStaleRecovery:
+    @pytest.fixture
+    def gate(self):
+        gate = SS.UltrasonicGate(0.05, 0.10, 0.6)
+        gate.feed(0.8, 0.0)
+        assert gate.verdict(0.6) == (False, 0.8, True, 0.6)
+        assert gate.verdict(0.61) == (True, None, False, 0.61)
+        assert gate.fault_reason == 'stale'
+        return gate
+
+    @pytest.mark.parametrize('step,frames', [(0.1, 16), (0.25, 10)])
+    def test_both_recovery_limits_are_required(self, gate, step, frames):
+        for index in range(frames):
+            now = 1.0 + index * step
+            gate.feed(0.8, now)
+            if index < frames - 1:
+                assert gate.verdict(now)[:3] == (True, None, False)
+        assert gate.verdict(now)[:3] == (False, 0.8, True)
+        assert gate.fault_reason == '' and gate.rearms == 0
+
+    @pytest.mark.parametrize('interruption', [None, 4.5, 0.10, 0.04])
+    def test_interruption_discards_previous_recovery_samples(self, gate, interruption):
+        for index in range(10):
+            gate.feed(0.8, 1.0 + index * 0.1)
+        if interruption is not None:
+            gate.feed(interruption, 2.0)
+            assert gate.verdict(2.0)[:3] == (True, None, False)
+        start = 3.0 if interruption is None else 2.1
+        for index in range(16):
+            now = start + index * 0.1
+            gate.feed(0.8, now)
+            if index < 15:
+                assert gate.verdict(now)[:3] == (True, None, False)
+        assert gate.verdict(now)[:3] == (False, 0.8, True)
+        gate.feed(0.04, now + 0.1)
+        assert gate.verdict(now + 0.1)[:3] == (True, 0.04, True)
+
+    def test_bad_data_latches_no_echo_and_requires_manual_rearm(self, gate):
+        gate.feed(0.8, 1.0)
+        gate.feed(float('nan'), 1.1)
+        for index in range(20):
+            now = 1.2 + index * 0.1
+            gate.feed(0.8, now)
+        assert gate.fault_reason == 'no_echo'
+        assert gate.verdict(now)[:3] == (True, None, False)
+        gate.rearm(now)
+        gate.feed(0.8, now + 0.1)
+        assert gate.verdict(now + 0.1)[:3] == (False, 0.8, True)

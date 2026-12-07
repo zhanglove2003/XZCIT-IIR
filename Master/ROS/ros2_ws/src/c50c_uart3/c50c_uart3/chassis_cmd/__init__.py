@@ -4,8 +4,7 @@
 **不含任何串口 I/O，不发送任何数据**；发送与电机启动不在本模块职责内。
 
 来源与版本（任务 B，2026-11-08）：本文件复制自已审核候选
-``/home/snow/robot-task-worktrees/c50c-cmd-enc.RACZMy/worktree/ros_stage/
-opi_robot/opi_robot/chassis_cmd/__init__.py``（原 SHA-256
+`opi_robot/opi_robot/chassis_cmd/__init__.py`（原 SHA-256
 ``fb345477850c2d8faf8e46b66de5c3c6d20b9db088105981d400792530e9df11``）。
 本任务的改动只有两处：本段来源说明，以及文件末尾新增的
 ``validate_speed_command``（桥的输入校验）。协议常量、BCC、量化与
@@ -22,9 +21,8 @@ opi_robot/opi_robot/chassis_cmd/__init__.py``（原 SHA-256
 - 命令字节：``uartx_callback.c:60-118``（0=速度命令；本模块只编码 0）
 - 限速：``BALANCE/balance_task.c:949-951``（默认 3.5 m/s，``balance_task.c:2566``）
 
-已知的固件侧重大限制（详见 task-results/c50c-cmd-enc.md）：
-在当前烧录的 REAR_WHEEL_DEBUG+FOUR_TURN_DEBUG 构建中，速度命令被解析但
-**不会驱动电机**（``balance_task.c:1076-1121`` 的 PS2 调试分支独占输出）。
+本包已适配 ``App/protocol/protocol_v3.c`` 与重构后的 XZCIT-IIR STM32 HAL 固件，
+由 ``protocol_v3`` 会话握手、逐帧序号与 500 ms 串口看门狗共同保护控制输出。
 """
 
 # ---- 协议常量（来源见模块 docstring 行号）----
@@ -124,7 +122,7 @@ def encode_speed_frame(vx: float, vz: float, vy: float = 0.0, *,
 # 线速度上限（m/s）。0.3 为人工设定的操作上限，不是实测标定值。
 # 0.4 与网页巡航档一致（2026-11-13 用户要求：三处统一为 0.4，不留歧义）。
 PLACEHOLDER_MAX_LINEAR_MPS = 0.4
-PLACEHOLDER_MAX_ANGULAR_RAD_S = 0.30
+PLACEHOLDER_MAX_ANGULAR_RAD_S = 1.0
 
 
 def is_zero_command(vx: float, vy: float, vz: float) -> bool:

@@ -474,11 +474,16 @@ class OwnerSerialTransport:
         return True
 
     def reconnect(self) -> None:
-        """仅由所有者重连时调用；只重置适配器统计，**不**解除流锁。
+        """仅由所有者重连时调用；作废旧接收证据，**不**解除流锁。
 
         端口上的残帧标记同样保留：重开 fd 不会清空接收端缓冲。
         """
         self.stats.reopens += 1
+        self._receiver_synced = False
+        self._receiver_sync_session = None
+        _forget_clean(self._port)
+        if hasattr(self._port, RETAINED_CLEAN_ATTR):
+            delattr(self._port, RETAINED_CLEAN_ATTR)
         reopen = getattr(self._port, 'reopen', None)
         if callable(reopen):
             reopen()

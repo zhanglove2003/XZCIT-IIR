@@ -25,6 +25,7 @@ fake_ros.install()
 import pytest  # noqa: E402
 
 import lidar_fixtures  # noqa: E402
+from opi_robot.fusion_node import fusion_node as _fusion_node  # noqa: E402
 from opi_robot.lidar_node import reader as _reader  # noqa: E402
 
 
@@ -37,5 +38,9 @@ def _fake_monotonic(monkeypatch):
     monkeypatch.setattr(
         _reader, 'time',
         types.SimpleNamespace(monotonic=lidar_fixtures.monotonic))
+    # Keep FusionNode's module-scoped monotonic clock aligned with FakeClock.
+    # 让 FusionNode 的模块级单调时钟与 FakeClock 保持同步。
+    monkeypatch.setattr(
+        _fusion_node, 'monotonic', fake_ros.current_monotonic, raising=False)
     yield lidar_fixtures
     lidar_fixtures.set_monotonic(start)

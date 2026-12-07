@@ -82,7 +82,7 @@ def main(argv=None):
     from opi_robot import diagnostic_level as DL
     from opi_robot.fusion_node import failclosed as F
     from opi_robot.fusion_node import fusion_node as FN
-    from opi_robot.web_node import sensors as S
+    from opi_robot import sensors as S
 
     # ---- 1. 真实消息字段类型 ----
     def real_field_accepts_bytes():

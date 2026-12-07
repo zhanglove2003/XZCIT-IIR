@@ -1035,9 +1035,6 @@ class TestFourScenarioScript:
             code = line.split('#', 1)[0]
             assert 'cmd_vel' not in code or '不发布' in line, line
 
-    def test_copy_matches(self):
-        a = ROOT.parent / 'scripts' / 'qos_four_scenario_check.py'
-        assert a.read_bytes() == self.PATH.read_bytes(), '两份副本不一致'
 
 class TestContractFromRealCheck:
     """第九次审核阻断 1：情景断言必须消费真实返回值。

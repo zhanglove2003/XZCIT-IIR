@@ -9,7 +9,7 @@ import pathlib
 
 import pytest
 
-from c50c_uart3.chassis_cmd import encode_speed_frame
+from c50c_uart3.chassis_cmd import check_bcc, encode_speed_frame
 from c50c_uart3.chassis_cmd.arbiter import ZeroReason
 from c50c_uart3.chassis_cmd.bridge import StraightDriveBridge
 from c50c_uart3.chassis_cmd.serial_port import (
@@ -30,6 +30,13 @@ def zero(seq: int = 0) -> bytes:
 def seqs(data: bytes) -> list:
     """把线上字节流拆成帧并取出各帧序号，用来断言序号连续递增。"""
     return [data[i + 2] & 0x7F for i in range(0, len(data), 11)]
+
+
+def stop(seq: int) -> bytes:
+    frame = bytearray(zero(seq))
+    frame[1] = 0x02
+    frame[9] = check_bcc(frame[:9])
+    return bytes(frame)
 
 def zero(seq: int = 0) -> bytes:
     """协议 v3 的零速帧：buffer[2] = 0x80 | 序号。"""
@@ -126,7 +133,7 @@ def test_stop_preempts_and_old_command_does_not_return():
     clock.advance(0.02)
     bridge.cycle()
     tail = bytes(port.stream[base:])
-    assert tail[:11] == zero(1)
+    assert tail[:11] == stop(1)
     bridge.input.on_stop(Bool(False))
     clock.advance(0.02)
     bridge.cycle()
@@ -178,11 +185,9 @@ def test_reconnect_blocks_nonzero_without_confirm():
         clock.advance(0.02)
         bridge.cycle()
     tail = bytes(port.stream[base:])
-    # 序号**不**回 0：固件未重启时仍记得最后已接受序号，从 0 重发会被判
-    # STALE_SEQ（见 arbiter.on_serial_reconnect 的说明）。重连只作废会话
-    # 证据，序号由第一个新会话帧（会话 ID 变化）清零。
-    assert seqs(tail) == [1, 2, 3, 4, 5], tail
-    assert bridge.chain._arbiter.receiver_clean is False or True  # 不断言固件确认
+    # 旧连接的会话与接收端证据均已作废，不能再写帧。
+    assert tail == b''
+    assert bridge.chain._arbiter.receiver_clean is False
 
 
 # --------------------------------------------------------- 短写锁流

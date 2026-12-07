@@ -274,6 +274,11 @@ def test_ultrasonic_bad_data_stops_all_four_and_needs_rearm(channel):
     g.on_command(channel, -0.2, 0, 0)
     g.set_manual_hold(channel == 'manual')
     assert drive(g)[4] == ''
+    if channel == 'manual':
+        # 手动仅忽略超声未知；超声是前向传感器，倒车继续放行。
+        assert drive(g, range_m=float('nan')) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        return
     assert drive(g, range_m=float('nan')) == (0.0, 0.0, 0.0, None, 'ultrasonic_invalid')
     assert g.stopped
     assert all(g.cached(ch) == [0.0, 0.0, 0.0] for ch in mg.CHANNELS)
@@ -420,9 +425,9 @@ def test_scan_stale_judged_by_header_stamp_not_arrival():
 @pytest.mark.parametrize('vx,vz,blocked_dir', [
     (0.2, 0.0, 0.0),        # 前进查前
     (-0.2, 0.0, 180.0),     # 后退查后
-    (0.0, 0.5, -90.0),       # B4 实测：命令层 vz>0 = 顺时针右转查右
-    (0.0, -0.5, 90.0),     # vz<0 = 左转查左
-    (0.2, 0.5, -90.0),       # 前进+右转：扫过区域含右侧
+    (0.0, 0.5, 90.0),       # 正角速度左转查左。
+    (0.0, -0.5, -90.0),     # 负角速度右转查右。
+    (0.2, 0.5, 90.0),       # 前进左转时检查左侧。
 ])
 def test_direction_check_blocks_when_travel_sector_empty(vx, vz, blocked_dir):
     c = Clock()
@@ -456,20 +461,21 @@ def test_turn_uses_side_sector_only():
     scan = Scan()
     scan.clear(0.0)                     # 前方无点
     g = armed(c, scan=scan)
-    g.on_command('auto', 0.0, 0, -0.5)  # 原地左转（B4：-vz = 左）：查左侧
+    g.on_command('auto', 0.0, 0, 0.5)  # 正角速度左转，检查左侧。
     assert drive(g)[3] == 'auto'
 
 
 def test_direction_sectors_and_geometry_reuse():
-    # B4 用户实测定案：命令层 vz>0 = 顺时针（REP-103 反向），轮差速 m/s。
+    # Positive angular velocity is counter-clockwise in the current firmware.
+    # 当前固件以逆时针角速度为正。
     assert direction_sectors(0.1, 0.0) == [0.0]
     assert direction_sectors(-0.1, 0.0) == [180.0]
-    assert direction_sectors(0.0, 0.1) == [-90.0]     # +vz 右转查右
-    assert direction_sectors(0.0, -0.1) == [90.0]   # -vz 左转查左
-    assert direction_sectors(0.1, 0.1) == [0.0, -45.0, -90.0]    # 前右弧含扫过
-    assert direction_sectors(0.1, -0.1) == [0.0, 45.0, 90.0]  # 前左弧
-    assert direction_sectors(-0.1, 0.1) == [180.0, -135.0, -90.0]  # 右后：后与右之间的弧
-    assert direction_sectors(-0.1, -0.1) == [180.0, 135.0, 90.0]  # 左后：后与左之间的弧
+    assert direction_sectors(0.0, 0.1) == [90.0]
+    assert direction_sectors(0.0, -0.1) == [-90.0]
+    assert direction_sectors(0.1, 0.1) == [0.0, 45.0, 90.0]
+    assert direction_sectors(0.1, -0.1) == [0.0, -45.0, -90.0]
+    assert direction_sectors(-0.1, 0.1) == [180.0, 135.0, 90.0]
+    assert direction_sectors(-0.1, -0.1) == [180.0, -135.0, -90.0]
     assert direction_sectors(float('nan'), 0.0) is None
     scan = Scan(fill=1.0)
     pts = sector_points(scan, 0.0, half_deg=30.0)
@@ -498,8 +504,16 @@ def test_single_valid_point_passes_zero_blocks_and_rearm_does_not_help():
 
 
 def test_no_rclpy_import_in_pure_module():
-    import sys
-    assert 'rclpy' not in sys.modules
+    """Pure module must not import rclpy at the source level.
+
+    The previous ``'rclpy' not in sys.modules`` assertion depended on the global
+    pytest-process import order and is unreliable once any other test imports
+    rclpy. The source check captures the actual intent.
+
+    纯模块源码不得 import rclpy。原先的 ``'rclpy' not in sys.modules`` 断言依赖
+    整个 pytest 进程的导入顺序，一旦其它用例导入 rclpy 就不可靠；源码检查才是
+    真正意图。
+    """
     src = open(mg.__file__, encoding='utf-8').read()
     assert 'import rclpy' not in src and 'from rclpy' not in src
 
@@ -518,6 +532,14 @@ def test_fault_latch_recovery_without_rearm_reports_rearm_required(channel):
     g.on_command(channel, -0.2, 0, 0)
     g.set_manual_hold(channel == 'manual')
     assert drive(g)[4] == ''
+    if channel == 'manual':
+        assert drive(g, range_m=float('nan')) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        g.on_command(channel, -0.2, 0, 0)
+        g.set_manual_hold(True)
+        assert drive(g, range_m=0.30) == (-0.2, 0.0, 0.0, 'manual', '')
+        assert not g.stopped
+        return
     assert drive(g, range_m=float('nan'))[4] == 'ultrasonic_invalid'   # 故障锁停
     assert g.stopped
     g.on_command(channel, -0.2, 0, 0)

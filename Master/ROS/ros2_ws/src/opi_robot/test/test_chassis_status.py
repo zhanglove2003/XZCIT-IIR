@@ -1,15 +1,18 @@
-"""底盘只读状态的纯逻辑测试：里程积分、移动角区、诊断载荷、页面视图、
-里程落盘续接。
+"""底盘只读状态的纯逻辑测试：里程积分、移动角区、诊断载荷、里程落盘续接。
 
 真正的 ROS 节点需要串口与 rclpy，不在这里覆盖；这里只保证"给定一帧
 状态，算出来的数和文案是对的"。
+
+原 `console_views` 的 boot/task/battery 页面视图测试属于遗留 Web，已随
+`Master/Web` 与 `opi_robot/web_node` 一并退役；本文件保留现役
+`opi_robot.chassis_status` 的全部测试。
 """
 from types import SimpleNamespace
 
 import pytest
 
 from opi_robot import chassis_status as CS
-from opi_robot.web_node import console_views as V
+
 
 def _frame(vx=0, vy=0, wz=0, volt=12100, stop=0):
     return SimpleNamespace(
@@ -137,117 +140,6 @@ def test_diagnostics_stop_flag_marks_warning():
     level, message, _ = CS.build_diagnostics(_frame(stop=1), 0.0, 0.0)
     assert level == 1
     assert '失能' in message
-
-
-# ---- 开机倒计时 ----
-# marker 存墙上时钟；monotonic 零点各进程不同，所以测试里显式给 wall_now。
-
-def _boot(path, boot_epoch, now_mono=105.0, wall_now=100.0 + 5.0):
-    return V.boot_view(str(path), now_mono, wall_now=wall_now)
-
-
-def test_boot_view_no_marker(tmp_path):
-    view = _boot(tmp_path / 'missing', 100.0)
-    assert view['initializing'] is False
-    assert view['remain_s'] == 0.0
-
-
-def test_boot_view_counts_down(tmp_path):
-    path = tmp_path / 'boot_hold'
-    V.write_boot_marker(str(path), 100.0)
-    # 墙钟走了 5 秒 => 单调时钟也走了 5 秒
-    view = _boot(path, 100.0, now_mono=1005.0, wall_now=105.0)
-    assert view['initializing'] is True
-    assert view['remain_s'] == pytest.approx(15.0)
-    assert view['hold_s'] == pytest.approx(20.0)
-
-
-def test_boot_view_counts_down_with_unrelated_monotonic_base(tmp_path):
-    """写 marker 的进程和读 marker 的进程单调时钟零点不同，仍要算对。"""
-    path = tmp_path / 'boot_hold'
-    V.write_boot_marker(str(path), 1_760_000_000.0)
-    view = _boot(path, 0.0, now_mono=3.5, wall_now=1_760_000_003.5)
-    assert view['remain_s'] == pytest.approx(16.5)
-
-
-def test_boot_view_ends_after_hold(tmp_path):
-    path = tmp_path / 'boot_hold'
-    V.write_boot_marker(str(path), 100.0)
-    assert _boot(path, 100.0, now_mono=21.0, wall_now=121.0)['initializing'] is False
-
-
-def test_boot_view_ignores_marker_from_previous_boot(tmp_path):
-    """标记是上次开机留下的（时间戳比现在还晚）：当作已结束，不显示负数。"""
-    path = tmp_path / 'boot_hold'
-    V.write_boot_marker(str(path), 500.0)
-    view = _boot(path, 500.0, now_mono=10.0, wall_now=10.0)
-    assert view['initializing'] is False
-
-
-def test_boot_marker_is_atomic_and_readable(tmp_path):
-    path = tmp_path / 'boot_hold'
-    V.write_boot_marker(str(path), 42.5)
-    assert float(path.read_text().strip()) == pytest.approx(42.5)
-
-
-# ---- 任务状态 ----
-
-def test_task_idle_without_command():
-    state, text = V.task_state(False, None, None, None)
-    assert state == V.STATE_IDLE
-    assert text == '无任务'
-
-
-def test_task_zero_command_is_not_running():
-    """零速命令不算任务在跑。"""
-    state, _ = V.task_state(False, 0.0, 0.0, 0.1)
-    assert state == V.STATE_IDLE
-
-
-def test_task_nav_text():
-    state, text = V.task_state(True, 0.3, 0.0, 0.1)
-    assert state == V.STATE_NAV
-    assert text == '导航前往任务目标中'
-
-
-def test_task_manual_text():
-    state, text = V.task_state(True, 0.0, 0.5, 0.1, manual_active=True)
-    assert state == V.STATE_MANUAL
-    assert text == '手动控制中'
-
-
-def test_task_stale_command_is_idle():
-    state, _ = V.task_state(True, 0.3, 0.0, 5.0)
-    assert state == V.STATE_IDLE
-
-
-def test_task_return_has_priority():
-    state, text = V.task_state(True, 0.3, 0.0, 0.1, battery_low=True)
-    assert state == V.STATE_RETURN
-    assert text == '低电量回充中'
-
-
-# ---- 电池 ----
-
-def test_battery_invalid_voltage_is_unknown():
-    view = V.battery_view('not-a-voltage')
-    assert view['voltage_v'] is None
-    assert view['percent'] is None
-    assert view['text'] == '无数据'
-
-
-def test_battery_shows_voltage_without_guessing_charge():
-    view = V.battery_view(24.456)
-    assert view['voltage_v'] == 24.46
-    assert view['percent'] is None
-    assert view['text'] == '电量未标定'
-
-
-def test_battery_missing_voltage_is_unknown():
-    view = V.battery_view(None)
-    assert view['percent'] is None
-    assert view['state'] == 'unknown'
-    assert view['text'] == '无数据'
 
 
 # ---- 里程落盘续接 ----

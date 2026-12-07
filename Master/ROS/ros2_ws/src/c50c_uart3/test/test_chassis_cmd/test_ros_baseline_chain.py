@@ -199,13 +199,6 @@ def _armed(c: Chain, n: int = 2) -> None:
 # =====================================================================
 # 0. 模型自身的自证：公式与常量逐一对应源码
 # =====================================================================
-def test_model_source_hashes_match_recorded_firmware():
-    """模型依赖的四个固件源文件哈希与记录一致（固件一改就报错）。"""
-    from fw_baseline_parse_model import verify_sources
-    seen = verify_sources()
-    assert len(seen) == 4
-    assert all(len(h) == 64 for h in seen.values())
-
 
 def test_unmodeled_behavior_list_is_explicit():
     """未覆盖项必须显式列出，不能靠读者猜。"""

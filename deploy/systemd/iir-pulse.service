@@ -1,0 +1,16 @@
+[Unit]
+PartOf=iir.target
+Description=IIR private PulseAudio daemon
+
+[Service]
+Type=forking
+PIDFile=%t/pulse/pid
+EnvironmentFile=%h/.config/iir/wp5.env
+# A leftover daemon (e.g. autospawned by the stock pulseaudio.socket before it
+# was disabled) owns the runtime socket and makes this unit exit 1; clear it
+# and its stale socket so this private instance stays the only PulseAudio.
+# 残留守护（如发行版 pulseaudio.socket 被禁用前自动拉起的实例）会占据运行时 socket，
+# 使本单元以 1 退出；启动前清掉它与其陈旧 socket，保证私有实例是唯一 PulseAudio。
+ExecStartPre=/bin/sh -c '/usr/bin/pkill -x pulseaudio || true'
+ExecStartPre=/bin/rm -f %t/pulse/native %t/pulse/pid
+ExecStart=/usr/bin/pulseaudio -n --daemonize=yes --exit-idle-time=-1 --file=${IIR_DEPLOY_DIR}/pulse.pa

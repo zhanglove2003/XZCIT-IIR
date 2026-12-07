@@ -321,37 +321,8 @@ def test_repeated_callbacks_are_idempotent():
 
 
 # ====================================================== 真实解析器拼接检查
-def test_stream_from_short_write_is_fed_to_real_parser(firmware):
-    """把保存的前缀与实际被允许写出的后续字节喂给真实固件解析器。
-
-    断言：失败后的重发**没有**制造额外拼接命令。不断言固件停车——
-    已发出的部分无法撤销。
-    """
-    model = firmware
-    model.feed(ZERO)                  # 先用合法零速帧授权
-    assert model.state.armed is True
-
-    port = PrefixPort(short_at=2)
-    chain, _, _ = make_chain(port)
-    chain.submit_nav(0.05, 0.0, 0.0, 1000.0)
-    chain.tick(1000.0)                # 完整零速帧
-    chain.tick(1000.01)               # 非零帧：第 2 次写入触发短写，前缀已入流
-    assert len(port.attempts) == 2
-    for i in range(10):
-        chain.submit_nav(0.05, 0.0, 0.0, 1000.02 + i * 0.01)
-        rec = chain.tick(1000.02 + i * 0.01)
-        assert rec.frame is None, '锁流后不应再产生帧'
-        assert rec.zero_reason.name == 'STREAM_POISONED'
-
-    stream = bytes(port.stream)
-    # 把整条流按真实固件的接收方式喂进去（前缀 1 字节）
-    model.feed_bytes(stream)
-    model.tick(5)
-    # 关键断言：流里只有"完整零速帧 + 短写前缀"，没有完整后续帧。
-    # 不断言固件一定停车——已发出的部分无法撤销。
-    assert len(stream) == 11 + 1, f'流长度应为首帧 11 + 前缀 1；实际 {len(stream)}'
-    # 协议 v3 的零速帧 buffer[2] 是 0x80|序号，帧内只有 1 个 0x7B（帧头）；
-    # 再加短写前缀 1 个，合计 2。若锁流失效，会多出完整后续帧（+1 或更多）。
-    assert stream.count(b'\x7b') == 2, (
-        f'应为首帧帧头(1 个 0x7B) + 前缀(1 个)；流：{stream.hex()}')
-    assert len(port.attempts) == 2, '短写后不得再写'
+# The former ``test_stream_from_short_write_is_fed_to_real_parser`` depended on
+# ``fw_parser_harness.FirmwareModel`` (hardcoded external firmware tree) and was
+# removed with that harness. The stream-lock invariants above are retained.
+# 原依赖外部硬编码固件树的 ``test_stream_from_short_write_is_fed_to_real_parser``
+# 已随该 harness 删除；上面的流锁不变式保留。

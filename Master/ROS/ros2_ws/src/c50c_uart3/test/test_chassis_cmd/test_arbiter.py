@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from c50c_uart3.chassis_cmd import encode_speed_frame
+from c50c_uart3.chassis_cmd import check_bcc, encode_speed_frame
 from c50c_uart3.chassis_cmd.arbiter import Arbiter, ZeroReason
 
 ZERO = encode_speed_frame(0.0, 0.0, 0.0)
@@ -14,6 +14,13 @@ ZERO = encode_speed_frame(0.0, 0.0, 0.0)
 def zero(seq: int = 0) -> bytes:
     """协议 v3 的零速帧：buffer[2] = 0x80 | 序号。"""
     return encode_speed_frame(0.0, 0.0, 0.0, seq=seq)
+
+
+def stop(seq: int = 0) -> bytes:
+    frame = bytearray(zero(seq))
+    frame[1] = 0x02
+    frame[9] = check_bcc(frame[:9])
+    return bytes(frame)
 
 
 
@@ -43,7 +50,7 @@ def test_bridge_starts_with_zero_and_blocks_nonzero(clock):
     a.mark_receiver_clean(simulated=True)
     a.on_nav_cmd(0.05, 0.0, 0.0, clock())
     d = a.evaluate(clock())
-    assert d.is_zero and d.frame == ZERO
+    assert d.is_zero and d.frame == stop()
     # 第十一轮：会话未观测时先报 NO_SESSION；会话已确认但未放行时报
     # OUTPUT_BLOCKED。两者都是"不放行非零"。2026-11-14 起安全许可门在
     # 会话门之前：未收到许可时报 SAFETY_UNKNOWN，同样不放行非零。
@@ -67,7 +74,7 @@ def test_stop_drops_nonzero_and_emits_zero(clock):
     d = a.evaluate(clock())
     # fresh() 只发出首帧零速(序号 0)；非零命令在停车边沿被丢弃、未编码，
     # 所以这条停车帧是序号 1。
-    assert d.is_zero and d.frame == zero(1)
+    assert d.is_zero and d.frame == stop(1)
     assert d.zero_reason is ZeroReason.STOP_REQUESTED
     assert a._counts['dropped_stop'] == 1
 
@@ -191,7 +198,7 @@ def test_zero_command_is_always_allowed(clock):
     a.mark_receiver_clean(simulated=True)
     a.on_nav_cmd(0.0, 0.0, 0.0, clock())
     d = a.evaluate(clock())
-    assert d.is_zero and d.frame == ZERO
+    assert d.is_zero and d.frame == stop()
 
 
 def test_write_failure_latches_until_operator_clear(clock):

@@ -36,6 +36,25 @@ def load_baseline(path: str) -> set[str]:
     return keys
 
 
+def normalize_classname(classname: str) -> str:
+    """Remove the workspace path prefix from pytest classnames.
+    移除 pytest classname 中的 workspace 路径前缀。
+
+    Running pytest from the colcon workspace root can produce classnames such as
+    ``pkg.Master.ROS.ros2_ws.src.pkg.test_mod``. The baseline records the stable
+    ``pkg.test_mod`` form, so normalize before lookup.
+    从 colcon workspace 根目录运行 pytest 时，classname 可能变成
+    ``pkg.Master.ROS.ros2_ws.src.pkg.test_mod``；基线记录的是稳定的
+    ``pkg.test_mod`` 形式，因此比对前先归一化。
+    """
+    marker = ".Master.ROS.ros2_ws.src."
+    if marker in classname:
+        package, remainder = classname.split(marker, 1)
+        _nested_package, _, relative = remainder.partition(".")
+        return f"{package}.{relative}"
+    return classname
+
+
 def main() -> int:
     base = load_baseline(BASELINE)
     files = sorted(glob.glob(RESULT_GLOB))
@@ -54,7 +73,9 @@ def main() -> int:
                 continue
             if tc.find("failure") is None and tc.find("error") is None:
                 continue
-            key = f"{tc.get('classname')}::{tc.get('name')}"
+            key = normalize_classname(
+                f"{tc.get('classname')}::{tc.get('name')}"
+            )
             if key in base:
                 known += 1
             else:

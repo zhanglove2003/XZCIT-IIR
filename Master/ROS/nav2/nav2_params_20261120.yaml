@@ -16,10 +16,7 @@
 #      smoother 实际发到 /cmd_vel；本区 nav2_navigation.launch.py 只为 velocity_smoother 覆盖该重映射，
 #      让 smoother 真正发到 /cmd_vel_smoothed）。max_velocity 上界 0.15 m/s，
 #      保证 relay 不会把速度放大到 >0.15 m/s。
-#   4) behavior_server 去掉了 spin / backup / drive_on_heading 三个恢复动作：
-#      倒车（x<0）与原地旋转方向的观测量纲/符号均未验证，未验证前不开放。
-#      BT 插件列表同步去掉 spin/back_up/drive_on_heading 的 bt node，并用
-#      nav2_back_up_cancel_bt_node 代替容器内不存在的 nav2_wait_cancel_bt_node。
+#   4) behavior_server 允许 backup 和 wait；spin / drive_on_heading 保持禁用。
 #   5) 全局代价地图补 obstacle_layer（订阅 /scan）+ static_layer(track_unknown_space=true)
 #      + inflation；robot_radius=0.28（车长 0.42、宽 0.46 的圆包络）、inflation_radius=0.45。
 #
@@ -88,6 +85,26 @@ map_saver:
     free_thresh_default: 0.25
     occupied_thresh_default: 0.65
 
+costmap_filter_info_server:
+  ros__parameters:
+    use_sim_time: false
+    # Filter type 0 = Keepout Filter (prohibit planning outside the mask).
+    # 滤波器类型 0 = Keepout Filter（禁止在掩膜可通行区之外规划）。
+    type: 0
+    filter_info_topic: "/costmap_filter_info"
+    mask_topic: "/keepout_filter_mask"
+    base: 0.0
+    multiplier: 1.0
+
+filter_mask_server:
+  ros__parameters:
+    use_sim_time: false
+    frame_id: "map"
+    topic_name: "/keepout_filter_mask"
+    # Deployed keepout map next to the active 20261129 map.
+    # 与现役 20261129 地图同目录部署的禁行掩膜。
+    yaml_filename: "/home/orangepi/maps/c50c-field-20261129/c50c-field-20261129_keepout.yaml"
+
 bt_navigator:
   ros__parameters:
     use_sim_time: false
@@ -97,15 +114,15 @@ bt_navigator:
     bt_loop_duration: 10
     default_server_timeout: 20
     wait_for_service_timeout: 1000
-    default_nav_to_pose_bt_xml: "/home/orangepi/nav2_20261120/bt_navigate_to_pose_no_spin_backup.xml"
-    default_nav_through_poses_bt_xml: "/home/orangepi/nav2_20261120/bt_navigate_through_poses_no_spin_backup.xml"
-    # 与 Humble 自带列表一致；去掉 nav2_spin/back_up/drive_on_heading 的 action
-    # 节点只是让"未使用"显式化，真正禁用靠 behavior_server 不加载插件（见下）。
+    default_nav_to_pose_bt_xml: "/home/orangepi/nav2_20261120/bt_navigate_to_pose_backup_only.xml"
+    default_nav_through_poses_bt_xml: "/home/orangepi/nav2_20261120/bt_navigate_through_poses_backup_only.xml"
+    # 倒车脱困需要 BackUp 行为树节点；保持 spin / drive_on_heading 禁用。
     plugin_lib_names:
       - nav2_compute_path_to_pose_action_bt_node
       - nav2_compute_path_through_poses_action_bt_node
       - nav2_smooth_path_action_bt_node
       - nav2_follow_path_action_bt_node
+      - nav2_back_up_action_bt_node
       - nav2_wait_action_bt_node
       - nav2_assisted_teleop_action_bt_node
       - nav2_clear_costmap_service_bt_node
@@ -173,7 +190,7 @@ controller_server:
       xy_goal_tolerance: 0.15       # 交接文档 :88
       yaw_goal_tolerance: 0.35
     FollowPath:
-      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      plugin: "iir_goal_heading_controller::GoalHeadingController"
       desired_linear_vel: 0.12
       lookahead_dist: 0.50
       min_lookahead_dist: 0.35
@@ -192,8 +209,8 @@ controller_server:
       inflation_cost_scaling_factor: 3.0
       regulated_linear_scaling_min_radius: 0.60
       regulated_linear_scaling_min_speed: 0.04
-      use_rotate_to_heading: true
-      allow_reversing: false
+      use_rotate_to_heading: false
+      allow_reversing: true
       rotate_to_heading_min_angle: 0.45
       max_angular_accel: 6.0
 
@@ -214,7 +231,7 @@ local_costmap:
       footprint: "[[0.26, 0.20], [0.26, -0.20], [-0.20, -0.20], [-0.20, 0.20]]"
       footprint_clearing_enabled: True
       track_unknown_space: true
-      plugins: ["obstacle_layer", "inflation_layer"]
+      plugins: ["obstacle_layer", "ultrasonic_layer", "inflation_layer"]
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
@@ -231,6 +248,13 @@ local_costmap:
           obstacle_max_range: 5.0
           obstacle_min_range: 0.0
           inf_is_valid: true
+      ultrasonic_layer:
+        plugin: "nav2_costmap_2d::RangeSensorLayer"
+        enabled: True
+        topics: ["/ultrasonic/front"]
+        input_sensor_type: "VARIABLE"
+        clear_on_max_reading: false
+
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
@@ -252,6 +276,11 @@ global_costmap:
       footprint: "[[0.26, 0.20], [0.26, -0.20], [-0.20, -0.20], [-0.20, 0.20]]"
       footprint_clearing_enabled: True
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: True
+        filter_info_topic: "/costmap_filter_info"
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
@@ -306,15 +335,11 @@ behavior_server:
     costmap_topic: local_costmap/costmap_raw
     footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
-    # 恢复动作白名单：倒车（BackUp/DriveOnHeading, x<0）与原地旋转（Spin）
-    # 在相应方向观测量纲/符号未验证前【不加载插件】= 动作服务器不可用，
-    # 默认行为树里的 BackUp/Spin recovery 节点会直接失败，不会发任何速度。
-    # 恢复手段暂时靠 BT 的 ClearEntireCostmap + Wait（不发速度）。
-    behavior_plugins: ["wait"]
-    # 二次闸门：Spin 插件读 max_rotational_vel（容器内 libnav2_spin_behavior.so 含该参数名+simulate_ahead_time），
-    # 置 0 → 原地旋转角速度为 0。BackUp 不插件化已是硬闸门；本轮不再写 min_linear_vel
-    # （libnav2_back_up_behavior.so 内无该参数名，按"不存在即不生效"处理，不拿未验证参数当闸门）。
+    # 仅开放倒车脱困和等待；不加载 Spin / DriveOnHeading。
+    behavior_plugins: ["backup", "wait"]
     max_rotational_vel: 0.0
+    backup:
+      plugin: "nav2_behaviors/BackUp"
     wait:
       plugin: "nav2_behaviors/Wait"
     global_frame: odom
@@ -344,7 +369,7 @@ velocity_smoother:
     # 标准 navigation_launch.py:182-183 把发布名再 remap 成 cmd_vel，本区 nav2_navigation.launch.py:73-78
     # 只为 velocity_smoother 保留 ('cmd_vel','/cmd_vel_nav')、('cmd_vel_smoothed','/cmd_vel_smoothed')。
     max_velocity: [0.15, 0.0, 0.65]
-    min_velocity: [0.0, 0.0, -0.65]     # 线性下限 0 = 无倒车；角速度 0.65 rad/s 与 FollowPath/nav_relay 协同
+    min_velocity: [-0.15, 0.0, -0.65]   # 开放倒车，沿用 0.15 m/s 速度上限。
     # 不放大：relay 不做任何 >1 的缩放，线速度硬上界 0.15 m/s
     max_accel: [0.5, 0.0, 2.0]
     max_decel: [-0.5, 0.0, -2.0]

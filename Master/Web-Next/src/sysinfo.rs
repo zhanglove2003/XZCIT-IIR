@@ -6,8 +6,9 @@
 //! 板上事实（2026-11-22，RK3588 OrangePi 5 Pro）：
 //! - CPU 聚合占用取 /proc/stat 首行，与上次采样做差分（首拍无前值，
 //!   cpu 字段缺失，前端显示 —）；
-//! - GPU 是 Mali，利用率在 `/sys/class/devfreq/fb000000.gpu/load`，格式
-//!   `<util>@<freq>Hz`（实测 `0@300000000Hz`）；
+//! - GPU 用 RK3588 devfreq 的真实利用率 `/sys/class/devfreq/fb000000.gpu/load`
+//!   （格式 `<util>@<freq>Hz`，如 `0@300000000Hz`；util 为 0–100 百分比）。
+//!   该节点普通用户可读，不依赖 debugfs 授权。
 //! - 内存取 /proc/meminfo 的 (MemTotal − MemAvailable) / MemTotal
 //!   （实测 8G，含页缓存回收的可用量，比 used/MemTotal 更贴近体感）；
 //! - 磁盘取 `df -P /` 的 Capacity 列（root 在 /dev/mmcblk0p1，实测 4%）；
@@ -29,7 +30,8 @@ use crate::Config;
 const POLL_SECS: u64 = 5;
 /// df 命令超时（coreutils timeout，秒）。
 const DF_TIMEOUT_SECS: u64 = 2;
-/// GPU devfreq 路径（RK3588 Mali 固定挂这里；路径缺失 → gpu 字段缺省）。
+/// RK3588 GPU devfreq 负载文件（格式 `<util>@<freq>Hz`；
+/// 路径缺失或不可读 → gpu 字段缺省）。
 const GPU_LOAD_PATH: &str = "/sys/class/devfreq/fb000000.gpu/load";
 /// SoC 主温度区（thermal_zone0 = soc-thermal，毫摄氏度整数）。
 const SOC_THERMAL_ZONE: &str = "/sys/class/thermal/thermal_zone0/temp";
@@ -74,7 +76,9 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
             tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
         }
     });
-    eprintln!("ros 模式：系统占用采集器已启动（每 {POLL_SECS}s，/proc/stat + devfreq + df）");
+    crate::log_info!(
+        "ros 模式：系统占用采集器已启动（每 {POLL_SECS}s，/proc/stat + devfreq + df）"
+    );
 }
 
 /// 读 /proc/stat 首行 → (总 jiffies, idle+iowait)。
@@ -97,7 +101,8 @@ fn cpu_jiffies() -> Option<(u64, u64)> {
     Some((total, idle))
 }
 
-/// Mali devfreq load：`<util>@<freq>Hz` → util（0-100，取整）。
+/// RK3588 GPU devfreq 利用率：`0@300000000Hz` → 0（0–100）。
+/// 只取 `@` 前的 util，频率部分不参与界面百分比。
 fn gpu_load() -> Option<u32> {
     let raw = std::fs::read_to_string(GPU_LOAD_PATH).ok()?;
     let util = raw.split('@').next()?.trim().parse::<u32>().ok()?;
@@ -192,8 +197,8 @@ mod tests {
 
     #[test]
     fn gpu_load_format() {
-        // load 文件格式 <util>@<freq>Hz；真机有 /sys/class/devfreq，
-        // 容器里多半没有 → None 也是合法结果（不 panic 即契约）。
+        // load 文件为 devfreq 的 `<util>@<freq>Hz`；容器里多半没有 →
+        // None 也是合法结果（不 panic 即契约）。
         if let Some(v) = gpu_load() {
             assert!(v <= 100);
         }

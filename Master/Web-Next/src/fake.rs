@@ -971,7 +971,7 @@ pub(crate) fn boot_view(marker: &std::path::Path) -> BootView {
 /// `--fake` 时启动 FakeEngine：建栅格、登记地图标识、spawn 20Hz 任务。
 pub async fn maybe_start(cfg: &Arc<Config>) {
     if !cfg.fake {
-        eprintln!("ros 模式：ROS 2 Bridge 为预留接口层，暂无数据源（蓝图 §3）");
+        crate::log_info!("ros 模式：ROS 2 Bridge 为预留接口层，暂无数据源（蓝图 §3）");
         return;
     }
     let store = crate::state::global();
@@ -984,7 +984,7 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
     hub.control.lock().expect("control poisoned").current_map_id = Some(map_id);
     let engine = FakeEngine::new(store, hub, "fake");
     tokio::spawn(engine.run());
-    eprintln!(
+    crate::log_info!(
         "--fake：FakeEngine 已启动（20Hz 底盘 / 10Hz 雷达 / 5Hz 相机 / 1Hz 地图 / 24s 周期脚本）"
     );
 }

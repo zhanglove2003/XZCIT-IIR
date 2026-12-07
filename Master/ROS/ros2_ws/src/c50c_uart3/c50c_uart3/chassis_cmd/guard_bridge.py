@@ -136,6 +136,7 @@ class MotionLicenseBridge:
         self._status_at = None
         self._status = {}
         self._ultra = (None, None)        # (range_m, recv_mono)
+        self._ultra_source = None         # source of the last reading / 最近读数来源
         self._scan = (None, None)         # (scan, stamp_mono)
         self._rearm_requested = False
         self.session_authorized = False
@@ -165,10 +166,31 @@ class MotionLicenseBridge:
         """已是 dict 的许可（测试/内部复用）。"""
         return self.guard.accept_license(payload)
 
-    def on_ultrasonic(self, msg):
-        """``sensor_msgs/Range``：无回波被上游映射为 ``max_range``，按无效处理。"""
+    def on_ultrasonic(self, msg, source='topic', stamp_mono=None):
+        """Record an ultrasonic ``sensor_msgs/Range`` reading.
+
+        ``source`` / ``stamp_mono`` distinguish provenance and sample time:
+        status-frame readings (``source='status_frame'``) carry the serial
+        frame's own monotonic time; topic readings (``source='topic'``) arrive
+        via DDS and are naturally older. Only newer samples win; at equal
+        timestamps a status-frame reading wins to avoid same-frame jitter.
+
+        记录一条 ``sensor_msgs/Range`` 超声读数。``source`` / ``stamp_mono``
+        区分来源与采样时刻：状态帧直读带串口帧自身的单调时刻，话题消息多绕
+        一趟 DDS、天然更旧。只接受更新的采样；同一采样时刻状态帧优先。
+        """
         r = getattr(msg, 'range', msg)
-        self._ultra = (float(r), float(self.clock()))
+        at = float(stamp_mono) if stamp_mono is not None else float(self.clock())
+        prev_r, prev_at = self._ultra
+        if prev_at is not None:
+            if at < prev_at:
+                return
+            if (at == prev_at
+                    and getattr(self, '_ultra_source', None) == 'status_frame'
+                    and source != 'status_frame'):
+                return
+        self._ultra = (float(r), at)
+        self._ultra_source = source
 
     def on_scan(self, msg):
         """``sensor_msgs/LaserScan``：帧龄按原始 ``header.stamp`` 换算。"""
@@ -230,6 +252,7 @@ class MotionLicenseBridge:
         self._status = {}
         # 超声最后一条读数也作废：重连后必须等新读数，否则旧读数会"复活"。
         self._ultra = (None, None)
+        self._ultra_source = None
         self._scan = (None, None)
         self.guard.on_scan(None, None)
         self._rearm_requested = False
@@ -294,7 +317,9 @@ class MotionLicenseBridge:
         ustate, _range_m, _uage = self.sensor_state()
         # 雷达随每拍重新喂给 guard：帧龄随 now 推进，按当前命令方向检查。
         self.guard.on_scan(*self._scan)
-        decision = self.guard.decide(ultrasonic=ustate)
+        decision = self.guard.decide(ultrasonic=ustate,
+                                     ultrasonic_range=_range_m,
+                                     ultrasonic_age_s=_uage)
         record = WriteRecord(tick=self._tick, now=now, decision=decision,
                              frame_kind='zero', zero_reason=decision[4] or '')
         if not decision[4] and not self.guard.stopped:
@@ -432,7 +457,7 @@ class MotionLicenseBridge:
             node.create_subscription(String, license_topic,
                                      self.on_license, 10),
             node.create_subscription(Range, ultrasonic_topic,
-                                     self.on_ultrasonic, 10),
+                                     self.on_ultrasonic, qos_profile_sensor_data),
             node.create_subscription(LaserScan, scan_topic, self.on_scan,
                                      qos_profile_sensor_data),
             node.create_subscription(Bool, rearm_topic,

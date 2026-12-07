@@ -1,0 +1,21 @@
+[Unit]
+PartOf=iir.target
+Description=IIR navigation, perception, EKF, and Nav2 stack
+# Start after iir-chassis.service; use Wants= (not Requires=) so stopping
+# iir-chassis.service during STM32 OTA does not tear down the navigation stack.
+# 在 iir-chassis.service 之后启动；使用 Wants= 而非 Requires=，避免 STM32 OTA
+# 期间停止底盘桥时连带关闭导航栈。
+Wants=iir-chassis.service
+After=iir-chassis.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-nav.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

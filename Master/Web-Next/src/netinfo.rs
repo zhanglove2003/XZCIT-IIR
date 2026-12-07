@@ -73,7 +73,7 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
             tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
         }
     });
-    eprintln!("ros 模式：WiFi 网络采集器已启动（每 {POLL_SECS}s，iw/ip）");
+    crate::log_info!("ros 模式：WiFi 网络采集器已启动（每 {POLL_SECS}s，iw/ip）");
 }
 
 /// 命令定位：PATH 里找不到时回退到常见绝对路径（systemd 等精简环境

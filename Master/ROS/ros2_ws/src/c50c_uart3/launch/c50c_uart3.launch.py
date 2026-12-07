@@ -50,6 +50,9 @@ def generate_launch_description():
     drive_fd_authorised = LaunchConfiguration('drive_fd_authorised')
     tick_period = LaunchConfiguration('drive_tick_period_s')
     odom_enable = LaunchConfiguration('odom_enable')
+    battery_empty_v = LaunchConfiguration('battery_empty_v')
+    battery_full_v = LaunchConfiguration('battery_full_v')
+    battery_publish_period_s = LaunchConfiguration('battery_publish_period_s')
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -75,6 +78,14 @@ def generate_launch_description():
                                           '100 Hz 主循环和 20 Hz 状态帧匹配'),
         DeclareLaunchArgument('odom_enable', default_value='false',
                               description='里程计候选位姿，默认关'),
+        # Calibrated battery pack span (22.4 V nominal / 25.4 V charge; 20.5 V cutoff, 23.5 V full).
+        # 电池实车标定区间（铭牌标准放电 22.4 V / 充电 25.4 V；20.5 V 停用线、23.5 V 满电）。
+        DeclareLaunchArgument('battery_empty_v', default_value='20.5',
+                              description='Battery cutoff voltage V (aligned with 20500 mV STM32 lockout) / 电池空电停用电压 V（对齐固件 20.5 V）'),
+        DeclareLaunchArgument('battery_full_v', default_value='23.5',
+                              description='Full battery voltage V (23.5 V = 100%) / 电池满电电压 V（23.5 V = 100%）'),
+        DeclareLaunchArgument('battery_publish_period_s', default_value='1.0',
+                              description='BatteryState 发布周期 s'),
 
         Node(
             package='c50c_uart3',
@@ -90,6 +101,9 @@ def generate_launch_description():
                 'drive_fd_authorised': drive_fd_authorised,
                 'drive_tick_period_s': tick_period,
                 'odom_enable': odom_enable,
+                'battery_empty_v': battery_empty_v,
+                'battery_full_v': battery_full_v,
+                'battery_publish_period_s': battery_publish_period_s,
             }],
         ),
     ])

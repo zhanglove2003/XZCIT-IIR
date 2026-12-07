@@ -23,19 +23,24 @@ from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from nav2_common.launch import RewrittenYaml
 
 SMOOTHER_INPUT = '/cmd_vel_nav'        # navigation_launch.py:122 remap cmd_vel->cmd_vel_nav
 SMOOTHER_OUTPUT = '/cmd_vel_smoothed'  # navigation_launch.py:183 把它改成了 cmd_vel（本文件修正）
 # relay 显式命令行（字符串形式，与 nav_relay.py parse_args 的默认值同值；start_relay 不读它）
 RELAY_LIN_EFF = '0.78'
-RELAY_ANG_GAIN = '2.41'
 RELAY_MAX_OUT = '0.15'
 RELAY_MAX_ANG = '0.65'
 RELAY_TURN_PRIO = '0.38'
 RELAY_TURN_REL = '0.14'
 RELAY_STALE = '1.0'
 
-LIFECYCLE_NODES = ['controller_server', 'planner_server', 'behavior_server',
+# Keepout filter servers go FIRST: lifecycle_manager activates in list order,
+# and the costmap filters need the mask/info topics (TRANSIENT_LOCAL) alive.
+# keepout 滤波器服务端放在最前：lifecycle_manager 按列表顺序激活，
+# 代价地图滤波器依赖 TRANSIENT_LOCAL 的掩膜与滤波信息话题先就绪。
+LIFECYCLE_NODES = ['filter_mask_server', 'costmap_filter_info_server',
+                   'controller_server', 'planner_server', 'behavior_server',
                    'bt_navigator', 'waypoint_follower', 'velocity_smoother']
 
 
@@ -50,33 +55,46 @@ def generate_launch_description():
     log_level = LaunchConfiguration('log_level')
     relay_script = LaunchConfiguration('relay_script')
     start_relay = LaunchConfiguration('start_relay')
+    # Keep commissioning limits until measured speed and steering are accepted.
+    # 在实测速度与转向验收前保留首调限值。
+    configured_params = RewrittenYaml(
+        source_file=params_file,
+        param_rewrites={
+            'desired_linear_vel': LaunchConfiguration('max_speed'),
+        }, convert_types=True)
 
     # 注意：ROS2 launch 的 Node 不接受 **kwargs，统一显式写出
 
     tf_remap = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
 
     nav_nodes = GroupAction(actions=[
+        # Nav2 keepout filter servers (mask publisher + filter info publisher).
+        # Nav2 禁行区滤波器服务端（掩膜发布 + 滤波器元信息发布）。
+        Node(package='nav2_map_server', executable='map_server',
+             name='filter_mask_server', output='screen', parameters=[configured_params]),
+        Node(package='nav2_map_server', executable='costmap_filter_info_server',
+             name='costmap_filter_info_server', output='screen', parameters=[configured_params]),
         Node(package='nav2_controller', executable='controller_server',
-             respawn=False, respawn_delay=2.0,
+             respawn=True, respawn_delay=2.0,
              arguments=['--ros-args', '--log-level', log_level],
-             remappings=tf_remap + [('cmd_vel', 'cmd_vel_nav')], name='controller_server', output='screen', parameters=[params_file]),
+             remappings=tf_remap + [('cmd_vel', 'cmd_vel_nav')], name='controller_server', output='screen', parameters=[configured_params]),
         Node(package='nav2_smoother', executable='smoother_server',
-             remappings=tf_remap, name='smoother_server', output='screen', parameters=[params_file]),
+             remappings=tf_remap, name='smoother_server', output='screen', parameters=[configured_params]),
         Node(package='nav2_planner', executable='planner_server',
-             remappings=tf_remap, name='planner_server', output='screen', parameters=[params_file]),
+             remappings=tf_remap, name='planner_server', output='screen', parameters=[configured_params]),
         Node(package='nav2_behaviors', executable='behavior_server',
              respawn=False, respawn_delay=2.0,
              arguments=['--ros-args', '--log-level', log_level],
-             # 与标准 navigation_launch.py:148-152 一致：behavior_server 只做 tf 重映射
-             remappings=tf_remap, name='behavior_server', output='screen', parameters=[params_file]),
+             # BackUp 速度经平滑器和 nav_relay 进入现有安全链路。
+             remappings=tf_remap + [('cmd_vel', SMOOTHER_INPUT)], name='behavior_server', output='screen', parameters=[configured_params]),
         Node(package='nav2_bt_navigator', executable='bt_navigator',
              respawn=False, respawn_delay=2.0,
              arguments=['--ros-args', '--log-level', log_level],
-             remappings=tf_remap, name='bt_navigator', output='screen', parameters=[params_file]),
+             remappings=tf_remap, name='bt_navigator', output='screen', parameters=[configured_params]),
         Node(package='nav2_waypoint_follower', executable='waypoint_follower',
              respawn=False, respawn_delay=2.0,
              arguments=['--ros-args', '--log-level', log_level],
-             remappings=tf_remap, name='waypoint_follower', output='screen', parameters=[params_file]),
+             remappings=tf_remap, name='waypoint_follower', output='screen', parameters=[configured_params]),
         # 与标准 navigation_launch.py 的唯一差异（其余节点 remap 与之逐项一致）。
         # smoother 显式启用：本 Node 无 condition，由 lifecycle_manager_navigation 统一 autostart；
         # 参数块 nav2_params.yaml:velocity_smoother 给出 max/min_velocity。
@@ -87,12 +105,18 @@ def generate_launch_description():
              arguments=['--ros-args', '--log-level', log_level],
              remappings=tf_remap + [('cmd_vel', SMOOTHER_INPUT),
                                     ('cmd_vel_smoothed', SMOOTHER_OUTPUT)],
-             name='velocity_smoother', output='screen', parameters=[params_file]),
+             name='velocity_smoother', output='screen', parameters=[configured_params]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_navigation', output='screen',
              arguments=['--ros-args', '--log-level', log_level],
              parameters=[{'use_sim_time': use_sim_time},
                          {'autostart': autostart},
+                         # bond_timeout 0 = never break: planner's global costmap
+                         # waits for AMCL's map->odom TF at boot; a 4s bond timeout
+                         # aborts the whole bringup when AMCL loses the boot race.
+                         # bond_timeout 0 = 永不断链：planner 全局代价地图开机等待
+                         # AMCL 的 map->odom TF，4s 默认超时会在竞态下中止整序。
+                         {'bond_timeout': 0.0},
                          {'node_names': LIFECYCLE_NODES}]),
     ])
 
@@ -100,11 +124,13 @@ def generate_launch_description():
     relay = ExecuteProcess(
         cmd=['python3', relay_script,
              '--in', SMOOTHER_OUTPUT, '--out', '/nav_cmd_vel',
-             '--lin-eff', RELAY_LIN_EFF, '--ang-gain', RELAY_ANG_GAIN,
-             '--max-out', RELAY_MAX_OUT, '--max-ang', RELAY_MAX_ANG,
+             '--lin-eff', RELAY_LIN_EFF,
+             '--max-out', LaunchConfiguration('relay_max_out'), '--max-ang', RELAY_MAX_ANG,
              '--turn-priority-wz', RELAY_TURN_PRIO,
              '--turn-release-wz', RELAY_TURN_REL,
-             '--stale-timeout', RELAY_STALE],
+             '--min-turning-radius', LaunchConfiguration('min_turning_radius'),
+             '--stale-timeout', RELAY_STALE,
+             '--allow-reverse'],
         output='screen',
         condition=IfCondition(start_relay),
     )
@@ -130,6 +156,11 @@ def generate_launch_description():
         DeclareLaunchArgument('relay_script',
                               default_value=os.path.expanduser('~/nav_relay.py')),
         DeclareLaunchArgument('start_relay', default_value='true'),
+        DeclareLaunchArgument('min_turning_radius', default_value='0.0',
+                              description='Reject tighter navigation turns; 0 preserves commissioning mode, 0.8 enables acceptance radius'),
+        DeclareLaunchArgument('max_speed', default_value='0.12',
+                              description='Controller desired linear speed in m/s'),
+        DeclareLaunchArgument('relay_max_out', default_value=RELAY_MAX_OUT),
         nav_nodes,
         relay,
     ])

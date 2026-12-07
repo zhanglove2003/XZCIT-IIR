@@ -1,0 +1,67 @@
+name: Android Build
+
+# On-demand Android build: pure-JVM unit tests plus a debug APK, triggered only
+# when the Android module (or this workflow) changes. No Gradle wrapper jar is
+# used; the hosted Gradle 8.9 distribution is provided by setup-gradle.
+# 按需触发的 Android 构建：纯 JVM 单测 + debug APK，仅在 Android 模块（或本
+# 工作流）变更时触发。不使用 Gradle wrapper jar，由 setup-gradle 提供托管
+# Gradle 8.9。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Master/Android/**'
+      - '.github/workflows/android-build.yml'
+  pull_request:
+    paths:
+      - 'Master/Android/**'
+      - '.github/workflows/android-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: JVM tests + debug APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Master/Android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$(command -v sdkmanager)"
+          fi
+          yes | "$sdkmanager_bin" --licenses >/dev/null || true
+          "$sdkmanager_bin" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Run JVM unit tests and assemble debug APK
+        run: gradle testDebugUnitTest assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iir-android-debug-apk
+          path: Master/Android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -20,6 +20,8 @@ try {
 <link rel="stylesheet" href="/styles/tokens.css">
 <link rel="stylesheet" href="/styles/layout.css">
 <link rel="stylesheet" href="/styles/micro.css">
+<link rel="stylesheet" href="/styles/inspection.css">
+<link rel="stylesheet" href="/styles/ota.css">
 </head>
 <body>
 
@@ -39,10 +41,6 @@ try {
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke-width="1.6"/><circle cx="8" cy="8" r="2.4"/></svg>
       <span>控制</span>
     </a>
-    <a href="#/logs" class="nav-item" data-page="logs">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h7M3 12.5h5" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
-      <span>日志</span>
-    </a>
   </nav>
   <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换主题">
     <svg class="ico-sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 .8v2M8 13.2v2M.8 8h2M13.2 8h2M2.9 2.9l1.4 1.4M11.7 11.7l1.4 1.4M13.1 2.9l-1.4 1.4M4.3 11.7l-1.4 1.4" stroke-width="1.4" stroke-linecap="round"/></svg>
@@ -54,9 +52,9 @@ try {
   <header class="topbar">
     <h1 id="page-title" tabindex="-1">概览</h1>
     <div class="topbar-status">
-      <span class="chip" id="chip-mode">—</span>
-      <span class="chip mono" id="chip-rtt">—</span>
       <span class="chip mono" id="chip-lic">许可 —</span>
+      <button id="btn-topbar-stop" class="btn estop topbar-stop" type="button" title="未登录也可直接触发全局停止">全局停止</button>
+      <button id="btn-auth" class="chip auth-chip" type="button" aria-label="管理员登录">登录</button>
       <span class="led" id="led-conn" role="img" aria-label="连接状态"></span>
     </div>
   </header>
@@ -69,7 +67,6 @@ try {
         <div class="grid">
           <article class="card verdict" data-card data-ov="verdict">
             <div class="verdict-row">
-              <i class="led" id="ov-verdict-led"></i>
               <b id="ov-verdict-text">—</b>
               <span class="st" id="ov-verdict-detail"></span>
               <svg class="verdict-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -77,18 +74,18 @@ try {
             <div class="verdict-list" id="ov-verdict-list" hidden></div>
           </article>
           <article class="card" data-card data-ov="ch">
-            <h3><i class="led" id="ov-ch-led"></i>底盘</h3>
+            <h3>底盘</h3>
             <div class="kv"><span>状态</span><b id="ov-ch-state">—</b></div>
             <div class="kv"><span>速度</span><b class="mono" id="ov-ch-vx">—</b></div>
             <div class="kv"><span>里程</span><b class="mono" id="ov-ch-mileage">—</b></div>
           </article>
           <article class="card" data-card data-ov="bat">
-            <h3><i class="led" id="ov-bat-led"></i>电池</h3>
-            <div class="bat-row"><b class="mono big" id="ov-bat-num">—</b><span class="st" id="ov-bat-text">无数据</span></div>
-            <div class="bat-bar"><span id="ov-bat-pct"></span></div>
+            <h3>电池</h3>
+            <div class="bat-row"><b class="mono big" id="ov-bat-num">—</b></div>
+            <div class="bat-line"><div class="bat-bar"><span id="ov-bat-pct"></span></div><span class="st" id="ov-bat-text">无数据</span></div>
           </article>
           <article class="card" data-card data-ov="task">
-            <h3><i class="led" id="ov-task-led"></i>任务</h3>
+            <h3>任务</h3>
             <div class="kv"><span>状态</span><b id="ov-task-text">—</b></div>
             <div class="kv"><span>通道</span><b id="ov-task-ch">—</b></div>
           </article>
@@ -101,14 +98,13 @@ try {
             <div class="kv"><span>超声波</span><b id="ov-n-us">—</b></div>
           </article>
           <article class="card" data-card data-ov="net">
-            <h3><i class="led" id="ov-net-led"></i>网络</h3>
+            <h3>网络</h3>
             <div class="kv"><span>控制链路</span><b id="ov-net-conn">—</b></div>
             <div class="kv"><span>延迟</span><b class="mono" id="ov-net-rtt">—</b></div>
-            <div class="kv"><span>WiFi</span><b id="ov-net-wifi">无数据</b>
-              <svg class="sig" id="ov-net-sig" viewBox="0 0 16 16" aria-hidden="true"><rect x="0" y="10" width="3" height="6" rx="1"/><rect x="4.3" y="7" width="3" height="9" rx="1"/><rect x="8.6" y="4" width="3" height="12" rx="1"/><rect x="12.9" y="1" width="3" height="15" rx="1"/></svg></div>
+            <div class="kv"><span>WiFi</span><b id="ov-net-wifi">无数据</b></div>
           </article>
           <article class="card" data-card data-ov="sys">
-            <h3><i class="led" id="ov-sys-led"></i>系统</h3>
+            <h3>系统</h3>
             <div class="sys-donuts">
               <div class="sys-donut">
                 <svg viewBox="0 0 72 72" aria-hidden="true"><circle class="track" cx="36" cy="36" r="30"/><circle class="val" cx="36" cy="36" r="30"/></svg>
@@ -136,35 +132,46 @@ try {
       </div>
     </section>
 
-    <!-- ============ 手动控制（需 admin 登录） ============ -->
+    <!-- ============ 控制中心（需管理员登录；未登录仅可查看概览与触发顶栏全局停止） ============ -->
     <section class="page" id="page-control" aria-labelledby="page-title" inert>
       <div class="page-inner">
-        <div class="login-wrap" id="ctl-login">
-          <form class="card auth-card" id="login-form" data-card>
-            <h3>登录</h3>
-            <label class="field"><span>用户名</span><input id="login-user" name="username" value="admin" autocomplete="username" required></label>
-            <label class="field"><span>密码</span><input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
-            <button type="submit" class="btn primary wide">登录</button>
-            <p class="form-err" id="login-err" role="alert"></p>
-          </form>
+        <div class="login-wrap" id="ctl-locked-hint">
+          <article class="card auth-card" data-card>
+            <h3>需要管理员登录</h3>
+            <p class="auth-dialog-hint">未登录状态下仅可只读查看「概览」及触发顶栏「全局停止」；进入控制中心（手动控制、传感器设置、地图、巡检、系统升级与日志）请先登录。</p>
+            <button id="btn-ctl-open-login" class="btn primary wide" type="button">立即登录</button>
+          </article>
         </div>
 
-        <div class="ctl-main" id="ctl-main" hidden>
-          <div class="seg-group ctl-tabs" role="tablist" aria-label="手动控制分栏">
-            <button class="seg active" id="ctl-tab-manual" type="button" role="tab" aria-selected="true" aria-controls="ctl-pane-manual">手动控制</button>
-            <button class="seg" id="ctl-tab-sensors" type="button" role="tab" aria-selected="false" aria-controls="ctl-pane-sensors">传感器设置</button>
-            <button class="seg" id="ctl-tab-map" type="button" role="tab" aria-selected="false" aria-controls="ctl-pane-map">地图</button>
+        <div class="ctl-main" id="ctl-main" hidden inert>
+          <div class="seg-group ctl-tabs" role="tablist" aria-label="控制功能分栏">
+            <button class="seg active" id="ctl-tab-manual" type="button" role="tab" aria-selected="true" tabindex="0">手动控制</button>
+            <button class="seg" id="ctl-tab-sensors" type="button" role="tab" aria-selected="false" tabindex="-1">传感器设置</button>
+            <button class="seg" id="ctl-tab-map" type="button" role="tab" aria-selected="false" tabindex="-1">地图</button>
+            <button class="seg" id="ctl-tab-inspection" type="button" role="tab" aria-selected="false" tabindex="-1">巡检</button>
+            <button class="seg" id="ctl-tab-ota" type="button" role="tab" aria-selected="false" tabindex="-1">系统升级</button>
+            <button class="seg" id="ctl-tab-logs" type="button" role="tab" aria-selected="false" tabindex="-1">日志</button>
           </div>
 
           <div class="ctl-pane" id="ctl-pane-manual" role="tabpanel" aria-labelledby="ctl-tab-manual">
+          <article class="card" data-card>
+            <h3>实时音频</h3>
+            <p>按住说话，松开停止发送。电脑麦克风需要安全上下文（HTTPS 或本机 localhost）。</p>
+            <div class="btn-row">
+              <button id="interaction-talk" class="btn ghost" type="button">按住对讲</button>
+              <button id="interaction-mute" class="btn ghost" type="button" aria-pressed="false" disabled>静音小车麦克风</button>
+              <span id="interaction-audio-status" role="status">未连接</span>
+            </div>
+            <audio id="interaction-audio" autoplay></audio>
+          </article>
           <article class="card pad-card" data-card>
             <div class="pad">
-              <button id="pad-fwd" class="pad-key" type="button" aria-label="前进" disabled>↑</button>
-              <button id="pad-left" class="pad-key" type="button" aria-label="左转" disabled>←</button>
-              <button id="pad-right" class="pad-key" type="button" aria-label="右转" disabled>→</button>
-              <button id="pad-rev" class="pad-key" type="button" aria-label="后退" disabled>↓</button>
+              <button id="pad-fwd" class="pad-key" type="button" aria-label="前进">↑</button>
+              <button id="pad-left" class="pad-key" type="button" aria-label="左转">←</button>
+              <button id="pad-right" class="pad-key" type="button" aria-label="右转">→</button>
+              <button id="pad-rev" class="pad-key" type="button" aria-label="后退">↓</button>
             </div>
-            <button id="btn-estop" class="btn estop wide" type="button" disabled>停止</button>
+            <button id="btn-estop" class="btn estop wide" type="button">停止</button>
             <div class="ctl-row">
               <button class="gear" type="button" data-v="0.8"><b>运动档</b><span>0.8 m/s</span></button>
               <button class="gear" type="button" data-v="0.4"><b>巡航档</b><span>0.4 m/s</span></button>
@@ -180,11 +187,11 @@ try {
           <article class="card cam-card" data-card>
             <h3>相机 <span class="st mono" id="cam-fps"></span></h3>
             <div class="cam-wrap">
-              <canvas id="cam" width="640" height="360"></canvas>
+              <canvas id="cam" width="640" height="480"></canvas>
+              <video id="interaction-video" autoplay playsinline muted hidden></video>
               <div class="radar-pip" aria-label="激光雷达画中画"><canvas id="radar"></canvas></div>
             </div>
             <div class="btn-row">
-              <button id="btn-guide" class="btn ghost" type="button">辅助线</button>
               <button id="btn-snap" class="btn ghost" type="button">截图</button>
             </div>
           </article>
@@ -197,12 +204,15 @@ try {
                 <article class="card" data-card>
                   <h3>超声波</h3>
                   <div class="kv"><span>状态</span><b id="sn-us-st">—</b></div>
+                  <div class="kv"><span>距离</span><b id="sn-us-dist">—</b></div>
                   <button id="btn-us-rearm" class="btn ghost wide" type="button">重启超声波</button>
                 </article>
                 <article class="card" data-card>
                   <h3>相机</h3>
                   <div class="kv"><span>状态</span><b id="sn-cam-st">—</b></div>
                   <button id="btn-sn-cam" class="btn ghost wide" type="button">重启相机</button>
+                  <button id="btn-camera-address" class="btn ghost wide" type="button" aria-expanded="false">显示推流地址</button>
+                  <p id="camera-address" class="mono" hidden></p>
                 </article>
                 <article class="card" data-card>
                   <h3>雷达</h3>
@@ -242,12 +252,51 @@ try {
                 </article>
               </div>
             </div>
+
+            <section id="settings-panel" class="sensor-zone">
+              <div class="sensor-cap">机器人设置</div>
+              <div class="sensor-grid">
+                <article class="card" data-card>
+                  <h3>转向与画面</h3>
+                  <label class="check"><input type="checkbox" id="set-steer-invert">转向镜像（手动 wz 取反）</label>
+                  <label class="field"><span>摄像头旋转</span>
+                    <select id="set-camera-rotation">
+                      <option value="0">0°</option>
+                      <option value="90">90°</option>
+                      <option value="180">180°</option>
+                      <option value="270">270°</option>
+                    </select>
+                  </label>
+                </article>
+                <article class="card" data-card>
+                  <h3>Web 服务</h3>
+                  <label class="field"><span>对外端口</span>
+                    <input id="set-web-port" type="number" min="1024" max="65535">
+                  </label>
+                  <label class="check"><input type="checkbox" id="set-force-https">强制 HTTPS</label>
+                  <p class="map-note">Web-Next 固定监听 127.0.0.1:8088，此端口仅影响 Caddy 对外服务。</p>
+                </article>
+                <article class="card" data-card>
+                  <h3>Wi-Fi 网络</h3>
+                  <button id="set-wifi-scan" class="btn ghost wide" type="button">扫描附近 Wi-Fi</button>
+                  <ol class="wp-list" id="set-wifi-list"></ol>
+                  <label class="field"><span>SSID</span>
+                    <input id="set-wifi-ssid" type="text" maxlength="64">
+                  </label>
+                  <label class="field"><span>密码</span>
+                    <input id="set-wifi-pass" type="password" maxlength="128">
+                  </label>
+                  <button id="set-wifi-connect" class="btn primary wide" type="button">连接</button>
+                </article>
+              </div>
+            </section>
           </div>
 
           <div class="ctl-pane" id="ctl-pane-map" role="tabpanel" aria-labelledby="ctl-tab-map" hidden>
             <div class="map-grid">
               <article class="card map-card" data-card>
                 <div class="map-toolbar">
+                  <button id="m-record" class="btn ghost" type="button" aria-pressed="false" disabled>地图录入</button>
                   <button id="m-nav" class="btn ghost" type="button">导航选点</button>
                   <button id="m-way" class="btn ghost" type="button">录入航点</button>
                   <button id="m-clear" class="btn ghost" type="button">清空</button>
@@ -294,42 +343,111 @@ try {
                 </article>
               </aside>
             </div>
-          </div>
-        </div><!-- /ctl-main -->
-      </div>
-    </section>
+          </div><!-- /ctl-pane-map -->
 
-    <!-- ============ 日志（免登录） ============ -->
-    <section class="page" id="page-logs" aria-labelledby="page-title" inert>
-      <div class="page-inner">
-        <article class="card log-card" data-card>
-          <div class="map-toolbar log-toolbar">
-            <h3>控制帧 <span class="st" id="log-count">0</span></h3>
-            <span class="st mono" id="log-age"></span>
-            <span class="spacer"></span>
-            <div class="seg-group" role="group" aria-label="时间筛选">
-              <button class="seg" type="button" data-logt="today">今天</button>
-              <button class="seg" type="button" data-logt="7d">近 7 天</button>
-              <button class="seg" type="button" data-logt="30d">近 30 天</button>
-              <button class="seg active" type="button" data-logt="all">全部</button>
-            </div>
-            <select id="log-type" aria-label="数据类型筛选"></select>
-            <input id="log-search" type="search" placeholder="搜索…" aria-label="搜索日志">
-            <div class="more-wrap">
-              <button id="btn-log-more" class="btn ghost" type="button" aria-expanded="false">更多筛选</button>
-              <div class="popover" id="log-more-pop" hidden>
-                <b class="pop-title">方向</b>
-                <label class="check"><input type="radio" name="log-dir" value="" checked>全部</label>
-                <label class="check"><input type="radio" name="log-dir" value="rx">只看接收 rx</label>
-                <label class="check"><input type="radio" name="log-dir" value="tx">只看下发 tx</label>
+          <!-- Inspection capture panel. 巡检抓拍子栏。 -->
+          <div class="ctl-pane" id="ctl-pane-inspection" role="tabpanel" aria-labelledby="ctl-tab-inspection" hidden>
+              <article class="card" data-card>
+                <div class="ins-head">
+                  <h3>最新巡检抓拍 <span class="st" id="ins-status">等待抓拍</span></h3>
+                  <span class="spacer"></span>
+                  <label class="field ins-point-field"><span>巡检点</span>
+                    <input id="ins-point" type="text" placeholder="例如 A-01" maxlength="32">
+                  </label>
+                  <button id="ins-capture-btn" class="btn primary" type="button">立即抓拍</button>
+                </div>
+                <div class="ins-image-wrap" id="ins-empty">
+                  <p>暂无巡检抓拍。点击「立即抓拍」保存当前画面。</p>
+                </div>
+                <img id="ins-image" class="ins-image" alt="巡检现场画面" hidden>
+                <p class="map-note" id="ins-meta" hidden></p>
+              </article>
+            <article class="card" data-card>
+              <div class="ins-head">
+                <h3>巡检历史</h3>
+                <span class="spacer"></span>
+                <span class="st" id="ins-health">网关 —</span>
               </div>
+              <ol class="ins-history" id="ins-history"><li class="st">暂无记录</li></ol>
+            </article>
+          </div><!-- /ctl-pane-inspection -->
+
+          <!-- ============ 系统升级子栏（WP6 OTA） ============ -->
+          <div class="ctl-pane" id="ctl-pane-ota" role="tabpanel" aria-labelledby="ctl-tab-ota" hidden>
+            <div class="card ota-auth-bar" data-card>
+              <span>升级鉴权</span>
+              <span id="ota-auth-status" role="status">请先登录以查看升级状态并执行系统升级</span>
+              <span class="spacer"></span>
+              <button id="ota-login-btn" class="btn ghost" type="button">立即登录</button>
             </div>
-            <label class="check">自动<input type="checkbox" id="log-auto" checked></label>
-            <button id="btn-log-refresh" class="btn ghost" type="button">刷新</button>
-          </div>
-          <div id="log-err" hidden></div>
-          <ol class="log-list mono" id="log-list"></ol>
-        </article>
+            <div class="ota-grid">
+              <article class="card" data-card>
+                <h3>STM32 底盘固件</h3>
+                <div class="ota-version"><span>当前版本</span><strong id="ota-fw-version">—</strong></div>
+              </article>
+              <article class="card" data-card>
+                <h3>上位机软件</h3>
+                <div class="ota-version"><span>当前版本</span><strong id="ota-master-version">—</strong></div>
+              </article>
+              <article class="card" data-card>
+                <h3>RKNN 视觉模型</h3>
+                <div class="ota-version"><span>当前版本</span><strong id="ota-model-version">—</strong></div>
+              </article>
+            </div>
+            <div class="ins-grid">
+              <article class="card" data-card>
+                <h3>五重安全互锁 <span class="st" id="ota-busy">空闲</span></h3>
+                <ul class="ota-interlocks" id="ota-interlocks"><li class="st">请先登录…</li></ul>
+              </article>
+              <article class="card" data-card>
+                <h3>离线升级包</h3>
+                <div class="ota-drop" id="ota-drop">拖拽 .tar.gz 升级包到此，或选择文件
+                  <input id="ota-file" type="file" accept=".tar.gz,application/gzip">
+                </div>
+                <p class="map-note" id="ota-upload-result">尚未上传升级包</p>
+                <div class="btn-row">
+                  <button id="ota-apply-btn" class="btn primary" type="button" disabled>开始升级</button>
+                  <button id="ota-rollback-btn" class="btn" type="button">回滚上一版本</button>
+                </div>
+                <div class="ota-progress-track"><div class="ota-progress-bar" id="ota-progress-bar"></div></div>
+                <p class="map-note">阶段 <span id="ota-stage">—</span> · <span id="ota-progress">0%</span></p>
+                <pre class="ota-log" id="ota-log">等待操作…</pre>
+              </article>
+            </div>
+          </div><!-- /ctl-pane-ota -->
+
+          <!-- ============ 日志子栏（已并入控制中心） ============ -->
+          <div class="ctl-pane" id="ctl-pane-logs" role="tabpanel" aria-labelledby="ctl-tab-logs" hidden>
+            <article class="card log-card" data-card>
+              <div class="map-toolbar log-toolbar">
+                <h3>控制帧 <span class="st" id="log-count">0</span></h3>
+                <span class="st mono" id="log-age"></span>
+                <span class="spacer"></span>
+                <div class="seg-group" role="group" aria-label="时间筛选">
+                  <button class="seg" type="button" data-logt="today">今天</button>
+                  <button class="seg" type="button" data-logt="7d">近 7 天</button>
+                  <button class="seg" type="button" data-logt="30d">近 30 天</button>
+                  <button class="seg active" type="button" data-logt="all">全部</button>
+                </div>
+                <select id="log-type" aria-label="数据类型筛选"></select>
+                <input id="log-search" type="search" placeholder="搜索…" aria-label="搜索日志">
+                <div class="more-wrap">
+                  <button id="btn-log-more" class="btn ghost" type="button" aria-expanded="false">更多筛选</button>
+                  <div class="popover" id="log-more-pop" hidden>
+                    <b class="pop-title">方向</b>
+                    <label class="check"><input type="radio" name="log-dir" value="" checked>全部</label>
+                    <label class="check"><input type="radio" name="log-dir" value="rx">只看接收 rx</label>
+                    <label class="check"><input type="radio" name="log-dir" value="tx">只看下发 tx</label>
+                  </div>
+                </div>
+                <label class="check">自动<input type="checkbox" id="log-auto" checked></label>
+                <button id="btn-log-refresh" class="btn ghost" type="button">刷新</button>
+              </div>
+              <div id="log-err" hidden></div>
+              <ol class="log-list mono" id="log-list"></ol>
+            </article>
+          </div><!-- /ctl-pane-logs -->
+        </div><!-- /ctl-main -->
       </div>
     </section>
 
@@ -338,12 +456,38 @@ try {
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
+<!-- Unified administrator login modal (native <dialog> top-layer).
+     统一管理员登录弹窗（原生 <dialog> 顶层模态框）。 -->
+<dialog id="auth-dialog" aria-labelledby="auth-dialog-title">
+  <form class="card auth-card" id="auth-dialog-form">
+    <h1 id="auth-dialog-title">管理员登录</h1>
+    <p class="auth-dialog-hint" id="auth-dialog-hint">输入管理员口令或令牌以进入控制中心（手动控制、传感器、地图、巡检、系统升级与日志）；未登录时仅可只读查看概览及触发顶栏全局停止。</p>
+    <label class="field">
+      <span>管理员口令 / 令牌</span>
+      <input id="auth-token-input" name="token" type="password" autocomplete="current-password" autofocus required>
+    </label>
+    <p class="form-err" id="auth-dialog-err" role="alert"></p>
+    <div class="btn-row">
+      <button type="button" id="auth-dialog-cancel" class="btn ghost">取消</button>
+      <button type="submit" id="auth-dialog-submit" class="btn primary">登录</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/js/store.js"></script>
 <script src="/js/scheduler.js"></script>
 <script src="/js/ws.js"></script>
 <script src="/js/canvas-radar.js"></script>
 <script src="/js/canvas-map.js"></script>
 <script src="/js/spotlight.js"></script>
+<script src="/js/inspection.js"></script>
+<script src="/js/ota.js"></script>
+<script src="/js/interaction.js"></script>
+<script src="/js/app-teleop.js"></script>
+<script src="/js/app-nav-map.js"></script>
+<script src="/js/app-audio.js"></script>
+<script src="/js/app-settings.js"></script>
+<script src="/js/app-status.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>

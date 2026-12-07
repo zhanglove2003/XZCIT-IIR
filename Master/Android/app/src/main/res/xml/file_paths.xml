@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Roots exposed to FileProvider for APK staging before installation.
+     安装前向 FileProvider 暴露的 APK 暂存根目录。 -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="ota_cache"
+        path="ota/" />
+    <external-cache-path
+        name="ota_external_cache"
+        path="ota/" />
+</paths>

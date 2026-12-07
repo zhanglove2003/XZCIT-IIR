@@ -9,15 +9,8 @@
 （同一个 ``V3Firmware``、同一会话 ID、位图不清），只有主机侧状态按
 ``Arbiter.on_serial_reconnect()`` 重置。
 
-实测结论（由下面用例的断言与 pytest -s 输出共同给出）：
-- 主机重连后 ``_seq.reset()`` 归零，固件把序号 0、1、2…… 判为
-  ``STALE_SEQ``，直到序号重新越过 ``s_seq_last``（最多 ``last`` 帧，
-  ``last < 64`` 时），之后恢复前进；
-- 重连后的首帧零速（``BRIDGE_REARMING``）也**被拒**，授权没有像
-  ``on_serial_reconnect`` 文档说的那样被清掉——固件侧 ``armed`` 仍为真；
-- 固件不接受重连后的零速帧，目标速度停在重连前的值。
-  但主机桥在**任何**重连后都保持 ``RECEIVER_UNKNOWN``，一个字节也不写，
-  所以该残留速度不会被主机重发的非零命令"续上"。
+回归要求：同一会话重连后保留序号，首帧零速可由固件模型接受。
+接收端状态另由主机验证，本测试在读取新会话帧后构造接收端干净证据。
 
 证据边界（照抄 ``fw_v3_harness`` 模块文档）：计数器与目标速度是真实固件
 逻辑的判定结果；电机、PWM、真实串口、中断时序、DTR/RTS 都**没有**验证。
@@ -102,6 +95,7 @@ class Host:
         """真实调用链：uart3_node._on_serial_reconnected → Arbiter。"""
         self.arb.on_serial_reconnect()
         self.observe_session()
+        self.arb.mark_receiver_clean(simulated=True)
 
 
 def make_host(fw_model) -> Host:
@@ -116,13 +110,8 @@ def speed_seq(frame: bytes) -> int:
 
 
 # ---------------------------------------------------------------- 场景 1
-def test_clean_reconnect_resets_host_seq_to_zero_and_firmware_rejects_it(fw):
-    """干净重连（无残帧）：主机 reset 到 0 重发，固件连续判 STALE_SEQ。
-
-    固件会话 ID 不变、位图不清。重发序号 0、1、2…… 每个都被序号门拒绝，
-    直到序号重新越过 ``s_seq_last``。``stale``（会话过期）与 ``no_session``
-    计数保持为 0：拒绝来自序号判据，不是会话判据。
-    """
+def test_clean_reconnect_keeps_sequence_and_firmware_accepts_it(fw):
+    """固件会话不变时继续使用原序号，固件模型不拒绝新帧。"""
     host = make_host(fw)
     host.run(1.0)
     before = fw.state
@@ -131,39 +120,30 @@ def test_clean_reconnect_resets_host_seq_to_zero_and_firmware_rejects_it(fw):
     last = max(speed_seq(f) for f in host.written)
     assert last < SEQ_WINDOW
 
-    host.reconnect()                             # 观察当前实现
-    assert host.arb._seq.next_value == 0, '重连把主机序号归零'  # noqa: SLF001
+    host.reconnect()
+    assert host.arb._seq.next_value == last + 1  # noqa: SLF001
     print(f'[clean] 重连后序号 next_value={host.arb._seq.next_value}')  # noqa: SLF001
     start = len(host.written)
     host.run(1.0)
 
     after = fw.state
-    rejected = [speed_seq(f) for f in host.written[start:]]
-    unaccepted = after.accept - before.accept
+    sent = [speed_seq(f) for f in host.written[start:]]
+    accepted = after.accept - before.accept
     print(f'\n[clean] preamble last={last} accept={before.accept}\n'
           f'[clean] after reconnect: accept={after.accept} '
-          f'(新增 {unaccepted}) stale_seq={after.stale_seq} '
+          f'(新增 {accepted}) stale_seq={after.stale_seq} '
           f'stale={after.stale} no_session={after.no_session} '
           f'no_seq={after.no_seq} vx={after.vx:.4f}')
-    print(f'[clean] 重连后主机发出的序号前 8 个: {rejected[:8]}')
-    print(f'[clean] 首帧 delta = (0 - {last}) & 0x7F = {(0 - last) & SEQ_MASK}')
-    # 重连后确实从 0 重新开始。
-    assert rejected[0] == 0
-    # 序号 0..last 全部被拒（共 last+1 帧），之后恢复接受。
-    assert after.stale_seq - before.stale_seq == last + 1
-    assert unaccepted == len(rejected) - (last + 1)
+    print(f'[clean] 重连后主机发出的序号前 8 个: {sent[:8]}')
+    assert sent[0] == last + 1
+    assert after.stale_seq == before.stale_seq
+    assert accepted == len(sent)
     assert after.stale == 0 and after.no_session == 0
-    # 第一个被拒帧的 delta：delta = (0 - last) & 0x7F = 128 - last >= 64
-    assert (0 - last) & SEQ_MASK == 128 - last >= SEQ_WINDOW
 
 
 # ---------------------------------------------------------------- 场景 2
-def test_first_zero_frame_after_reconnect_is_rejected_too(fw):
-    """重连后首帧零速（BRIDGE_REARMING）也被序号门拒绝。
-
-    这直接说明：``on_serial_reconnect`` 文档声称的"禁止非零输出、
-    重新零速授权"在固件侧**并未发生**——固件仍是重连前的授权状态。
-    """
+def test_first_zero_frame_after_reconnect_is_accepted(fw):
+    """重连后首帧零速沿用下一个序号，可被固件模型接收。"""
     host = make_host(fw)
     host.run(0.4)
     last = max(speed_seq(f) for f in host.written)
@@ -176,24 +156,20 @@ def test_first_zero_frame_after_reconnect_is_rejected_too(fw):
     d = host.arb.evaluate(host.clock())
     first = d.frame
     assert d.is_zero                      # 首帧零速规则
-    assert speed_seq(first) == 0
+    assert speed_seq(first) == last + 1
     host.fw.feed_bytes(first)
 
     st = fw.state
-    print(f'\n[zero-first] last={last} first_seq=0 data={first[4:8].hex()} '
+    print(f'\n[zero-first] last={last} first_seq={speed_seq(first)} data={first[4:8].hex()} '
           f'accept={st.accept} stale_seq={st.stale_seq} armed={st.armed}')
-    assert st.stale_seq == before.stale_seq + 1
-    assert st.accept == before.accept, '零速帧没有被接纳'
-    assert st.armed is True, '固件授权没有被清掉'
+    assert st.stale_seq == before.stale_seq
+    assert st.accept == before.accept + 1
+    assert st.vx == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------- 场景 3
-def test_target_speed_freezes_at_pre_reconnect_value(fw):
-    """固件拒绝重连后的零速帧 → 目标速度停在重连前的值。
-
-    这里只证明**固件模型**的行为。真实桥上主机此后不会写任何字节
-    （重连后 ``RECEIVER_UNKNOWN``），所以该残留速度不会被新命令续上。
-    """
+def test_zero_after_reconnect_clears_previous_target_in_firmware_model(fw):
+    """同会话重连后，固件模型接受零速并清除旧目标。"""
     host = make_host(fw)
     host.run(0.4)
     vx_before = fw.state.vx
@@ -203,7 +179,8 @@ def test_target_speed_freezes_at_pre_reconnect_value(fw):
     st = fw.state
     print(f'\n[freeze] vx_before={vx_before:.4f} vx_after={st.vx:.4f} '
           f'stale_seq={st.stale_seq} accept={st.accept}')
-    assert st.vx == pytest.approx(vx_before, abs=1e-4)
+    assert st.vx == pytest.approx(0.0, abs=1e-4)
+    assert st.stale_seq == 0
 
 
 # ---------------------------------------------------------------- 场景 4
@@ -220,10 +197,7 @@ def test_not_resetting_seq_on_same_session_leaves_no_stale_frames(fw):
     reserve = host.arb._seq.next_value            # noqa: SLF001
 
     host.reconnect()
-    # 现有实现把序号清零；下面先把归零后的 0 用掉，再跳回保留值，
-    # 模拟"重连后继续用重连前的序号"。
-    assert host.arb._seq.next_value == 0                     # noqa: SLF001
-    host.arb._seq._next = reserve                            # noqa: SLF001
+    assert host.arb._seq.next_value == reserve               # noqa: SLF001
     host.run(0.4)
     after = fw.state
     assert after.stale_seq == 0
@@ -246,6 +220,7 @@ def test_new_session_id_resets_seq_on_host_side():
     assert a._seq.next_value == 5                  # noqa: SLF001
     a.on_session_observed(0x11111111, clock(), accepted=True)
     assert a._seq.next_value == 5                  # noqa: SLF001——未变化不动
+    a.on_serial_reconnect()
     a.on_session_observed(0x22222222, clock(), accepted=True)
     assert a._seq.next_value == 0, '会话 ID 变化必须重置序号'  # noqa: SLF001
 

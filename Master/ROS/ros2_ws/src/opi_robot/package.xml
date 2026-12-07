@@ -13,6 +13,9 @@
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>visualization_msgs</depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
 
   <!-- 雷达健康状态用 DiagnosticArray 独立发布 -->
   <depend>diagnostic_msgs</depend>
