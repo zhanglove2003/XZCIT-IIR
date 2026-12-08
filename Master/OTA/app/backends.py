@@ -12,6 +12,7 @@ renames the staging directory to ``<version>`` and only then switches the
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -30,6 +31,8 @@ class FlashError(RuntimeError):
 
 
 @dataclass
+
+
 class FlashResult:
     """Result of one mocked/real flashing operation.
     一次模拟/真实刷写操作的结果。
@@ -56,6 +59,17 @@ _VERSION_RE = re.compile(r'^[0-9A-Za-z](?:[0-9A-Za-z._-]{0,63})$')
 _HOST_ENTRY = ('deploy', 'health.sh')
 _MODEL_FILE = 'defect.rknn'
 _LABELS_FILE = 'labels.txt'
+_SITE_RECORD_NAME = 'site-nav-assets.json'
+_SITE_ASSETS = (
+    ('map_yaml', ('Master', 'ROS', 'config', 'localization_params.yaml'),
+     'map_server.ros__parameters.yaml_filename'),
+    ('keepout_yaml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'filter_mask_server.ros__parameters.yaml_filename'),
+    ('bt_to_pose_xml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml'),
+    ('bt_through_poses_xml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml'),
+)
 
 
 def _checked_version(version: str) -> str:
@@ -82,6 +96,125 @@ def _atomic_link(link: Path, target: Path) -> None:
         temp.unlink()
     os.symlink(target, temp)
     os.replace(temp, link)
+
+
+def _yaml_scalar(text: str) -> str:
+    """Read one plain or quoted scalar out of a params YAML file.
+    从 params YAML 文本中取一个普通或带引号的标量。
+
+    ``HostUpdater`` must not add a YAML dependency to the OTA agent (an already
+    installed board never re-runs the dependency installer), so the four site
+    keys are read by walking indentation. The keys live in flat
+    ``<node>:/ros__parameters:/<key>:`` maps, which this handles; anything it
+    cannot read yields an empty string and is treated as unset.
+    ``HostUpdater`` 不能给 OTA 代理新增 YAML 依赖（已安装的板子不会重跑依赖安装），
+    所以四个站点键用缩进逐层匹配读取。这些键位于扁平的
+    ``<node>:/ros__parameters:/<key>:`` 映射里；读不出的情况返回空串，按未配置处理。
+    """
+    value = text.strip()
+    if value[:1] in ('"', "'"):
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end > 0:
+            return value[1:end].strip()
+        return ''
+    return value.split(' #', 1)[0].strip()
+
+
+def _read_params_scalar(params_file: Path, dotted_key: str) -> str:
+    """Return the scalar at ``dotted_key`` in a params YAML file, '' if absent.
+
+    Matches the dotted key against the block nesting the file already has, so a
+    block that lacks the key cannot borrow the same key from a sibling block.
+    按文件自身的块嵌套逐层匹配点号键；某个块里没有该键时不会误取相邻同名的键。
+    """
+    if not params_file.is_file():
+        return ''
+    parts = dotted_key.split('.')
+    stack: list[tuple[int, str]] = []
+    try:
+        lines = params_file.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return ''
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = len(raw) - len(raw.lstrip(' '))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        if stripped.startswith('- ') or ':' not in stripped:
+            continue
+        key, _, rest = stripped.partition(':')
+        value = _yaml_scalar(rest)
+        if [name for _, name in stack] + [key.strip()] == parts:
+            return value
+        if not value:
+            stack.append((indent, key.strip()))
+    return ''
+
+
+def _read_site_assets(tree: Path) -> dict:
+    """Collect the site's own absolute asset paths recorded in a release tree.
+    读取一棵发布树 in-tree params 里记录的站点自有绝对路径。
+
+    Only absolute values count: the repo-shipped relative paths mean "not
+    configured". The four are read as a group so the caller can tell a real
+    site deployment from a stock one.
+    只有绝对路径才算站点配置，仓库内相对路径表示“未配置”。四个成组读取，便于
+    调用方区分真正的站点部署与出厂默认。
+    """
+    recorded: dict[str, str] = {}
+    for name, relative, dotted_key in _SITE_ASSETS:
+        value = os.path.expanduser(
+            os.path.expandvars(_read_params_scalar(tree.joinpath(*relative), dotted_key)))
+        if value and os.path.isabs(value):
+            recorded[name] = value
+    return recorded
+
+
+def _persist_site_assets(root: Path, current: Path) -> None:
+    """Freeze the site's nav assets into ``root`` before ``current`` is switched.
+    在切换 ``current`` 前把站点导航资产固化到部署根。
+
+    After the switch, ``current`` points at the new tree whose params hold
+    repo-relative paths, so the site's absolute paths would become unreachable.
+    Already recorded keys are kept as they are: the second upgrade's outgoing
+    tree only carries relative paths, and it must not erase what the first
+    upgrade captured. Any absolute path missing on disk while another exists
+    means a broken site deployment: refuse the upgrade instead of silently
+    falling back to the all-free default mask.
+    切换后 ``current`` 指向 params 只有仓库内相对路径的新树，站点的绝对路径就读不
+    到了。已记录的键原样保留：第二次升级的旧发布树只有相对路径，不能把第一次升级
+    固化的值擦掉。若某个绝对路径在磁盘上缺失而另一个存在，说明站点部署已损坏：
+    拒绝升级，绝不静默退回“全部通行”的默认掩膜。
+    """
+    if not current.is_dir():
+        return
+    recorded = _read_site_assets(current)
+    if not recorded:
+        return
+    missing = [name for name in sorted(recorded) if not os.path.isfile(recorded[name])]
+    if missing:
+        details = '、'.join(f'{name} = {recorded[name]}' for name in missing)
+        raise ValueError(
+            f'site nav assets missing, refusing to switch current: {details}')
+    record_path = root / _SITE_RECORD_NAME
+    merged: dict[str, str] = {}
+    if record_path.is_file():
+        try:
+            existing = json.loads(record_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'site nav asset record is unreadable: {record_path} ({exc})')
+        if isinstance(existing, dict):
+            merged.update({str(key): str(value)
+                           for key, value in existing.items() if value})
+    for name, value in recorded.items():
+        merged.setdefault(name, value)
+    temp = record_path.with_name(record_path.name + '.new')
+    temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
+                    encoding='utf-8')
+    os.replace(temp, record_path)
 
 
 def _prepare_staging(directory: Path) -> Path:
@@ -156,6 +289,10 @@ class HostUpdater:
         current = self.root / 'current'
         if current.exists() and not current.is_symlink():
             raise ValueError(f'current release path must be a symlink: {current}')
+        # Freeze the site's own nav assets before anything on disk changes, so a
+        # broken site deployment is refused without leaving a release behind.
+        # 任何落盘动作之前先固化站点资产，站点部署损坏时拒绝升级且不残留发布树。
+        _persist_site_assets(self.root, current)
         staging = _prepare_staging(releases / f'.staging-{version}')
         try:
             safe_extract_tar(archive, staging)

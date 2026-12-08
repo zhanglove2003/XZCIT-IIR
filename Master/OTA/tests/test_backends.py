@@ -3,6 +3,7 @@
 """
 import hashlib
 import io
+import json
 import stat
 import subprocess
 import tarfile
@@ -46,6 +47,41 @@ def _host_bundle(tmp_path, name='host.tar.gz', health=True):
     files = {'Master/app.py': b'print("ok")\n'}
     if health:
         files['deploy/health.sh'] = b'#!/bin/sh\nexit 0\n'
+    return _tar(tmp_path / name, files)
+
+
+def _params_bundle(tmp_path, name, *, site_assets=None, keepout_missing=False):
+    """Host bundle carrying Nav2 params, optionally recording site absolute paths.
+    构造带 Nav2 params 的主机包，可把四个字段改写成站点绝对路径。
+
+    ``site_assets`` 给出四个站点的绝对路径（键同 ``_SITE_ASSETS``），文件由本函数
+    创建；``keepout_missing=True`` 时故意不创建掩膜文件，模拟站点掩膜已丢失。
+    """
+    site_assets = dict(site_assets or {})
+    loc_default = ('"Master/ROS/config/maps/c50c-field-20261120/'
+                   'c50c-field-20261120.yaml"')
+    keepout_default = ('"Master/ROS/config/maps/c50c-field-20261120/'
+                       'c50c-field-20261120_keepout.yaml"')
+    pose_default = '"Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml"'
+    through_default = ('"Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml"')
+    loc = 'map_server:\n  ros__parameters:\n    yaml_filename: '
+    loc += site_assets.get('map_yaml', loc_default) + '\n'
+    nav2 = ('filter_mask_server:\n  ros__parameters:\n    yaml_filename: '
+            + site_assets.get('keepout_yaml', keepout_default) + '\n'
+            'bt_navigator:\n  ros__parameters:\n'
+            '    default_nav_to_pose_bt_xml: '
+            + site_assets.get('bt_to_pose_xml', pose_default) + '\n'
+            '    default_nav_through_poses_bt_xml: '
+            + site_assets.get('bt_through_poses_xml', through_default) + '\n')
+    for key, value in site_assets.items():
+        if keepout_missing and key == 'keepout_yaml':
+            continue
+        Path(value).write_bytes(b'asset\n')
+    files = {
+        'deploy/health.sh': b'#!/bin/sh\nexit 0\n',
+        'Master/ROS/config/localization_params.yaml': loc.encode('utf-8'),
+        'Master/ROS/nav2/nav2_params_20261120.yaml': nav2.encode('utf-8'),
+    }
     return _tar(tmp_path / name, files)
 
 
@@ -110,6 +146,106 @@ def test_host_updater_rejects_escaping_symlink(tmp_path):
     with pytest.raises(ArchiveError, match='escapes package root'):
         updater.apply(bundle, version='1.2.0')
     assert not (tmp_path / 'outside').exists()
+
+
+def _site_assets(tmp_path):
+    base = tmp_path / 'site'
+    base.mkdir()
+    assets = {name: str(base / filename) for name, filename in (
+        ('map_yaml', 'site_map.yaml'),
+        ('keepout_yaml', 'site_keepout.yaml'),
+        ('bt_to_pose_xml', 'site_bt_pose.xml'),
+        ('bt_through_poses_xml', 'site_bt_through.xml'),
+    )}
+    for value in assets.values():
+        Path(value).write_bytes(b'asset\n')
+    return assets
+
+
+def _seed_site_release(root, assets=None, version='1.2.0'):
+    """Pretend the board already runs ``version``, with or without site paths.
+    模拟板端已在运行 ``version``：给出 ``assets`` 时其 params 是站点绝对路径，
+    否则是仓库内相对路径（出厂状态）。
+    """
+    assets = dict(assets or {})
+    tree = root / 'releases' / version
+    (tree / 'Master/ROS/config').mkdir(parents=True)
+    (tree / 'Master/ROS/nav2').mkdir(parents=True)
+    (tree / 'deploy').mkdir(parents=True)
+    (tree / 'deploy/health.sh').write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+    (tree / 'Master/ROS/config/localization_params.yaml').write_text(
+        'map_server:\n  ros__parameters:\n    yaml_filename: '
+        f'{assets.get("map_yaml", "repo_map.yaml")}\n', encoding='utf-8')
+    (tree / 'Master/ROS/nav2/nav2_params_20261120.yaml').write_text(
+        'filter_mask_server:\n  ros__parameters:\n    yaml_filename: '
+        f'{assets.get("keepout_yaml", "repo_keepout.yaml")}\n'
+        'bt_navigator:\n  ros__parameters:\n'
+        '    default_nav_to_pose_bt_xml: '
+        f'{assets.get("bt_to_pose_xml", "repo_pose.xml")}\n'
+        '    default_nav_through_poses_bt_xml: '
+        f'{assets.get("bt_through_poses_xml", "repo_through.xml")}\n',
+        encoding='utf-8')
+    (root / 'current').symlink_to(Path('releases') / version)
+    return tree
+
+
+def test_host_updater_freezes_site_nav_assets_before_switching(tmp_path):
+    """A site's absolute nav paths survive the switch and the next upgrade.
+    站点自有的绝对导航路径必须在切换后仍可用，并在下一次升级中继续沿用。
+
+    第 4 级（previous 发布树）只能撑过一次升级：v1.2.0 的站点路径在 v1.3.0 升级后
+    还留在 previous 里，但 v1.4.0 升级时 previous 已换成只有相对路径的 v1.3.0，
+    因此必须在切换前固化。
+    站点自有的绝对导航路径必须在切换后仍可用，并在后续升级中一直沿用。
+    """
+    root = tmp_path / 'iir'
+    assets = _site_assets(tmp_path)
+    _seed_site_release(root, assets)
+    record = root / 'site-nav-assets.json'
+    stock_b = _params_bundle(tmp_path, 'host-b.tar.gz')
+    stock_c = _params_bundle(tmp_path, 'host-c.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    assert updater.apply(stock_b, version='1.3.0')['success']
+    assert record.is_file(), '升级到只有相对路径的新树前没有固化站点资产'
+    assert json.loads(record.read_text(encoding='utf-8')) == assets
+
+    assert updater.apply(stock_c, version='1.4.0')['success']
+    assert json.loads(record.read_text(encoding='utf-8')) == assets, \
+        '第二次升级（previous 只剩相对路径）把固化的站点资产弄丢了'
+
+
+def test_host_updater_keeps_a_stock_install_free_of_site_assets(tmp_path):
+    """A stock release tree records no absolute paths and writes no record.
+    出厂发布树不含绝对路径，因此不写站点资产记录。
+    """
+    root = tmp_path / 'iir'
+    _seed_site_release(root, version='1.1.0')
+    bundle = _params_bundle(tmp_path, 'host.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+    assert updater.apply(bundle, version='1.2.0')['success']
+    assert not (root / 'site-nav-assets.json').exists()
+
+
+def test_host_updater_refuses_a_site_with_a_missing_nav_asset(tmp_path):
+    """A broken site deployment must fail before current is switched.
+    站点部署损坏（掩膜丢失）时必须在切换 current 之前失败。
+    """
+    root = tmp_path / 'iir'
+    assets = _site_assets(tmp_path)
+    _seed_site_release(root, assets)
+    before = (root / 'current').resolve()
+    bundle = _params_bundle(tmp_path, 'host.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    Path(assets['keepout_yaml']).unlink()
+    with pytest.raises(ValueError, match='site nav assets missing'):
+        updater.apply(bundle, version='1.3.0')
+
+    assert (root / 'current').resolve() == before, '站点资产缺失时仍然切换了 current'
+    assert not (root / 'releases' / '1.3.0').exists(), \
+        '拒绝升级后仍留下了新发布树'
+    assert not (root / 'site-nav-assets.json').exists()
 
 
 def test_safe_extract_rejects_absolute_symlink_target(tmp_path):

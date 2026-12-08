@@ -7,6 +7,14 @@ set -euo pipefail
 
 IIR_DEPLOY_DIR="${IIR_DEPLOY_DIR:-/opt/iir/current/deploy}"
 root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
+# $root keeps the logical "current" component, so the deployment root (which holds
+# current / previous / site-nav-assets.json) must come from the string form, not
+# from $root. Exported so both launch files resolve tiers 3-4 identically.
+# $root 保留逻辑路径中的 current，因此部署根（含 current / previous /
+# site-nav-assets.json）必须由字符串推导，不能取自 $root；导出后两个 launch 文件
+# 按同一部署根解析第 3、4 级。
+base_dir=$(dirname "$(dirname "$IIR_DEPLOY_DIR")")
+export IIR_BASE_DIR="$base_dir"
 IIR_ROS_SETUP="${IIR_ROS_SETUP:-/opt/ros/humble/setup.bash}"
 IIR_ROS_WS_SETUP="${IIR_ROS_WS_SETUP:-$root/Master/ROS/ros2_ws/install/setup.bash}"
 
@@ -37,19 +45,22 @@ loc_params="${IIR_LOC_PARAMS:-$root/Master/ROS/config/localization_params.yaml}"
 nav_launch="${IIR_NAV_LAUNCH:-$root/Master/ROS/nav2/nav2_navigation.launch.py}"
 nav2_params="${IIR_NAV2_PARAMS:-$root/Master/ROS/nav2/nav2_params_20261120.yaml}"
 relay_script="${IIR_NAV_RELAY_SCRIPT:-$root/Master/ROS/nav2/nav_relay.py}"
-# Nav2 assets (map / keepout mask / behaviour trees) resolve through a three-tier
+# Nav2 assets (map / keepout mask / behaviour trees) resolve through a five-tier
 # priority so an upgraded robot keeps the site map, mask and trees it already has:
 #   1. explicit IIR_* override; 2. absolute path recorded in the params file;
-#   3. repo-shipped default inside the release tree.
-# Nav2 资产（地图 / 禁行掩膜 / 行为树）按三级优先级解析，升级后仍沿用站点自有资产：
-#   1. 显式 IIR_* 覆盖；2. params 文件里记录的绝对路径；3. 发布树内置默认值。
+#   3. site paths frozen in $IIR_BASE_DIR/site-nav-assets.json by the OTA agent;
+#   4. absolute path recorded in the previous release tree; 5. repo-shipped default.
+# Nav2 资产（地图 / 禁行掩膜 / 行为树）按五级优先级解析，升级后仍沿用站点自有资产：
+#   1. 显式 IIR_* 覆盖；2. params 文件里记录的绝对路径；3. OTA 固化在
+#   $IIR_BASE_DIR/site-nav-assets.json 里的站点路径；4. previous 发布树里记录的
+#   绝对路径；5. 发布树内置默认值。
 # 站点绝对路径缺失时直接失败，绝不静默退回“全部通行”的默认掩膜。
 asset_paths="$root/Master/ROS/nav2/nav2_asset_paths.py"
 nav_maps="$root/Master/ROS/config/maps/c50c-field-20261120"
 
 resolve_asset() {
     python3 "$asset_paths" --name "$1" --explicit "${2:-}" --key "$3" \
-        --default "$4" --params "$5"
+        --default "$4" --params "$5" --base-dir "$base_dir"
 }
 
 map_yaml=$(resolve_asset map_yaml "${IIR_MAP_YAML:-}" \

@@ -48,13 +48,16 @@ def generate_launch_description():
 
     # The map YAML is injected here so no board-specific absolute path lives in
     # the parameters file. The path resolves at launch time through the same
-    # three-tier priority run-nav.sh uses: explicit map_yaml:= override, then an
-    # absolute path recorded in params_file (a site's own map), then the
-    # repo-shipped default. A missing site map fails the launch instead of
-    # silently falling back.
+    # five-tier priority run-nav.sh uses: explicit map_yaml:= override, an
+    # absolute path in params_file (the site's own map), a site path frozen in
+    # $IIR_BASE_DIR/site-nav-assets.json, an absolute path in the previous
+    # release tree, then the repo-shipped default. A missing site map fails the
+    # launch instead of silently falling back.
     # 地图 YAML 在此注入，参数文件里不再保存板端绝对路径。路径在 launch 期按
-    # 与 run-nav.sh 一致的三级优先级解析：显式 map_yaml:= 覆盖、params_file 中
-    # 记录的站点绝对路径、仓库内置默认值；站点地图缺失时直接失败，不静默回退。
+    # 与 run-nav.sh 一致的五级优先级解析：显式 map_yaml:= 覆盖、params_file 中
+    # 记录的站点绝对路径、$IIR_BASE_DIR/site-nav-assets.json 里固化的站点路径、
+    # 上一发布树里记录的绝对路径、仓库内置默认值；站点地图缺失时直接失败，
+    # 不静默回退。
     map_yaml = _ASSET_PATHS.AssetPathSubstitution(
         name='map_yaml',
         argument='map_yaml',

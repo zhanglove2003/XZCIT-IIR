@@ -89,13 +89,15 @@ def generate_launch_description():
     # 在实测速度与转向验收前保留首调限值。
     # The keepout mask and behaviour trees are injected here so no board-specific
     # absolute path lives in the parameters file. Each resolves at launch time
-    # through the same three-tier priority run-nav.sh uses: explicit override,
-    # then an absolute path recorded in params_file (site assets), then the
-    # repo-shipped default. A missing site asset fails the launch rather than
-    # silently falling back to the all-free default mask.
+    # through the same five-tier priority run-nav.sh uses: explicit override, an
+    # absolute path in params_file (site assets), a site path frozen in
+    # $IIR_BASE_DIR/site-nav-assets.json, an absolute path in the previous
+    # release tree, then the repo-shipped default. A missing site asset fails the
+    # launch rather than silently falling back to the all-free default mask.
     # 禁行掩膜与行为树在此注入，参数文件里不再保存板端绝对路径。三者均在 launch
-    # 期按与 run-nav.sh 一致的三级优先级解析：显式覆盖、params_file 中记录的站点
-    # 绝对路径、仓库内置默认值；站点资产缺失时直接失败，不静默退回默认掩膜。
+    # 期按与 run-nav.sh 一致的五级优先级解析：显式覆盖、params_file 中记录的站点
+    # 绝对路径、$IIR_BASE_DIR/site-nav-assets.json 里固化的站点路径、上一发布树
+    # 里记录的绝对路径、仓库内置默认值；站点资产缺失时直接失败，不静默退回默认掩膜。
     keepout_yaml = _ASSET_PATHS.AssetPathSubstitution(
         name='keepout_yaml',
         argument='keepout_yaml',

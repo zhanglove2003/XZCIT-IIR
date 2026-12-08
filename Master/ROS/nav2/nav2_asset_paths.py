@@ -5,16 +5,25 @@ IIR_BT_TO_POSE_XML、IIR_BT_THROUGH_POSES_XML，而站点 params 文件里写的
 板端绝对路径。若发布时无条件把这些字段改写成发布树内置资产，升级后的机器人
 会静默丢掉站点地图和禁行区——禁行掩膜退化为“全部通行”属于安全降级，必须禁止。
 
-三级优先级（deploy/run-nav.sh 与两个 launch 文件共用本模块，保证行为一致）：
+五级优先级（deploy/run-nav.sh 与两个 launch 文件共用本模块，保证行为一致）：
 
   1. 显式覆盖（环境变量或 launch 参数）——直接采用，文件缺失即失败；
-  2. params YAML 里的绝对路径——存在则沿用站点资产；缺失即失败，绝不回退；
-  3. 其余情况（未配置 / 仓库内相对路径）——使用发布树内置默认值。
+  2. 当前发布树 params YAML 里的绝对路径——存在则沿用站点资产；缺失即失败；
+  3. 部署根 site-nav-assets.json 里固化的站点绝对路径——OTA 切换 current 前写入；
+  4. previous 发布树 params YAML 里的绝对路径——首次带固化的升级仍需沿用；
+  5. 其余情况（未配置 / 仓库内相对路径）——使用发布树内置默认值。
+
+第 3、4 级解决 OTA 切换 current 后站点绝对路径只留在旧发布树里的问题：切换后
+current 指向新发布树，其 params 记录的是仓库内相对路径，站点自己的绝对路径就
+读不到了。HostUpdater 在切换前把站点路径固化到部署根，解析时先读固化记录，
+再回退到 previous 发布树。记录里出现绝对路径即视为站点部署：成组判定，任何
+一个缺失都失败，绝不静默回退“全部通行”的默认掩膜。
 
 任何失败都以 AssetPathError 抛出，由调用方转成非零退出码或 launch 失败，
 不存在静默降级路径。
 """
 import argparse
+import json
 import os
 import sys
 
@@ -33,6 +42,24 @@ except ImportError:  # pragma: no cover - 仅 launch 外调用时触发
 
 class AssetPathError(RuntimeError):
     """资产路径无法解析到已存在的文件。"""
+
+
+# 部署根 site-nav-assets.json：OTA 切换 current 前由 HostUpdater 固化。
+SITE_RECORD_NAME = 'site-nav-assets.json'
+
+# 站点自有资产在发布树里的位置。第 3、4 级要成组读取四个字段，判定
+# “至少一个绝对路径存在即视为站点部署”，因此这里固定发布树内的相对路径；
+# 名称与 deploy/run-nav.sh、两个 launch 文件的资产名保持一致。
+SITE_ASSETS = (
+    ('map_yaml', ('Master', 'ROS', 'config', 'localization_params.yaml'),
+     'map_server.ros__parameters.yaml_filename'),
+    ('keepout_yaml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'filter_mask_server.ros__parameters.yaml_filename'),
+    ('bt_to_pose_xml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml'),
+    ('bt_through_poses_xml', ('Master', 'ROS', 'nav2', 'nav2_params_20261120.yaml'),
+     'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml'),
+)
 
 
 def read_param(params_file, dotted_key):
@@ -56,8 +83,13 @@ def read_param(params_file, dotted_key):
     return '' if node is None else str(node).strip()
 
 
-def resolve_asset(name, explicit, params_file, dotted_key, default_path):
-    """按三级优先级解析单个资产路径，返回已存在的绝对路径。"""
+def resolve_asset(name, explicit, params_file, dotted_key, default_path, base_dir=''):
+    """按五级优先级解析单个资产路径，返回已存在的绝对路径。
+
+    第 3、4 级需要部署根 base_dir（current / previous 所在目录）；为空时跳过，
+    等价于只在本次发布树内解析。第 4 级只在 params 文件位于发布树内时启用：站点
+    自己指定了树外 params 文件时，不该再用上一发布树的记录覆盖它。
+    """
     explicit = (explicit or '').strip()
     if explicit:
         return _require(name, '显式覆盖（环境变量 / launch 参数）', _expand(explicit))
@@ -69,7 +101,71 @@ def resolve_asset(name, explicit, params_file, dotted_key, default_path):
         if os.path.isabs(path):
             return _require(name, f'{params_file}:{dotted_key}', path)
 
+    if base_dir:
+        recorded = _read_site_record(base_dir)
+        if recorded.get(name):
+            return _require(name, os.path.join(base_dir, SITE_RECORD_NAME),
+                            _expand(recorded[name]))
+
+        if _in_release_tree(params_file, base_dir):
+            inherited = _previous_site_assets(base_dir)
+            if inherited:
+                missing = [key for key in sorted(inherited) if not os.path.isfile(inherited[key])]
+                if missing:
+                    details = '、'.join(f'{key} = {inherited[key]}' for key in missing)
+                    raise AssetPathError(
+                        f'站点导航资产缺失：{details}'
+                        f'（来源：{os.path.join(base_dir, "previous")}，上一发布树记录）')
+                if inherited.get(name):
+                    return inherited[name]
+
     return _require(name, '发布树内置默认值', _expand(default_path))
+
+
+def _read_site_record(base_dir):
+    """读取部署根固化的站点资产记录（OTA 切换 current 前写入），缺失时返回空字典。"""
+    record_path = os.path.join(base_dir, SITE_RECORD_NAME)
+    if not os.path.isfile(record_path):
+        return {}
+    try:
+        with open(record_path, 'r', encoding='utf-8') as handle:
+            data = json.load(handle) or {}
+    except OSError as exc:
+        raise AssetPathError(f'无法读取站点资产记录：{record_path}（{exc}）') from exc
+    except ValueError as exc:
+        raise AssetPathError(f'站点资产记录不是合法 JSON：{record_path}（{exc}）') from exc
+    if not isinstance(data, dict):
+        raise AssetPathError(f'站点资产记录应为 JSON 对象：{record_path}')
+    return {str(key): str(value) for key, value in data.items() if value}
+
+
+def _in_release_tree(params_file, base_dir):
+    """params 文件是否位于部署根下的发布树内。"""
+    if not params_file:
+        return False
+    root = os.path.realpath(base_dir)
+    path = os.path.realpath(params_file)
+    return path.startswith(root + os.sep) and 'Master' in path.split(os.sep)
+
+
+def _previous_site_assets(base_dir):
+    """读上一发布树 in-tree params 里记录的站点自有绝对路径。
+
+    previous 软链由 OTA 切换 current 时维护，指向刚被替换掉的那棵发布树。首次带
+    固化能力的升级靠它把站点资产接过来；四种资产成组读取，便于整体判定缺失。
+    """
+    tree = os.path.join(base_dir, 'previous')
+    if not os.path.isdir(tree):
+        return {}
+    recorded = {}
+    for name, relative, dotted_key in SITE_ASSETS:
+        params_file = os.path.join(tree, *relative)
+        if not os.path.isfile(params_file):
+            continue
+        path = _expand(read_param(params_file, dotted_key))
+        if path and os.path.isabs(path):
+            recorded[name] = path
+    return recorded
 
 
 def _expand(value):
@@ -85,10 +181,11 @@ def _require(name, source, path):
 if Substitution is not None:
 
     class AssetPathSubstitution(Substitution):
-        """把三级优先级延迟到 launch 运行期执行。
+        """把五级优先级延迟到 launch 运行期执行。
 
         params_file 的取值只有在 launch 时才确定（可能来自命令行覆盖），
-        因此不能在 import 阶段解析。
+        因此不能在 import 阶段解析。第 3、4 级需要的部署根取 run-nav.sh 导出的
+        IIR_BASE_DIR；未导出时只在本发布树内解析。
         """
 
         def __init__(self, name, argument, params_argument, dotted_key, default_path):
@@ -108,22 +205,26 @@ if Substitution is not None:
             params_file = perform_substitutions(
                 context, [LaunchConfiguration(self._params_argument)]).strip()
             return resolve_asset(self._name, explicit, params_file,
-                                 self._dotted_key, self._default_path)
+                                 self._dotted_key, self._default_path,
+                                 os.environ.get('IIR_BASE_DIR', '').strip())
 
 
 def main(argv=None):
     """供 run-nav.sh 调用：打印解析出的绝对路径，失败时非零退出。"""
     parser = argparse.ArgumentParser(
-        description='按三级优先级解析一个 Nav2 资产路径（地图 / 禁行掩膜 / 行为树）。')
+        description='按五级优先级解析一个 Nav2 资产路径（地图 / 禁行掩膜 / 行为树）。')
     parser.add_argument('--name', required=True, help='日志里的资产名称')
     parser.add_argument('--explicit', default='', help='显式覆盖值，空表示未覆盖')
     parser.add_argument('--key', required=True, help='params YAML 中的点号键')
     parser.add_argument('--default', required=True, help='发布树内置默认路径')
     parser.add_argument('--params', required=True, help='要读取的 params YAML')
+    parser.add_argument('--base-dir', default='',
+                        help='部署根（含 current / previous / site-nav-assets.json）')
     args = parser.parse_args(argv)
 
     try:
-        path = resolve_asset(args.name, args.explicit, args.params, args.key, args.default)
+        path = resolve_asset(args.name, args.explicit, args.params, args.key,
+                             args.default, args.base_dir)
     except AssetPathError as exc:
         print(exc, file=sys.stderr)
         return 2
