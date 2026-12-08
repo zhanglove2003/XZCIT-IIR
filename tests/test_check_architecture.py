@@ -199,10 +199,30 @@ def test_r3_rust_raw_macro_in_production(tmp_path: Path) -> None:
     _assert_hit(run_gate(root), "R3")
 
 
-def test_r3_python_raw_print_in_production(tmp_path: Path) -> None:
+@pytest.mark.parametrize('relative', [
+    'Master/Gateway/app/app.py',
+    'Master/BLE/app/scripts/provision.py',
+    'Master/OTA/app/asr.py',
+    'Master/iir_common/logging.py',
+])
+@pytest.mark.parametrize('code', ['print("d")\n', 'import builtins\nbuiltins.print("d")\n'])
+def test_r3_python_raw_print_in_production(tmp_path: Path, relative: str, code: str) -> None:
     root = make_repo(tmp_path)
-    inject(root, "Master/Gateway/app/app.py", "print(\"d\")\n")
+    inject(root, relative, code)
     _assert_hit(run_gate(root), "R3")
+
+
+def test_r3_python_only_checks_calls_and_leaves_cli_stdout_available(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/OTA/app/messages.py',
+           '"""A docstring containing print(x)."""\n'
+           'example = "print(x)"\n'
+           '# comment\u2028print("still a comment")\n'
+           'logger.debug(example)\n')
+    inject(root, 'Master/iir_common/messages.py', 'separator = "one\u2028two"\n')
+    inject(root, 'Master/ROS/ros2_ws/src/opi_robot/scripts/diagnose.py', 'print("ready")\n')
+    inject(root, 'Master/ROS/ros2_ws/src/iir_interaction/iir_interaction/asr.py', 'print("event")\n')
+    _assert_clean(run_gate(root))
 
 
 def test_r3_comment_cfg_test_and_pprint_are_clean(tmp_path: Path) -> None:

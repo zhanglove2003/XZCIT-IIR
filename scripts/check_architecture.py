@@ -11,8 +11,9 @@ Rules / 规则:
   R1  Retired subsystems must not be resurrected (retired paths/globs).
   R2  Test hygiene: deploy/test only test files; no host-specific paths in tests.
   R3  Logging discipline: no raw eprintln!/println! in Web-Next Rust production
-      (excluding #[cfg(test)] and logging.rs); no raw print( in Gateway/OTA/ROS
-      production (allowlist: opi_robot/scripts/, iir_interaction/asr.py).
+      (excluding #[cfg(test)] and logging.rs); no direct print or builtins.print
+      calls in Gateway, OTA, BLE, ROS packages or iir_common. The opi_robot CLI
+      scripts and the interaction ASR adapter keep their output contracts.
   R4  Module boundary + size ratchet: iir_common must not import Gateway/OTA/BLE;
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
@@ -80,10 +81,14 @@ WEB_JS_MAX_LINES = 800
 # R2 测试文件中禁止的宿主机硬编码路径标记。
 HOST_PATH_MARKERS: tuple[str, ...] = ("/home/", "robot-task-worktrees")
 
-# R3 print allowlist (Python): exact filenames and path prefixes.
-# R3 打印白名单（Python）：精确文件名与前缀。
-PRINT_ALLOW_FILES: frozenset[str] = frozenset({"asr.py"})
-PRINT_ALLOW_PREFIXES: tuple[str, ...] = ("opi_robot/scripts/",)
+# R3 production Python paths and the interaction ASR stdout adapter.
+# R3 Python 生产路径与依赖标准输出的 ASR 适配器。
+PYTHON_LOG_SCOPES = (
+    "Master/Gateway/app/", "Master/OTA/app/", "Master/BLE/app/",
+    "Master/iir_common/", "Master/ROS/ros2_ws/src/",
+)
+ROS_CLI_SCRIPTS = "Master/ROS/ros2_ws/src/opi_robot/scripts/"
+ASR_STDOUT_ADAPTER = "Master/ROS/ros2_ws/src/iir_interaction/iir_interaction/asr.py"
 
 # R3 logging.rs is exempt for Rust.
 # R3 中 Rust 的 logging.rs 豁免。
@@ -139,18 +144,19 @@ class ScanContext:
     root: Path
     source: str
     files: list[str]
-    text_cache: dict[str, list[str] | None] = field(default_factory=dict)
+    text_cache: dict[str, str | None] = field(default_factory=dict)
+
+    def read_text(self, rel: str) -> str | None:
+        if rel not in self.text_cache:
+            try:
+                self.text_cache[rel] = (self.root / rel).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                self.text_cache[rel] = None
+        return self.text_cache[rel]
 
     def read_lines(self, rel: str) -> list[str] | None:
-        if rel in self.text_cache:
-            return self.text_cache[rel]
-        try:
-            data = (self.root / rel).read_text(encoding="utf-8")
-            lines = data.splitlines()
-        except (OSError, UnicodeDecodeError):
-            lines = None
-        self.text_cache[rel] = lines
-        return lines
+        text = self.read_text(rel)
+        return None if text is None else text.splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -427,7 +433,20 @@ def rule_r2_test_hygiene(ctx: ScanContext) -> RuleResult:
 
 
 _EPRINTLN_RE = re.compile(r"(?<![A-Za-z0-9_!])(?:eprintln|println)\s*!")
-_PRINT_RE = re.compile(r"(?<![\w.])print\s*\(")
+
+
+def _is_print_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    target = node.func
+    if isinstance(target, ast.Name):
+        return target.id == "print"
+    return (
+        isinstance(target, ast.Attribute)
+        and target.attr == "print"
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "builtins"
+    )
 
 
 def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
@@ -450,34 +469,23 @@ def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
                 continue
             if _EPRINTLN_RE.search(code):
                 res.violations.append(Violation("R3", rel, i + 1, "raw eprintln!/println! in production"))
-    # Python production print(
+    # Parse source text without treating Unicode separators as Python newlines.
     for rel in ctx.files:
-        if not rel.endswith(".py"):
+        if not rel.endswith(".py") or not rel.startswith(PYTHON_LOG_SCOPES):
             continue
-        in_scope = (
-            rel.startswith("Master/Gateway/app/")
-            or rel.startswith("Master/OTA/app/")
-            or rel.startswith("Master/ROS/ros2_ws/src/")
-        )
-        if not in_scope:
+        if _is_test_file(rel) or rel.startswith(ROS_CLI_SCRIPTS) or rel == ASR_STDOUT_ADAPTER:
             continue
-        if _is_test_file(rel):
-            continue
-        if "/test/" in rel or "/tests/" in rel or "/scripts/" in rel:
-            continue
-        if _basename(rel) in PRINT_ALLOW_FILES:
-            continue
-        if any(rel.startswith("Master/ROS/ros2_ws/src/" + p) for p in PRINT_ALLOW_PREFIXES):
-            continue
-        lines = ctx.read_lines(rel)
-        if lines is None:
+        text = ctx.read_text(rel)
+        if text is None:
             res.errors.append(RuleError("R3", f"cannot read {rel}"))
             continue
-        for i, line in enumerate(lines, start=1):
-            if line.lstrip().startswith("#"):
-                continue
-            if _PRINT_RE.search(line):
-                res.violations.append(Violation("R3", rel, i, "raw print( in production"))
+        try:
+            tree = ast.parse(text, filename=rel)
+        except SyntaxError as exc:
+            res.errors.append(RuleError("R3", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
+            continue
+        for lineno in sorted({node.lineno for node in ast.walk(tree) if _is_print_call(node)}):
+            res.violations.append(Violation("R3", rel, lineno, "raw print call in production"))
     return res
 
 
@@ -513,12 +521,12 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
     for rel in ctx.files:
         if not (rel.startswith("Master/iir_common/") and rel.endswith(".py")):
             continue
-        lines = ctx.read_lines(rel)
-        if lines is None:
+        text = ctx.read_text(rel)
+        if text is None:
             res.errors.append(RuleError("R4", f"cannot read {rel}"))
             continue
         try:
-            tree = ast.parse("\n".join(lines), filename=rel)
+            tree = ast.parse(text, filename=rel)
         except SyntaxError as exc:
             res.errors.append(RuleError("R4", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
             continue
