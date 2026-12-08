@@ -173,6 +173,67 @@ def _read_site_assets(tree: Path) -> dict:
     return recorded
 
 
+_SITE_SNAPSHOT_NAME = 'site-nav-assets.json.previous'
+
+
+def _snapshot_site_assets(root: Path) -> None:
+    """Snapshot ``site-nav-assets.json`` before an upgrade overwrites it.
+    覆写 site-nav-assets.json 之前先对它的原状拍快照。
+
+    The snapshot is written atomically next to the record and keeps the exact
+    original text plus whether the record existed at all, so ``rollback`` can put
+    the board back into the state it was running before the failed upgrade.
+    快照原子落盘在记录旁边，保存原始文本，并记录升级前是否存在该文件，回滚因此
+    能把板端恢复到失败升级之前的状态。
+    """
+    record_path = root / _SITE_RECORD_NAME
+    snapshot = root / _SITE_SNAPSHOT_NAME
+    if record_path.is_file():
+        try:
+            raw = record_path.read_text(encoding='utf-8')
+        except OSError as exc:
+            raise ValueError(f'site nav asset record is unreadable: {record_path} ({exc})')
+        payload = {'present': True, 'raw': raw}
+    else:
+        payload = {'present': False}
+    temp = snapshot.with_name(snapshot.name + '.new')
+    temp.write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
+    os.replace(temp, snapshot)
+
+
+def _restore_site_assets(root: Path) -> bool:
+    """Restore ``site-nav-assets.json`` from the pre-upgrade snapshot.
+    按升级前快照恢复 site-nav-assets.json。
+
+    Returns True when a snapshot was found and applied. A snapshot that recorded
+    no record removes the one this upgrade wrote; a snapshot holding the original
+    text restores it byte for byte.
+    找到并应用了快照时返回 True：快照记的是“升级前不存在”就删掉本次写入的记录，
+    记的是原文就逐字节恢复。
+    """
+    snapshot = root / _SITE_SNAPSHOT_NAME
+    if not snapshot.is_file():
+        return False
+    try:
+        payload = json.loads(snapshot.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        # 回滚是恢复路径：快照坏了不能把回滚本身也弄崩，保持记录现状。
+        return False
+    if not isinstance(payload, dict) or 'present' not in payload:
+        return False
+    record_path = root / _SITE_RECORD_NAME
+    if payload.get('present'):
+        raw = payload.get('raw')
+        if not isinstance(raw, str):
+            return False
+        temp = record_path.with_name(record_path.name + '.new')
+        temp.write_text(raw, encoding='utf-8')
+        os.replace(temp, record_path)
+        return True
+    record_path.unlink(missing_ok=True)
+    return True
+
+
 def _persist_site_assets(root: Path, incoming: Path,
                          outgoing: Path | None = None) -> None:
     """Freeze the site's nav assets into ``root`` before ``current`` is switched.
@@ -222,6 +283,10 @@ def _persist_site_assets(root: Path, incoming: Path,
         details = '、'.join(f'{name} = {merged[name]}' for name in missing)
         raise ValueError(
             f'site nav assets missing, refusing to switch current: {details}')
+    # 覆写之前留快照：apply 内的自动回滚与之后的显式 rollback() 都靠它恢复。
+    # Snapshot before overwriting so both the automatic and explicit rollback can
+    # put the record back to the state the board was running.
+    _snapshot_site_assets(root)
     temp = record_path.with_name(record_path.name + '.new')
     temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
                     encoding='utf-8')
@@ -334,6 +399,8 @@ class HostUpdater:
                 # 首次安装没有可恢复的上一发布。删除 current，让服务失败关闭，
                 # 而不是继续运行失败版本。
                 current.unlink(missing_ok=True)
+                # 首次安装失败：把本次新建的 site-nav-assets.json 一并撤销。
+                _restore_site_assets(self.root)
                 rollback = {'success': False,
                             'message': 'no previous release; current removed'}
             else:
@@ -352,6 +419,8 @@ class HostUpdater:
             return {'success': False, 'message': 'no previous release'}
         target = Path(os.readlink(previous))
         _atomic_link(current, target)
+        # 重启之前先恢复升级前的记录，避免旧服务解析到失败版本的禁行掩膜。
+        _restore_site_assets(self.root)
         restarted = self.restart()
         return {'success': restarted and self.health_check(), 'version': target.name}
 

@@ -20,6 +20,32 @@ from fakes import MockFlasherBackend
 ROOT = Path(__file__).resolve().parents[3]
 ASSET_CLI = ROOT / 'Master/ROS/nav2/nav2_asset_paths.py'
 
+_ASSET_KEYS = {
+    'map_yaml': 'map_server.ros__parameters.yaml_filename',
+    'keepout_yaml': 'filter_mask_server.ros__parameters.yaml_filename',
+    'bt_to_pose_xml': 'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml',
+    'bt_through_poses_xml':
+        'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml',
+}
+_LOCALIZATION_PARAMS = 'Master/ROS/config/localization_params.yaml'
+_NAV2_PARAMS = 'Master/ROS/nav2/nav2_params_20261120.yaml'
+
+
+def _resolve(root, name):
+    """Resolve one nav asset for ``root`` with the real resolver CLI.
+    用真实解析器 CLI 解析 current 树里的某个资产。
+    """
+    relative = _LOCALIZATION_PARAMS if name == 'map_yaml' else _NAV2_PARAMS
+    params = root / 'current' / relative
+    result = subprocess.run(
+        [sys.executable, str(ASSET_CLI), '--name', name, '--params', str(params),
+         '--key', _ASSET_KEYS[name], '--default', str(params),
+         '--base-dir', str(root)],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -229,6 +255,102 @@ def test_host_updater_keeps_a_stock_install_free_of_site_assets(tmp_path):
     updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
     assert updater.apply(bundle, version='1.2.0')['success']
     assert not (root / 'site-nav-assets.json').exists()
+
+
+def test_host_updater_restores_the_site_record_on_rollback(tmp_path):
+    """A failed upgrade restores the pre-upgrade record before restarting.
+    升级失败自动回滚时，必须先把 site-nav-assets.json 恢复到升级前状态再重启。
+
+    否则重启后的旧服务会解析到失败版本的禁行掩膜。
+    """
+    root = tmp_path / 'iir'
+    old = _site_assets(tmp_path)
+    _seed_site_release(root, old, version='1.2.0')
+    (root / 'current').unlink()
+    _seed_site_release(root, version='1.3.0')
+    (root / 'previous').symlink_to(Path('releases') / '1.2.0')
+    record = root / 'site-nav-assets.json'
+    # 刻意用与写入格式不同的排版，验证逐字节恢复。
+    original = json.dumps(old, indent=4) + '\n'
+    record.write_text(original, encoding='utf-8')
+
+    fresh = tmp_path / 'site-v2'
+    fresh.mkdir()
+    updated = {name: str(fresh / Path(value).name) for name, value in old.items()}
+    bundle = _params_bundle(tmp_path, 'host-v2.tar.gz', site_assets=updated)
+
+    observed = []
+
+    def restart():
+        observed.append(record.read_text(encoding='utf-8') if record.is_file() else None)
+        return True
+
+    verdicts = iter([False, True])
+    updater = HostUpdater(root, restart=restart, health_check=lambda: next(verdicts, True))
+
+    result = updater.apply(bundle, version='1.4.0')
+
+    assert result['success'] is False
+    assert result['rolled_back'] is True
+    assert (root / 'current').resolve() == (root / 'releases' / '1.3.0').resolve()
+    assert record.read_text(encoding='utf-8') == original, '回滚没有恢复升级前的记录'
+    assert observed[-1] == original, 'restart() 被调用时记录还没恢复'
+    assert observed[0] != original, '升级期间记录应已是新版本掩膜'
+    assert _resolve(root, 'keepout_yaml') == old['keepout_yaml'], \
+        '回滚后导航解析到了失败版本的禁行掩膜'
+
+
+def test_host_updater_drops_the_record_its_failed_upgrade_created(tmp_path):
+    """A first upgrade that fails leaves no record behind at all.
+    升级前没有记录时，失败回滚必须删掉本次新建的记录。
+
+    否则下一次升级会沿用失败版本的禁行掩膜。
+    """
+    root = tmp_path / 'iir'
+    old = _site_assets(tmp_path)
+    _seed_site_release(root, old, version='1.2.0')
+    record = root / 'site-nav-assets.json'
+    assert not record.exists()
+
+    fresh = tmp_path / 'site-v2'
+    fresh.mkdir()
+    updated = {name: str(fresh / Path(value).name) for name, value in old.items()}
+    bundle = _params_bundle(tmp_path, 'host-v2.tar.gz', site_assets=updated)
+
+    observed = []
+
+    def restart():
+        observed.append(record.read_text(encoding='utf-8') if record.is_file() else None)
+        return True
+
+    verdicts = iter([False, True])
+    updater = HostUpdater(root, restart=restart, health_check=lambda: next(verdicts, True))
+
+    result = updater.apply(bundle, version='1.4.0')
+
+    assert result['success'] is False
+    assert result['rolled_back'] is True
+    assert (root / 'current').resolve() == (root / 'releases' / '1.2.0').resolve()
+    assert not record.exists(), '回滚后仍留着失败升级写入的 site-nav-assets.json'
+    assert observed[-1] is None, 'restart() 被调用时记录还没被删除'
+    assert _resolve(root, 'keepout_yaml') == old['keepout_yaml']
+
+
+def test_host_updater_removes_the_record_when_a_first_install_fails(tmp_path):
+    """A failed first install removes current and the record it wrote.
+    首次安装失败时同时删掉 current 与本次写入的记录。
+    """
+    root = tmp_path / 'iir'
+    assets = _site_assets(tmp_path)
+    bundle = _params_bundle(tmp_path, 'host.tar.gz', site_assets=assets)
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: False)
+
+    result = updater.apply(bundle, version='1.0.0')
+
+    assert result['success'] is False
+    assert result['rolled_back'] is False
+    assert not (root / 'current').exists()
+    assert not (root / 'site-nav-assets.json').exists(), '失败的首装留下了记录'
 
 
 def test_host_updater_refuses_a_site_with_a_missing_nav_asset(tmp_path):
