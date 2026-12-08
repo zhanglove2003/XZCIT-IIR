@@ -12,13 +12,11 @@
   var F = {
     STATUS:   1 << 0,  // 新 {t:"status"} 快照（概览 HUD 文本）
     RADAR:    1 << 1,  // 新 {t:"scan"} 点云帧
-    MAPTEX:   1 << 2,  // 新 {t:"map"} 栅格帧（仅此时重建 Offscreen 纹理）
     POSE:     1 << 3,  // 新 {t:"pose"} 位姿（仅重绘机器人箭头与航点层）
     IMG:      1 << 4,  // 新 {t:"img"} 相机帧
     CTRL:     1 << 5,  // 控制页派生文本（许可/巡航/导航/输出）
     LOGS:     1 << 6,  // /api/wslog 数据更新
     ROUTE:    1 << 7,  // 航点草稿或巡航路线变化
-    THEME:    1 << 8,  // 主题切换（栅格纹理按主题重着色）
     CONN:     1 << 9,  // 连接/许可/RTT 状态变化
   };
 
@@ -218,7 +216,6 @@
         seq: f.seq, w: f.w, h: f.h, res: f.res, ox: f.ox, oy: f.oy,
         d: f.d, age: f.age, t: performance.now(),
       };
-      dirty |= F.MAPTEX;
       // 后端把位姿和栅格塞在同一帧里（ws_video.rs 地图帧带 pose/pose_age）：
       // 顺手采纳，首帧地图到达时箭头不必再空等到下一个独立 pose 帧。
       setPose(f);

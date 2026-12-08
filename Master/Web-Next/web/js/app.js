@@ -214,9 +214,10 @@
 
   var THEME_KEY = 'c50c-color-scheme';
   var themeMeta = document.querySelector('meta[name="color-scheme"]');
+  var darkPreference = window.matchMedia('(prefers-color-scheme: dark)');
 
   function systemScheme() {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return darkPreference.matches ? 'dark' : 'light';
   }
 
   function renderedScheme() {
@@ -224,21 +225,17 @@
     return (c === 'light dark') ? systemScheme() : c;
   }
 
-  function applyTheme(value) {
-    themeMeta.content = value;
-    Store.mark(F.THEME);
-  }
-
   function bindTheme() {
     $('theme-toggle').addEventListener('click', function () {
       // 目标 = 当前「渲染值」的反面；与系统一致时不落存储（可被系统拉回）
       var target = renderedScheme() === 'dark' ? 'light' : 'dark';
       var apply = function () {
+        var followSystem = target === systemScheme();
         try {
-          if (target === systemScheme()) localStorage.removeItem(THEME_KEY);
+          if (followSystem) localStorage.removeItem(THEME_KEY);
           else localStorage.setItem(THEME_KEY, target);
         } catch (e) { /* 存储被禁仍即时生效 */ }
-        applyTheme(target === systemScheme() ? 'light dark' : target);
+        themeMeta.content = followSystem ? 'light dark' : target;
       };
       // 同路由 swap：隐藏页签回调被推迟会导致 meta color-scheme 与渲染脱节
       if (document.startViewTransition && !document.hidden) document.startViewTransition(apply);
@@ -246,7 +243,8 @@
     });
     // 其他标签页改动时同步
     window.addEventListener('storage', function (e) {
-      if (e.key === THEME_KEY) applyTheme(e.newValue || 'light dark');
+      if (e.key !== THEME_KEY) return;
+      themeMeta.content = e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'light dark';
     });
   }
 
@@ -370,7 +368,6 @@
       }
       if (pane) pane.hidden = !active;
     });
-    if (name === 'map') Store.mark(F.MAPTEX);
     syncSubModuleTimers();
     C.Spotlight.refresh();
   }
@@ -564,10 +561,10 @@
     A.Status.bind();
 
     Scheduler.frame(A.Status.camFrame);
-    Scheduler.frame(C.Radar.create($('radar'), ['control']).frame);
+    Scheduler.frame(C.Radar.create($('radar'), ['control'], renderedScheme).frame);
     Scheduler.frame(A.Status.watchPose);
     Scheduler.frame(A.NavMap.watchMap);
-    C.MapView.init($('map'));
+    C.MapView.init($('map'), renderedScheme);
     Scheduler.frame(C.MapView.frame);
 
     Scheduler.task(F.STATUS, A.Status.renderOverview);

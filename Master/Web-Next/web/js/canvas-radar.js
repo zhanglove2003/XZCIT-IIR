@@ -39,20 +39,13 @@
     bucketSeen.fill(0);
   }
 
-  /** 解析当前生效主题（meta 为 light dark 时跟随系统） */
-  function isDark() {
-    var content = document.querySelector('meta[name="color-scheme"]').content;
-    if (content === 'dark') return true;
-    if (content === 'light') return false;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  }
-
   /**
    * 创建一个雷达画布实例。
    * @param canvas 画布元素
    * @param pages  仅在这些路由页活跃时绘制
+   * @param getScheme Returns the shell's effective color scheme / 返回 shell 当前生效的主题。
    */
-  function create(canvas, pages) {
+  function create(canvas, pages, getScheme) {
     var rect = { w: 0, h: 0, dpr: 1 };
     var ctx = canvas.getContext('2d');
     var lastIngestT = -1;
@@ -87,7 +80,7 @@
     function draw(now) {
       var w = rect.w, h = rect.h, dpr = rect.dpr;
       if (!w || !h) return;
-      var dark = isDark();
+      var dark = getScheme() === 'dark';
       var cx = w / 2, cy = h / 2;
       var Rpx = Math.min(cx, cy) - 16;
       if (Rpx <= 10) return;
