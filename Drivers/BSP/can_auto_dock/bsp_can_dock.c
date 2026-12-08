@@ -26,6 +26,15 @@
 #define DOCK_OFFLINE_MS        1000u
 #define DOCK_TARGET_DEBOUNCE_MS 150u
 
+typedef struct {
+    int16_t charging_current_ma;
+    uint8_t red_count;
+    uint8_t ir_mask;
+    bool charging;
+    float target_vx_mps;
+    float target_vz_rad_s;
+} DockStatusFrame;
+
 /* Single global auto-dock state shared by the CAN1 IRQ and the 100 Hz control task.
  * 由 CAN1 接收中断与 100 Hz 控制任务共享的唯一全局自动回充状态。 */
 static BSP_CanDock_State s_dock_state;
@@ -59,55 +68,100 @@ static float dock_ir_target_vx(int16_t vx_mm_s, int16_t wz_mrad_s)
         : (float)vx_mm_s / 1000.0f;
 }
 
-/* Apply a 0x182 status frame to the global state. Called from CAN1 RX0 IRQ.
- * 将 0x182 状态帧写入全局状态；由 CAN1 RX0 接收中断调用。
- * 对同在红外引导中的微调目标抖动做 150 ms 去抖；接触充电与红外丢失 0 ms 立即生效。 */
+static DockStatusFrame dock_decode_status(const uint8_t data[8])
+{
+    const int16_t raw_vx = (int16_t)(((uint16_t)data[0] << 8u) | (uint16_t)data[1]);
+    const int16_t raw_vz = (int16_t)(((uint16_t)data[4] << 8u) | (uint16_t)data[5]);
+
+    /* Preserve the dock controller's 30 mA scaling and raw 128 boundary.
+     * 保留充电桩控制器的 30 mA 比例及原始值 128 的边界行为。 */
+    const int16_t current_ma = (data[7] > 128u)
+        ? (int16_t)(-(int32_t)(256u - data[7]) * 30)
+        : (int16_t)((int32_t)data[7] * 30);
+    const bool charging = (data[6] & 0x01u) != 0u || current_ma >= 1000;
+    const uint32_t ir_bits = ((uint32_t)data[6] >> 2u) & 0x0fu;
+    const uint32_t count = (ir_bits & 1u) + ((ir_bits >> 1u) & 1u)
+        + ((ir_bits >> 2u) & 1u) + ((ir_bits >> 3u) & 1u);
+    const bool has_target = count != 0u && !charging;
+
+    return (DockStatusFrame){
+        .charging_current_ma = current_ma,
+        .red_count = (uint8_t)count,
+        .ir_mask = (uint8_t)(ir_bits | (count << 4u)),
+        .charging = charging,
+        .target_vx_mps = has_target ? dock_ir_target_vx(raw_vx, raw_vz) : 0.0f,
+        .target_vz_rad_s = has_target ? (float)raw_vz / 1000.0f : 0.0f,
+    };
+}
+
+static void dock_update_telemetry(BSP_CanDock_State *state, const DockStatusFrame *frame)
+{
+    state->red_state = frame->red_count;
+    state->ir_mask = frame->ir_mask;
+    state->charging_current_ma = frame->charging_current_ma;
+}
+
+static void dock_apply_decoded_status(BSP_CanDock_State *state, const DockStatusFrame *frame)
+{
+    const bool ir_present_changed = (frame->red_count != 0u) != (state->red_state != 0u);
+    if (frame->target_vx_mps != state->red_vx_mps || frame->target_vz_rad_s != state->red_vz_rad_s ||
+        ir_present_changed || frame->charging != state->charging) {
+        state->target_generation++;
+        /* Only an active auto-dock session may latch the revoked gate on target changes.
+         * 仅激活中的自动回充会话可因红外目标跳变锁存运动撤销门。 */
+        if (state->allow_recharge && state->permission_valid) {
+            state->motion_revoked = true;
+        }
+        state->permission_valid = false;
+    }
+
+    state->charging = frame->charging;
+    dock_update_telemetry(state, frame);
+    state->red_vx_mps = frame->target_vx_mps;
+    state->red_vz_rad_s = frame->target_vz_rad_s;
+    if (frame->red_count != 0u && !frame->charging) {
+        /* Hand off from host pre-dock approach to infrared guidance.
+         * 将上位机预对接阶段移交给红外引导。 */
+        state->nav_walk = false;
+    }
+}
+
+/* Debounce alignment adjustments for 150 ms. Apply charging and IR loss immediately.
+ * 对红外引导中的目标微调做 150 ms 去抖，接触充电与红外丢失立即生效。 */
+static bool dock_target_pending(const DockStatusFrame *frame, uint32_t now_ms)
+{
+    if (s_dock_state.red_state == 0u || s_dock_state.charging ||
+        frame->red_count == 0u || frame->charging ||
+        (frame->target_vx_mps == s_dock_state.red_vx_mps &&
+         frame->target_vz_rad_s == s_dock_state.red_vz_rad_s)) {
+        s_pending_active = false;
+        return false;
+    }
+
+    if (!s_pending_active || frame->target_vx_mps != s_pending_vx || frame->target_vz_rad_s != s_pending_vz) {
+        s_pending_active = true;
+        s_pending_vx = frame->target_vx_mps;
+        s_pending_vz = frame->target_vz_rad_s;
+        s_pending_since_ms = now_ms;
+    }
+    s_pending_active = (uint32_t)(now_ms - s_pending_since_ms) < DOCK_TARGET_DEBOUNCE_MS;
+    return s_pending_active;
+}
+
+/* Apply a 0x182 status frame to the global state from CAN1 RX0 IRQ.
+ * 由 CAN1 RX0 接收中断将 0x182 状态帧写入全局状态。 */
 void BSP_CanDock_ApplyStatusFrame(const uint8_t data[8], uint32_t now_ms)
 {
-    if (data != NULL && s_dock_state.red_state != 0u && !s_dock_state.charging) {
-        const int16_t raw_vx = (int16_t)(((uint16_t)data[0] << 8u) | (uint16_t)data[1]);
-        const int16_t raw_vz = (int16_t)(((uint16_t)data[4] << 8u) | (uint16_t)data[5]);
-        const int16_t chg_ma = (data[7] > 128u)
-            ? (int16_t)(-(int32_t)(256u - data[7]) * 30)
-            : (int16_t)((int32_t)data[7] * 30);
-        const uint8_t sb = data[6];
-        const bool chg = (((sb & 0x01u) != 0u) || (chg_ma >= 1000));
-        const uint8_t r_a = (uint8_t)((sb >> 2u) & 0x01u);
-        const uint8_t r_b = (uint8_t)((sb >> 3u) & 0x01u);
-        const uint8_t l_b = (uint8_t)((sb >> 4u) & 0x01u);
-        const uint8_t l_a = (uint8_t)((sb >> 5u) & 0x01u);
-        const uint8_t red_sum = (uint8_t)(r_a + r_b + l_b + l_a);
-        const float tvx = dock_ir_target_vx(raw_vx, raw_vz);
-        const float tvz = (float)raw_vz / 1000.0f;
-        if (!chg && red_sum != 0u) {
-            if (tvx == s_dock_state.red_vx_mps && tvz == s_dock_state.red_vz_rad_s) {
-                s_pending_active = false;
-            } else {
-                if (!s_pending_active || tvx != s_pending_vx || tvz != s_pending_vz) {
-                    s_pending_active = true;
-                    s_pending_vx = tvx;
-                    s_pending_vz = tvz;
-                    s_pending_since_ms = now_ms;
-                }
-                if ((uint32_t)(now_ms - s_pending_since_ms) < DOCK_TARGET_DEBOUNCE_MS) {
-                    s_dock_state.red_state = red_sum;
-                    s_dock_state.ir_mask = (uint8_t)((r_a << 0u) | (r_b << 1u) | (l_b << 2u) |
-                                                     (l_a << 3u) | ((red_sum & 0x07u) << 4u));
-                    s_dock_state.charging_current_ma = chg_ma;
-                    s_dock_state.hw_present = true;
-                    s_last_182_ms = now_ms;
-                    return;
-                }
-                s_pending_active = false;
-            }
+    if (data != NULL) {
+        const DockStatusFrame frame = dock_decode_status(data);
+        if (dock_target_pending(&frame, now_ms)) {
+            dock_update_telemetry(&s_dock_state, &frame);
         } else {
-            s_pending_active = false;
+            dock_apply_decoded_status(&s_dock_state, &frame);
         }
     } else {
         s_pending_active = false;
     }
-
-    BSP_CanDock_ParseFrame182(data, &s_dock_state);
     s_dock_state.hw_present = true;
     s_last_182_ms = now_ms;
 }
@@ -130,54 +184,8 @@ void BSP_CanDock_ParseFrame182(const uint8_t data[8], BSP_CanDock_State *io_stat
         return;
     }
 
-    const int16_t raw_vx = (int16_t)(((uint16_t)data[0] << 8u) | (uint16_t)data[1]);
-    const int16_t raw_vz = (int16_t)(((uint16_t)data[4] << 8u) | (uint16_t)data[5]);
-
-    /* Decode signed 8-bit charging current scaled at 30 mA per LSB (matching auto_recharge.c).
-     * 按照 WHEELTEC 协议解码 30 mA/LSB 的有符号充电电流；>= 1000 mA 同样判定为已上桩充电。 */
-    const int16_t chg_ma = (data[7] > 128u)
-        ? (int16_t)(-(int32_t)(256u - data[7]) * 30)
-        : (int16_t)((int32_t)data[7] * 30);
-
-    const uint8_t status_byte = data[6];
-    const uint8_t charging = (uint8_t)(((status_byte & 0x01u) != 0u) || (chg_ma >= 1000));
-    const uint8_t r_a = (uint8_t)((status_byte >> 2u) & 0x01u);
-    const uint8_t r_b = (uint8_t)((status_byte >> 3u) & 0x01u);
-    const uint8_t l_b = (uint8_t)((status_byte >> 4u) & 0x01u);
-    const uint8_t l_a = (uint8_t)((status_byte >> 5u) & 0x01u);
-    const uint8_t red_sum = (uint8_t)(r_a + r_b + l_b + l_a);
-    const float target_vx = (red_sum == 0u || charging != 0u) ? 0.0f
-        : dock_ir_target_vx(raw_vx, raw_vz);
-    const float target_vz = (red_sum == 0u || charging != 0u) ? 0.0f : (float)raw_vz / 1000.0f;
-    const bool ir_present_changed = ((red_sum != 0u) != (io_state->red_state != 0u));
-    if (target_vx != io_state->red_vx_mps || target_vz != io_state->red_vz_rad_s ||
-        ir_present_changed || (charging != 0u) != io_state->charging) {
-        io_state->target_generation++;
-        /* Only an active auto-dock session may latch the revoked gate on target changes.
-         * 仅激活中的自动回充会话可因红外目标跳变锁存运动撤销门。 */
-        if (io_state->allow_recharge && io_state->permission_valid) {
-            io_state->motion_revoked = true;
-        }
-        io_state->permission_valid = false;
-    }
-
-    io_state->charging = (charging != 0u);
-    io_state->red_state = red_sum;
-    io_state->ir_mask = (uint8_t)((r_a << 0u) | (r_b << 1u) | (l_b << 2u) | (l_a << 3u) |
-                                  ((red_sum & 0x07u) << 4u));
-
-    if (red_sum == 0u || charging != 0u) {
-        io_state->red_vx_mps = 0.0f;
-        io_state->red_vz_rad_s = 0.0f;
-    } else {
-        io_state->red_vx_mps = target_vx;
-        io_state->red_vz_rad_s = target_vz;
-        /* Hand off from host pre-dock approach to precision infrared guidance once IR hits.
-         * 一旦检测到有效四路红外对接信号，自动退出上位机巡航接管并移交红外闭环精对接。 */
-        io_state->nav_walk = false;
-    }
-
-    io_state->charging_current_ma = chg_ma;
+    const DockStatusFrame frame = dock_decode_status(data);
+    dock_apply_decoded_status(io_state, &frame);
 }
 
 void BSP_CanDock_ComputeTwist(const BSP_CanDock_State *state,
