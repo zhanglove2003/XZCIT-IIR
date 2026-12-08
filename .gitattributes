@@ -1,0 +1,9 @@
+# Match the repository's LF policy on checkout across platforms.
+# 在各平台检出时遵循仓库的 LF 换行规范。
+* text=auto eol=lf
+
+# Keep vendored SDK and middleware bytes as committed.
+# 按提交内容保留第三方 SDK 和中间件的原始字节。
+/Drivers/CMSIS/** -text !eol
+/Drivers/STM32F4xx_HAL_Driver/** -text !eol
+/Middlewares/Third_Party/** -text !eol

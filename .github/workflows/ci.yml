@@ -66,10 +66,10 @@ jobs:
             Master/ROS/ros2_ws/src/iir_vision_rknn deploy scripts tests
       - name: Run architecture gate (R1-R6)
         run: python3 scripts/check_architecture.py
-      - name: Install pytest for architecture negative tests
+      - name: Install pytest for repository gate tests
         run: python -m pip install --quiet pytest
-      - name: Run architecture gate negative tests
-        run: python -m pytest tests/test_check_architecture.py -q
+      - name: Verify architecture checks and LF checkout policy
+        run: python -m pytest tests/test_check_architecture.py tests/test_checkout_encoding.py -q
 
   # 2) STM32 cross-compilation and size report.
   # 2）STM32 交叉编译与体积报告。
