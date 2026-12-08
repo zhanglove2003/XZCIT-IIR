@@ -1,0 +1,64 @@
+# IIR 架构与所有权
+
+本图以导入快照 `eef6402` 为基线，覆盖 STM32、Orange Pi、Web、Android 和交付链路。仓库只带有这次导入的 Git 历史，历史决策需结合 `AI_EXECUTION_PLAN.md`、现有测试和生产入口核对。
+
+```mermaid
+flowchart LR
+    WEB[浏览器] --> PROXY[Caddy]
+    APP[Android] --> PROXY
+    APP <-->|BLE GATT| BLE[Ble 配网]
+    PROXY --> HUB[Web-Next]
+    PROXY --> GW[巡检 Gateway]
+    PROXY --> OTA[OTA Agent]
+    PROXY --> MEDIA[MediaMTX]
+    OTA -->|loopback HTTP| GW
+    HUB <-->|HTTP 帧与命令| SHIM[ROS Bridge Shim]
+    SHIM <--> DDS[ROS 2 DDS]
+    GW <-->|抓拍与遥测| DDS
+    DDS <--> CHASSIS[c50c_uart3]
+    DDS <--> NAV[Nav2 / EKF]
+    DDS <--> VISION[视觉 / 雷达 / 语音]
+    CHASSIS <-->|UART3| FW[STM32 / FreeRTOS]
+    FW --> BSP[BSP / HAL / 外设]
+    OTA -.->|独立升级路径| FW
+```
+
+## 生产入口与依赖方向
+
+| 模块 | 入口和职责 | 对外契约与内部依赖 |
+|---|---|---|
+| STM32 | `Core/Src/main.c` 装配 HAL 与 FreeRTOS，`App/tasks/` 编排控制、IMU 和遥测 | `App/protocol/`、`safety/`、`kinematics/`、`control/` 为宿主测试可用的 C 逻辑。`Drivers/BSP/` 接设备，电机 BSP 注册控制输出。CMake 与 `C50C_HAL.ioc` 定义构建和板级约束。 |
+| 底盘和 ROS | `run-chassis.sh`、`run-nav.sh`、`run-mapping.sh`、`run-vision.sh`、`run-ros.sh`；ROS 包在 `Master/ROS/ros2_ws/src/` | `c50c_uart3 → c50c_odom`、`iir_vision_rknn → iir_interfaces` 见包清单。`c50c_uart3` 的 motion guard 有一条未声明的可选运行依赖指向 `opi_robot` 的雷达几何，`opi_robot.chassis_status` 则延迟导入底盘帧解析器。其余跨包协作主要经 DDS、Nav2 插件与启动脚本。 |
+| Web-Next | `Master/Web-Next/src/main.rs` 装配 axum REST、WebSocket、静态资源和 `/bridge` | `web/index.html` 装配原生 JS，设计 token 在 `web/styles/tokens.css`。`deploy/ros_bridge_shim.py` 隔离 ROS 运行环境，HTTP 格式见 `Master/Web-Next/deploy/BRIDGE_PROTOCOL.md`。 |
+| 巡检 Gateway | `run-gateway.sh` → `Master/Gateway/app` FastAPI + ROS 或本地后端 | `/api/inspection/*`、`/ws/inspection`、媒体和 `/captures/*` 对应抓拍及归档。独立的本机 `/internal/ota/state` 为 OTA 提供带时间戳的观测，契约见 `Master/Gateway/OTA_STATE.md`。 |
+| OTA Agent | `run-ota-agent.sh` → `Master/OTA/app`，独立 systemd 单元 | `/api/ota/*`、`/ws/ota/*` 管理升级。通过本机 HTTP 获取遥测，分别由板卡、主机和模型后端应用更新。`scripts/build_ota_package.py` 生成清单和载荷，OTA 按清单和部署约束校验。 |
+| BLE 配网 | `run-ble-prov.sh` → `Master/BLE/app`，BlueZ D-Bus 适配器和 NetworkManager | `protocol.py` 与 Android `ble/BleUuids.kt`、`ble/ChunkProcessor.kt` 对应 GATT 和分片契约。独立配网进程只依赖共享 Python 包及系统工具。 |
+| Android | `IirApplication` → `AppContainer` → HTTP/WS、BLE、OTA 客户端 | Compose 界面使用各页面 ViewModel。后端 HTTP 外观由 Caddy 暴露；BLE 为现场首次配网通道。 |
+| 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。 |
+| 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 共享代码向下依赖通用库，业务入口依赖共享代码。不同运行环境通过协议与数据契约协作。 |
+
+## 状态与持久化所有权
+
+| 状态 | 写入权威 | 读取和派生 |
+|---|---|---|
+| 底盘会话、安全门控、执行输出与采样 | 固件 `App/protocol/`、`App/safety/`、`App/tasks/` 与对应 BSP | UART 帧经 `c50c_uart3` 解码发布。上位机运动仲裁/避障与 MCU 最终执行门控属于不同故障域。 |
+| 串口命令仲裁、里程计、导航和电量 | `c50c_uart3` 持有会话与命令来路，`c50c_odom` 提供里程计模型，Nav2/EKF 提供导航定位，`nav_relay.py` 发布导航心跳 | Gateway 与 Web Bridge 是订阅者。OTA 只消费 Gateway 的新鲜度和版本快照。 |
+| 巡检记录与文件 | Gateway `history.py` 管理 JSONL 与有界内存集合，抓拍后端和视觉服务写媒体 | 浏览器和 Android 通过接口读取。 |
+| OTA 应用任务与已激活版本 | OTA `main.py` 的 `OtaState` 管理进程内作业，`backends.py` 管理主机和模型的版本目录、`current`/`previous` 链接与回滚 | Web 和 Android 显示远端进度，Android `OtaCoordinator` 另持有手机中转任务。 |
+| Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。真实和 fake 模式共用媒体状态，目前归在 `fake.rs`。浏览器 `store.js` 持显示层快照。 |
+| 现场运行配置和用户设置 | systemd 读取 `wp5.env`；`prefs.rs` 写入 `robot_prefs.json`，`netcfg.rs` 协调 Web 设置与 Caddy 环境 | 相机桥与 BLE 从磁盘读取偏好。`ensure-site-env.sh` 补齐特定现场变量。浏览器主题与展示偏好在本机存储。 |
+| 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | Android Home、Settings、Control 的 ViewModel 持页面状态。 |
+| 鉴权和可观测性 | `iir_common/auth.py` 提供 Python 管理员 Bearer 策略，Web-Next 自行实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |
+
+## 验证入口
+
+| 范围 | 现有验证 |
+|---|---|
+| 仓库 | `scripts/check_encoding.py`、`scripts/check_architecture.py`，`tests/test_check_architecture.py` 负责门禁负例。 |
+| 固件 | `cmake --preset stm32-diff-release` 交叉构建，`host-test` 预设构建和运行 CTest。UART 跨语言测试由 CTest 把 `proto_bridge_cli` 路径传给 Python。 |
+| ROS | Humble 环境下 `colcon build`、`colcon test` 与 ROS 测试结果基线。电量和心跳等部分测试可脱离 ROS。 |
+| Python | Gateway、OTA、BLE 的 pytest 入口当前进程隔离。完整 OTA 测试依赖 Linux TTY/PTY；部分部署测试也需要 Linux 路径和工具。 |
+| Web | Cargo fmt、clippy、测试、aarch64 musl 构建，浏览器端 `node --test` 加 JS 语法检查。 |
+| Android 与部署 | Android Gradle 构建工作流；Caddy 容器配置和路由验证；部署脚本、设备资产选择、升级与现场守护有 Python 测试。 |
+
+治理批次与待确认边界见 [进度与任务池](progress.md)，已采纳方案见 [架构决策](decisions.md)。
