@@ -32,11 +32,14 @@ class CaptureHistory:
         """
         if not self.path.is_file():
             return
-        with self.path.open('rb') as stream:
+        with self.path.open(encoding='utf-8', errors='surrogateescape') as stream:
             for line in stream:
                 try:
-                    item = json.loads(line.decode('utf-8'))
-                except (UnicodeDecodeError, json.JSONDecodeError):
+                    # Let universal newlines split legacy files while rejecting invalid UTF-8 per line.
+                    # 保留旧文件的通用换行支持，逐行跳过无效 UTF-8。
+                    line.encode('utf-8')
+                    item = json.loads(line)
+                except (UnicodeEncodeError, json.JSONDecodeError):
                     continue
                 if isinstance(item, dict):
                     self._items.append(item)

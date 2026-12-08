@@ -74,10 +74,12 @@ def test_history_keeps_its_own_record_after_append_and_reads(tmp_path):
     assert CaptureHistory(history.path).get('one') == expected
 
 
-def test_reload_and_append_enforce_the_same_recent_window(tmp_path):
+@pytest.mark.parametrize('separator', [b'\n', b'\r\n', b'\r'])
+def test_reload_and_append_enforce_the_same_recent_window(tmp_path, separator):
     path = tmp_path / 'history.jsonl'
-    path.write_bytes(b'{"capture_id":"old"}\r\n{"capture_id":"repeated","version":1}\r\n'
-                     b'{"capture_id":"repeated","version":2}\r\n')
+    path.write_bytes(separator.join((b'{"capture_id":"old"}',
+                                     b'{"capture_id":"repeated","version":1}',
+                                     b'{"capture_id":"repeated","version":2}', b'')))
     history = CaptureHistory(path, max_memory=2)
 
     assert history.recent(0) == []
