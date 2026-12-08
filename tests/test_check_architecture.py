@@ -35,7 +35,6 @@ def make_repo(tmp_path: Path) -> Path:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8", newline="\n")
 
-    write(".github/ros2-test-baseline.txt", "# zero baseline\n# no active entries\n")
     write("deploy/ENV_SCHEMA.md", ENV_TABLE + "| `OPI_WEB_PORT` | Web-Next | `8088` | 否 | 遗留 |\n")
     write(
         "deploy/systemd/iir.target",
@@ -168,7 +167,7 @@ def test_r1_keeps_git_inventory_for_an_untracked_subtree(tmp_path: Path) -> None
 
 
 # ---------------------------------------------------------------------------
-# R2 — test hygiene and zero-baseline / 测试卫生与零基线
+# R2 — test hygiene / 测试卫生
 # ---------------------------------------------------------------------------
 
 def test_r2_non_test_file_in_deploy_test(tmp_path: Path) -> None:
@@ -181,18 +180,6 @@ def test_r2_host_specific_path_in_test(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     host_marker = "/ho" + "me/"
     inject(root, "Master/Gateway/tests/test_x.py", "P = '" + host_marker + "runner/proj'\n")
-    _assert_hit(run_gate(root), "R2")
-
-
-def test_r2_baseline_active_entry(tmp_path: Path) -> None:
-    root = make_repo(tmp_path)
-    inject(root, ".github/ros2-test-baseline.txt", "# header\nsome.pkg::test_case\n")
-    _assert_hit(run_gate(root), "R2")
-
-
-def test_r2_baseline_missing(tmp_path: Path) -> None:
-    root = make_repo(tmp_path)
-    (root / ".github/ros2-test-baseline.txt").unlink()
     _assert_hit(run_gate(root), "R2")
 
 

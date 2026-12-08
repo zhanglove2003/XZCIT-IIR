@@ -96,7 +96,7 @@ set(CPU_FLAGS "-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard")
   * `Master/ROS/ros2_ws/src/c50c_odom/`、`Master/ROS/nav2/`、`Master/ROS/config/`、`Master/ROS/systemd/`：实车验证过的里程计、EKF、Nav2 参数、地图与 systemd 服务单元。
   * `Master/ROS/ros2_ws/src/opi_robot/` & `Master/Web/opi_robot/`：包含 `lidar_node`、`cam_node`、`fusion_node`、`web_node`（含 `web_debug.py`）。
   * `Master/Web-Next/`：新一代 Web 管理平台（Rust Axum 后端 `src/` + 原生前端 `web/` + `deploy/ros_bridge_shim.py`）。
-  * `.github/ros2-test-baseline.txt` & `.github/scripts/compare_ros2_tests.py`：ROS 2 测试回归比对基线（`ci.yml` 将在 WP1 接入并适配本仓 CMake 固件链路）。
+  * `.github/workflows/ci.yml`：ROS 2 测试报告完整性检查和 `colcon test-result` 门禁。
 * **旧版参考源码与硬件资料**：位于 `../robot/` 下的 `WHEELTEC_C50X_2026.05.29霍尔编码器/`、`C50C_V4.3原理图.pdf` 与 `C50C-V4.3集成板资源分配.pdf`（仅作为 `ICM20948`、`driver_d50a`、`auto_recharge`、引脚定义与差速参数表的逻辑参考，**禁止直接复制 StdPeriph 寄存器代码与阻塞式 `delay_us`**）。
 
 ### 2.2 标书硬性验收指标（所有设计必须对齐）
@@ -133,7 +133,7 @@ set(CPU_FLAGS "-mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard")
 
 ## 4. 全局工程红线（AI 必须遵守的 Invariants）
 
-1. **禁止推倒重写 `c50c_uart3`**：所有上下位机通信扩展必须在现有 `protocol_v3` 上向后兼容地新增帧/字段，**必须保证 `.github/ros2-test-baseline.txt` 全部基线测试零退化**。
+1. **禁止推倒重写 `c50c_uart3`**：所有上下位机通信扩展必须在现有 `protocol_v3` 上向后兼容地新增帧/字段，现有 ROS 2 测试必须继续通过。
 2. **底盘安全本地优先（Fail-Closed）**：
    * 上位机串口失联超时（$> 500\text{ ms}$）、电池严重欠压，必须在 STM32 本地直接切断电机 PWM，不得依赖 ROS 2 或 Wi-Fi。
    * 底盘固件**只允许存在唯一一个电机 PWM 输出出口**（`Motor_ApplyOutput`），任何任务不得绕过安全状态机直接写定时器 CCR 寄存器。
@@ -218,7 +218,7 @@ XZCIT-IIR/
      * 构建精简 FreeRTOS 任务编排 `App/tasks/`，串接底盘控制闭环。
      * 在 `tests/firmware_unit/` 中编写宿主机单元测试（运动学正逆解、速度限幅、PI 饱和、协议编解码）。
      * **所有新建文件必须严格执行 UTF-8 无 BOM + 先英文后中文双语注释**。
-  4. **创建并接入 CI**：参照 `XZCIT-IIR@feat/differential` 的分路径门禁设计编写 `.github/workflows/ci.yml`，接入 `check_encoding.py`、CMake 交叉编译、`host-test` 单元测试，以及 `Master/ROS`（`compare_ros2_tests.py` + `ros2-test-baseline.txt`）与 `Master/Web-Next` 检查。
+  4. **创建并接入 CI**：参照 `XZCIT-IIR@feat/differential` 的分路径门禁设计编写 `.github/workflows/ci.yml`，接入 `check_encoding.py`、CMake 交叉编译、`host-test` 单元测试，以及 `Master/ROS` 与 `Master/Web-Next` 检查。
 * **验收标准**：
   * `python3 scripts/check_encoding.py` 通过。
   * `cmake --preset stm32-diff-release && cmake --build --preset stm32-diff-release` 零错误产出 `.elf/.bin`。
@@ -246,7 +246,7 @@ XZCIT-IIR/
      * 在 `c50c_uart3` 中增量支持上述消息，发布标准 `/ultrasonic/front`（`sensor_msgs/Range`：`radiation_type = ULTRASOUND`, `field_of_view = 0.2618`, `min_range = 0.02`, `max_range = 4.50`）、`/chassis/safety_status`、`/chassis/dock_status` 及对应 ROS 2 Service。
      * **必须同步更新 `test/firmware_harness/fw_v3_harness.py` 及新增单元测试**。
 * **验收标准**：
-  * `colcon test --packages-select c50c_uart3` 全绿，且通过 `.github/scripts/compare_ros2_tests.py` 基线比对无退化。
+  * `colcon test --packages-select c50c_uart3` 完成，且 `colcon test-result --verbose` 报告零失败。
   * 实车测试：超声波在 $20\text{ cm} \sim 200\text{ cm}$ 范围内读数稳定准确、无明显抖动；上位机可实时收到状态并远程复位。
 
 ### WP3：2D 激光雷达 + 超声波 + 普通单目相机三模块协同导航与自主回充闭环

@@ -9,8 +9,7 @@ XZCIT-IIR 仓库的机器强制架构门禁。只读静态检查（R1-R6），�
 
 Rules / 规则:
   R1  Retired subsystems must not be resurrected (retired paths/globs).
-  R2  Test hygiene: deploy/test only test files; no host-specific paths in tests;
-      ros2-test-baseline.txt must have 0 active lines.
+  R2  Test hygiene: deploy/test only test files; no host-specific paths in tests.
   R3  Logging discipline: no raw eprintln!/println! in Web-Next Rust production
       (excluding #[cfg(test)] and logging.rs); no raw print( in Gateway/OTA/ROS
       production (allowlist: opi_robot/scripts/, iir_interaction/asr.py).
@@ -95,10 +94,6 @@ RUST_LOG_FILE = "logging.rs"
 OTA_AGENT_UNIT = "iir-ota-agent.service"
 CHASSIS_UNIT = "iir-chassis.service"
 IIR_TARGET = "deploy/systemd/iir.target"
-
-# R2 baseline file.
-BASELINE_PATH = ".github/ros2-test-baseline.txt"
-
 
 # ---------------------------------------------------------------------------
 # Data model / 数据模型
@@ -410,7 +405,7 @@ def _is_test_file(rel: str) -> bool:
 
 
 def rule_r2_test_hygiene(ctx: ScanContext) -> RuleResult:
-    res = RuleResult("R2", "test hygiene and zero-baseline")
+    res = RuleResult("R2", "test hygiene")
     res.checked = 1
     text_exts = (".py", ".rs", ".js", ".cjs", ".c", ".h", ".cpp", ".sh")
     for rel in ctx.files:
@@ -428,15 +423,6 @@ def rule_r2_test_hygiene(ctx: ScanContext) -> RuleResult:
                     if marker in line:
                         res.violations.append(Violation("R2", rel, i, "host-specific path in test"))
                         break
-    base_lines = ctx.read_lines(BASELINE_PATH)
-    if base_lines is None:
-        res.violations.append(Violation("R2", BASELINE_PATH, None, "baseline file missing"))
-    else:
-        active = [ln for ln in base_lines if ln.strip() and not ln.strip().startswith("#")]
-        if active:
-            res.violations.append(
-                Violation("R2", BASELINE_PATH, None, f"has {len(active)} active entry(ies), expected 0")
-            )
     return res
 
 
