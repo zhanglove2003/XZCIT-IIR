@@ -13,7 +13,67 @@ permissions:
   contents: write
 
 jobs:
+  # 0) Gate: the host-side suite that ci-gate runs over the release inputs, so a
+  # v* tag can never publish a package no test has covered. build-release starts
+  # only after this job passes.
+  # 0）门禁：与 ci-gate 覆盖发布输入的主机侧检查一致，v* 标签绝不会发布未经测试
+  # 的包；只有本 job 通过后 build-release 才开始。
+  test-gate:
+    name: test-gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install host test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cmake ninja-build gcc
+          python -m pip install --upgrade pip
+          python -m pip install -r Master/Gateway/requirements.txt \
+            -r Master/OTA/requirements.txt pytest httpx2 pyyaml
+
+      - name: Run architecture and encoding gates
+        run: |
+          set -euo pipefail
+          python3 scripts/check_architecture.py
+          python3 scripts/check_encoding.py
+
+      - name: Run firmware host tests (CTest)
+        run: |
+          set -euo pipefail
+          cmake --preset host-test
+          cmake --build --preset host-test
+          ctest --preset host-test --output-on-failure
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Web-Next Rust tests
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path Master/Web-Next/Cargo.toml -- --test-threads=1
+
+      - name: Run Gateway and deployment tests
+        run: |
+          set -euo pipefail
+          python -m pytest Master/Gateway/tests \
+            deploy/test/test_deployment.py deploy/test/test_integration_contract.py \
+            deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
+            deploy/test/test_mapping_runtime.py \
+            deploy/test/test_nav2_asset_priority.py -q
+
+      - name: Run OTA agent tests
+        run: python -m pytest Master/OTA/tests -q
+
+      - name: Run BLE provisioning tests
+        run: PYTHONPATH=Master python -m pytest Master/BLE/tests -q
+
   build-release:
+    needs: test-gate
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

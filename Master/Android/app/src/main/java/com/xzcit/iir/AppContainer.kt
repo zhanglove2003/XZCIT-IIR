@@ -86,8 +86,19 @@ class AppContainer(context: Context) {
 
     private fun downloadDir(): File = File(applicationContext.cacheDir, OTA_DOWNLOAD_DIR).apply { mkdirs() }
 
+    /**
+     * Build the client for [ip]. Pins live in [secureStore], so the TLS trust-on-
+     * first-use decision for a host survives app restarts.
+     * 为 [ip] 构建客户端；指纹存于 [secureStore]，因此主机的 TLS 首次使用信任决定
+     * 可跨应用重启保留。
+     */
     private fun buildClient(ip: String, port: Int, token: String, lanTrust: Boolean): IirHttpClient =
-        IirHttpClient(baseUrl = "https://$ip:$port", token = token, lanTrust = lanTrust)
+        IirHttpClient(
+            baseUrl = "https://$ip:$port",
+            token = token,
+            lanTrust = lanTrust,
+            pinStore = secureStore,
+        )
 
     private companion object {
         const val OTA_DOWNLOAD_DIR = "xzcit-iir-ota"

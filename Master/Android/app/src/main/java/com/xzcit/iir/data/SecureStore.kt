@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.xzcit.iir.network.CertPinStore
 
 /**
  * Persisted robot connection target. [toString] redacts the token so accidental
@@ -17,9 +18,12 @@ data class HostConfig(val ip: String, val port: Int, val token: String) {
 /**
  * Encrypted host-credential storage backed by [EncryptedSharedPreferences].
  * The admin token is encrypted at rest and never written to Logcat.
+ * Also keeps the per-host TLS leaf-certificate pins ([CertPinStore]) so the pin
+ * survives restarts and cannot be reset by a full power cycle.
  * 基于 [EncryptedSharedPreferences] 的主机凭据加密存储；管理员 Token 静态加密且不进日志。
+ * 同时保存每台主机的 TLS 叶证书指纹（[CertPinStore]），使指纹跨重启保留、不能靠断电重置。
  */
-class SecureStore(context: Context) {
+class SecureStore(context: Context) : CertPinStore {
 
     private val prefs: SharedPreferences by lazy {
         val masterKey = MasterKey.Builder(context.applicationContext)
@@ -53,10 +57,24 @@ class SecureStore(context: Context) {
         prefs.edit().clear().apply()
     }
 
+    override fun getPin(host: String): String? =
+        prefs.getString(pinKey(host), null)?.takeIf { it.isNotBlank() }
+
+    override fun savePin(host: String, sha256Hex: String) {
+        prefs.edit().putString(pinKey(host), sha256Hex.lowercase()).apply()
+    }
+
+    override fun clearPin(host: String) {
+        prefs.edit().remove(pinKey(host)).apply()
+    }
+
+    private fun pinKey(host: String): String = "$PIN_KEY_PREFIX${host.trim().lowercase()}"
+
     private companion object {
         const val FILE_NAME = "iir_secure_prefs"
         const val KEY_IP = "host_ip"
         const val KEY_PORT = "host_port"
         const val KEY_TOKEN = "host_token"
+        const val PIN_KEY_PREFIX = "tls_pin_"
     }
 }

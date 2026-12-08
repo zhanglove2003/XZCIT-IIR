@@ -31,14 +31,18 @@ class NetworkException(val code: Int, val body: String) : Exception("HTTP $code:
  * OkHttp client for the Phase 1 REST API and the Phase 2 WebSocket channels.
  *
  * All requests carry `Authorization: Bearer <token>`. When [lanTrust] is enabled
- * the client trusts a self-signed certificate only for this configured host.
+ * the client trusts a self-signed certificate only for this configured host, keeps
+ * the strict hostname check, and accepts that certificate further only while its
+ * fingerprint matches the pin kept in [pinStore].
  * 面向 Phase 1 REST 与 Phase 2 WebSocket 的 OkHttp 客户端；所有请求携带
- * `Authorization: Bearer <token>`。启用 [lanTrust] 时仅对本配置主机信任自签名证书。
+ * `Authorization: Bearer <token>`。启用 [lanTrust] 时仅对本配置主机信任自签名证书，
+ * 保留严格主机名校验，并且要求该证书指纹与 [pinStore] 中固定的指纹一致。
  */
 class IirHttpClient(
     baseUrl: String,
     private val token: String,
     lanTrust: Boolean = true,
+    private val pinStore: CertPinStore = InMemoryCertPinStore(),
 ) {
     private val base: String = baseUrl.trimEnd('/')
     private val host: String = runCatching { URI(base).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: base
@@ -162,14 +166,14 @@ class IirHttpClient(
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
         if (lanTrust) {
-            val trustManager = LanTrust.trustManagerFor(host)
+            val trustManager = LanTrust.trustManagerFor(host, pinStore)
             val sslContext = SSLContext.getInstance("TLS")
             sslContext.init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
             builder.sslSocketFactory(sslContext.socketFactory, trustManager)
-            // The client is pinned to the configured host, so relaxing the hostname
-            // verifier here does not widen trust to any other origin.
-            // 该客户端固定连接配置主机，此处放宽主机名校验不会扩大信任范围。
-            builder.hostnameVerifier { _, _ -> true }
+            // Keep the strict hostname check: the peer certificate must be valid
+            // for this exact host, so the configured robot cannot be impersonated.
+            // 保留严格主机名校验：对端证书必须对该主机有效，配置的小车不可被冒充。
+            builder.hostnameVerifier(LanTrust.hostnameVerifierFor(host))
         }
         return builder.build()
     }

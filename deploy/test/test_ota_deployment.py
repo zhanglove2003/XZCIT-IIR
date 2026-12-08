@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
 
+import yaml
+
 DEPLOY = Path(__file__).resolve().parents[1]
 
 
@@ -120,6 +122,41 @@ class OtaDeploymentContractTest(unittest.TestCase):
 
         target_text = (DEPLOY / 'systemd/iir.target').read_text(encoding='utf-8')
         self.assertNotIn('iir-ota-agent.service', target_text)
+
+    def test_release_publishing_waits_for_a_host_test_gate(self):
+        """release.yml must run the ci host suite before packing and publishing.
+        release.yml 必须在打包发布前跑与 ci 相同的主机侧测试门禁。
+        """
+        workflow = (DEPLOY.parent / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        self.assertIn('  test-gate:', workflow)
+        self.assertIn('needs: test-gate', workflow)
+        self.assertLess(workflow.index('  test-gate:'), workflow.index('  build-release:'))
+        self.assertIn('python3 scripts/check_architecture.py', workflow)
+        self.assertIn('cmake --preset host-test', workflow)
+        self.assertIn('cargo test --manifest-path Master/Web-Next/Cargo.toml', workflow)
+        self.assertIn('python -m pytest Master/Gateway/tests', workflow)
+        self.assertIn('python -m pytest Master/OTA/tests -q', workflow)
+        self.assertIn('python -m pytest Master/BLE/tests -q', workflow)
+
+    def test_ci_runs_the_android_unit_tests_inside_the_gate(self):
+        """Android JVM tests and the APK build are required checks in ci-gate.
+        Android 的 JVM 单测与 APK 构建必须是 ci-gate 内的必需检查。
+        """
+        workflow = (DEPLOY.parent / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        jobs = yaml.safe_load(workflow)['jobs']
+        self.assertIn('android-build-and-test', jobs)
+        self.assertIn('android-build-and-test', jobs['ci-gate']['needs'])
+        gate = jobs['ci-gate']['steps'][0]
+        self.assertIn('R_ANDROID', gate['env'])
+        self.assertIn('check "android-build-and-test"', gate['run'])
+        android_steps = jobs['android-build-and-test']['steps']
+        self.assertTrue(any('gradle testDebugUnitTest' in (step.get('run') or '')
+                            for step in android_steps))
+        # The on-demand workflow must not duplicate the required check.
+        # 按需工作流不得重复该必需检查。
+        manual = (DEPLOY.parent / '.github/workflows/android-build.yml').read_text(encoding='utf-8')
+        manual_on = yaml.safe_load(manual)[True]
+        self.assertEqual(['workflow_dispatch'], sorted(manual_on))
 
 
 if __name__ == '__main__':

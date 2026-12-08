@@ -87,6 +87,13 @@ class OtaCoordinator(
         val directory = downloadDir.apply { mkdirs() }
         val target = File(directory, cacheFileName(entry))
         try {
+            // Fail closed before any network access: a manifest entry whose SHA-256
+            // is missing or malformed can never be verified, so it must not download.
+            // 联网前先失败：清单条目缺少或格式错误的 SHA-256 永远无法校验，不得下载。
+            val expected = entry.sha256.trim()
+            if (!SHA256_HEX.matches(expected)) {
+                throw IllegalStateException("missing or invalid SHA-256 in release manifest")
+            }
             publicClient.newCall(Request.Builder().url(entry.url).get().build()).execute().use { response ->
                 if (!response.isSuccessful) throw NetworkException(response.code, "download failed")
                 val body = response.body ?: throw NetworkException(response.code, "empty body")
@@ -103,9 +110,11 @@ class OtaCoordinator(
                     }
                 }
                 val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                if (entry.sha256.isNotBlank() && !actual.equals(entry.sha256, ignoreCase = true)) {
+                // Unconditional: the digest is always compared, never skipped.
+                // 无条件比对：摘要始终比对，不存在跳过的情况。
+                if (!actual.equals(expected, ignoreCase = true)) {
                     target.delete()
-                    throw IllegalStateException("SHA-256 mismatch: expected=${entry.sha256} actual=$actual")
+                    throw IllegalStateException("SHA-256 mismatch: expected=$expected actual=$actual")
                 }
             }
             _state.value = OtaState.Downloaded(entry)
@@ -170,5 +179,8 @@ class OtaCoordinator(
 
     private companion object {
         const val HTTP_CONFLICT = 409
+
+        /** Exactly 64 hex characters; anything else is rejected before downloading. 仅接受 64 位十六进制。 */
+        val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }

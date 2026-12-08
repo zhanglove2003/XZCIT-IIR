@@ -41,8 +41,12 @@ data class LatestManifest(
     val host: ReleaseEntry? = null,
 ) {
     companion object {
-        /** Public release repository hosting the OTA assets. 存放 OTA 产物的公网仓库。 */
-        const val REPO: String = "zhanglove2003/dev-xzcit-iir"
+        /**
+         * Public release repository hosting the OTA assets; it must match the
+         * repository the release workflow publishes to.
+         * 存放 OTA 产物的公网仓库；必须与发布工作流实际推送的仓库一致。
+         */
+        const val REPO: String = "zhanglove2003/XZCIT-IIR"
         const val GITHUB_ASSET_BASE: String = "https://github.com/$REPO/releases/download"
         const val GITHUB_LATEST_URL: String = "https://github.com/$REPO/releases/latest/download/latest.json"
 

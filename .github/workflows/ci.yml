@@ -297,6 +297,42 @@ jobs:
 
   # 8) Aggregated gate required by XZCIT-IIR feat/** branch ruleset.
   # 8）汇总门禁：对应 XZCIT-IIR feat/** 分支保护唯一必需检查 ci-gate。
+  # 7) Android client: pure-JVM unit tests plus a debug APK build.
+  # 7）Android 客户端：纯 JVM 单测与 debug APK 构建。
+  android-build-and-test:
+    name: android-build-and-test
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: Master/Android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$(command -v sdkmanager)"
+          fi
+          yes | "$sdkmanager_bin" --licenses >/dev/null || true
+          "$sdkmanager_bin" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Run JVM unit tests and assemble debug APK
+        run: gradle testDebugUnitTest assembleDebug
+
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-24.04
@@ -309,6 +345,7 @@ jobs:
       - gateway-and-deploy-test
       - web-next-test
       - caddy-validate
+      - android-build-and-test
     if: always()
     steps:
       - name: Aggregate required job results
@@ -321,6 +358,7 @@ jobs:
           R_GW_DEP:   ${{ needs.gateway-and-deploy-test.result }}
           R_WEBNEXT:  ${{ needs.web-next-test.result }}
           R_CADDY:    ${{ needs.caddy-validate.result }}
+          R_ANDROID:  ${{ needs.android-build-and-test.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -340,6 +378,7 @@ jobs:
           check "gateway-and-deploy-test" "$R_GW_DEP"
           check "web-next-test"           "$R_WEBNEXT"
           check "caddy-validate"          "$R_CADDY"
+          check "android-build-and-test"  "$R_ANDROID"
           if [ "$fail" -ne 0 ]; then
             echo "ci-gate: FAILED"
             exit 1

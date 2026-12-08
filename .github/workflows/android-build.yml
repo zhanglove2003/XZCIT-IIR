@@ -1,27 +1,16 @@
 name: Android Build
 
-# On-demand Android build: pure-JVM unit tests plus a debug APK, triggered only
-# when the Android module (or this workflow) changes. No Gradle wrapper jar is
-# used; the hosted Gradle 8.9 distribution is provided by setup-gradle.
-# 按需触发的 Android 构建：纯 JVM 单测 + debug APK，仅在 Android 模块（或本
-# 工作流）变更时触发。不使用 Gradle wrapper jar，由 setup-gradle 提供托管
-# Gradle 8.9。
+# On-demand Android build: pure-JVM unit tests plus a debug APK. The required
+# check lives in ci.yml (`android-build-and-test`, part of ci-gate); this workflow
+# stays as a manual re-run and APK helper, so it must not duplicate that gate on
+# every push. No Gradle wrapper jar is used; the hosted Gradle 8.9 distribution is
+# provided by setup-gradle.
+# 按需触发的 Android 构建：纯 JVM 单测 + debug APK。必需检查由 ci.yml 的
+# `android-build-and-test`（并入 ci-gate）承担；本工作流只保留手动重跑与打包 APK
+# 的用途，避免在每次推送时重复同一门禁。不使用 Gradle wrapper jar，由
+# setup-gradle 提供托管 Gradle 8.9。
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - dev
-      - 'dev/**'
-    paths:
-      - 'Master/Android/**'
-      - '.github/workflows/android-build.yml'
-  pull_request:
-    branches:
-      - feat
-      - 'feat/**'
-    paths:
-      - 'Master/Android/**'
-      - '.github/workflows/android-build.yml'
 
 permissions:
   contents: read
