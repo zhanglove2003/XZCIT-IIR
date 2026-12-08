@@ -30,12 +30,36 @@ try:  # run-nav.sh 用系统 python3 调用本模块，此时未 source ROS，la
 except ImportError:  # pragma: no cover - 仅 launch 外调用时触发
     Substitution = None
 
+_NAV2_DIR = os.path.dirname(os.path.abspath(__file__))
+_MAP_DIR = os.path.join(os.path.dirname(_NAV2_DIR), 'config', 'maps', 'c50c-field-20261120')
+
+# Asset name (also the launch argument) -> params key and release default.
+# 资产名（也是 launch 参数名）对应 params 键和发布树内置文件。
+_ASSETS = {
+    'map_yaml': (
+        'map_server.ros__parameters.yaml_filename',
+        os.path.join(_MAP_DIR, 'c50c-field-20261120.yaml'),
+    ),
+    'keepout_yaml': (
+        'filter_mask_server.ros__parameters.yaml_filename',
+        os.path.join(_MAP_DIR, 'c50c-field-20261120_keepout.yaml'),
+    ),
+    'bt_to_pose_xml': (
+        'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml',
+        os.path.join(_NAV2_DIR, 'bt_navigate_to_pose_no_spin_backup.xml'),
+    ),
+    'bt_through_poses_xml': (
+        'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml',
+        os.path.join(_NAV2_DIR, 'bt_navigate_through_poses_no_spin_backup.xml'),
+    ),
+}
+
 
 class AssetPathError(RuntimeError):
     """资产路径无法解析到已存在的文件。"""
 
 
-def read_param(params_file, dotted_key):
+def _read_param(params_file, dotted_key):
     """读取 params YAML 中的点号键，缺失时返回空串。"""
     if yaml is None:
         raise AssetPathError(
@@ -56,13 +80,14 @@ def read_param(params_file, dotted_key):
     return '' if node is None else str(node).strip()
 
 
-def resolve_asset(name, explicit, params_file, dotted_key, default_path):
-    """按三级优先级解析单个资产路径，返回已存在的绝对路径。"""
+def resolve_asset(name, explicit, params_file):
+    """按三级优先级解析已命名的资产，返回已存在的路径。"""
+    dotted_key, default_path = _ASSETS[name]
     explicit = (explicit or '').strip()
     if explicit:
         return _require(name, '显式覆盖（环境变量 / launch 参数）', _expand(explicit))
 
-    configured = read_param(params_file, dotted_key) if params_file else ''
+    configured = _read_param(params_file, dotted_key) if params_file else ''
     if configured:
         path = _expand(configured)
         # 只有绝对路径代表站点自有资产；仓库内相对路径表示“未配置”。
@@ -84,46 +109,43 @@ def _require(name, source, path):
 
 if Substitution is not None:
 
-    class AssetPathSubstitution(Substitution):
+    class _AssetPathSubstitution(Substitution):
         """把三级优先级延迟到 launch 运行期执行。
 
         params_file 的取值只有在 launch 时才确定（可能来自命令行覆盖），
         因此不能在 import 阶段解析。
         """
 
-        def __init__(self, name, argument, params_argument, dotted_key, default_path):
+        def __init__(self, name):
             super().__init__()
             self._name = name
-            self._argument = argument
-            self._params_argument = params_argument
-            self._dotted_key = dotted_key
-            self._default_path = default_path
 
         def describe(self):
-            return f'<{self._name} via {self._argument}>'
+            return f'<Nav2 asset: {self._name}>'
 
         def perform(self, context):
             explicit = perform_substitutions(
-                context, [LaunchConfiguration(self._argument)]).strip()
+                context, [LaunchConfiguration(self._name)])
             params_file = perform_substitutions(
-                context, [LaunchConfiguration(self._params_argument)]).strip()
-            return resolve_asset(self._name, explicit, params_file,
-                                 self._dotted_key, self._default_path)
+                context, [LaunchConfiguration('params_file')]).strip()
+            return resolve_asset(self._name, explicit, params_file)
+
+    def asset_rewrites(*names):
+        """构造 RewrittenYaml 使用的延迟路径替换。"""
+        return {_ASSETS[name][0]: _AssetPathSubstitution(name) for name in names}
 
 
 def main(argv=None):
-    """供 run-nav.sh 调用：打印解析出的绝对路径，失败时非零退出。"""
+    """供 run-nav.sh 调用：打印解析出的路径，失败时非零退出。"""
     parser = argparse.ArgumentParser(
         description='按三级优先级解析一个 Nav2 资产路径（地图 / 禁行掩膜 / 行为树）。')
-    parser.add_argument('--name', required=True, help='日志里的资产名称')
+    parser.add_argument('--name', required=True, choices=_ASSETS, help='资产名称')
     parser.add_argument('--explicit', default='', help='显式覆盖值，空表示未覆盖')
-    parser.add_argument('--key', required=True, help='params YAML 中的点号键')
-    parser.add_argument('--default', required=True, help='发布树内置默认路径')
     parser.add_argument('--params', required=True, help='要读取的 params YAML')
     args = parser.parse_args(argv)
 
     try:
-        path = resolve_asset(args.name, args.explicit, args.params, args.key, args.default)
+        path = resolve_asset(args.name, args.explicit, args.params)
     except AssetPathError as exc:
         print(exc, file=sys.stderr)
         return 2

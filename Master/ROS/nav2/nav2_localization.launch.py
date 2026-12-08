@@ -19,9 +19,6 @@ LIFECYCLE_NODES = ['map_server', 'amcl']
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROS_DIR = os.path.dirname(_HERE)
 _DEFAULT_PARAMS = os.path.join(_ROS_DIR, 'config', 'localization_params.yaml')
-_DEFAULT_MAP = os.path.join(
-    _ROS_DIR, 'config', 'maps', 'c50c-field-20261120',
-    'c50c-field-20261120.yaml')
 
 
 def _load_asset_paths():
@@ -55,17 +52,9 @@ def generate_launch_description():
     # 地图 YAML 在此注入，参数文件里不再保存板端绝对路径。路径在 launch 期按
     # 与 run-nav.sh 一致的三级优先级解析：显式 map_yaml:= 覆盖、params_file 中
     # 记录的站点绝对路径、仓库内置默认值；站点地图缺失时直接失败，不静默回退。
-    map_yaml = _ASSET_PATHS.AssetPathSubstitution(
-        name='map_yaml',
-        argument='map_yaml',
-        params_argument='params_file',
-        dotted_key='map_server.ros__parameters.yaml_filename',
-        default_path=_DEFAULT_MAP)
     configured_params = RewrittenYaml(
         source_file=params_file,
-        param_rewrites={
-            'map_server.ros__parameters.yaml_filename': map_yaml,
-        },
+        param_rewrites=_ASSET_PATHS.asset_rewrites('map_yaml'),
         convert_types=True)
 
     tf_remap = [('/tf', 'tf'), ('/tf_static', 'tf_static')]

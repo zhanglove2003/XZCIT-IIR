@@ -45,25 +45,16 @@ relay_script="${IIR_NAV_RELAY_SCRIPT:-$root/Master/ROS/nav2/nav_relay.py}"
 #   1. 显式 IIR_* 覆盖；2. params 文件里记录的绝对路径；3. 发布树内置默认值。
 # 站点绝对路径缺失时直接失败，绝不静默退回“全部通行”的默认掩膜。
 asset_paths="$root/Master/ROS/nav2/nav2_asset_paths.py"
-nav_maps="$root/Master/ROS/config/maps/c50c-field-20261120"
 
 resolve_asset() {
-    python3 "$asset_paths" --name "$1" --explicit "${2:-}" --key "$3" \
-        --default "$4" --params "$5"
+    python3 "$asset_paths" --name "$1" --explicit "$2" --params "$3"
 }
 
-map_yaml=$(resolve_asset map_yaml "${IIR_MAP_YAML:-}" \
-    'map_server.ros__parameters.yaml_filename' \
-    "$nav_maps/c50c-field-20261120.yaml" "$loc_params")
-keepout_yaml=$(resolve_asset keepout_yaml "${IIR_KEEPOUT_YAML:-}" \
-    'filter_mask_server.ros__parameters.yaml_filename' \
-    "$nav_maps/c50c-field-20261120_keepout.yaml" "$nav2_params")
-bt_to_pose_xml=$(resolve_asset bt_to_pose_xml "${IIR_BT_TO_POSE_XML:-}" \
-    'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml' \
-    "$root/Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml" "$nav2_params")
+map_yaml=$(resolve_asset map_yaml "${IIR_MAP_YAML:-}" "$loc_params")
+keepout_yaml=$(resolve_asset keepout_yaml "${IIR_KEEPOUT_YAML:-}" "$nav2_params")
+bt_to_pose_xml=$(resolve_asset bt_to_pose_xml "${IIR_BT_TO_POSE_XML:-}" "$nav2_params")
 bt_through_poses_xml=$(resolve_asset bt_through_poses_xml "${IIR_BT_THROUGH_POSES_XML:-}" \
-    'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml' \
-    "$root/Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml" "$nav2_params")
+    "$nav2_params")
 nav_max_speed="${IIR_NAV_MAX_SPEED:-0.12}"
 nav_min_turning_radius="${IIR_NAV_MIN_TURNING_RADIUS:-0.0}"
 
