@@ -5,7 +5,12 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
+from collections import deque
+from copy import deepcopy
+from itertools import islice
 from pathlib import Path
 
 
@@ -17,8 +22,7 @@ class CaptureHistory:
     def __init__(self, path: str | Path, max_memory: int = 500):
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._max_memory = max(1, int(max_memory))
-        self._items: list[dict] = []
+        self._items: deque[dict] = deque(maxlen=max(1, min(int(max_memory), sys.maxsize)))
         self._lock = threading.Lock()
         self._load()
 
@@ -28,18 +32,14 @@ class CaptureHistory:
         """
         if not self.path.is_file():
             return
-        with self.path.open(encoding='utf-8') as stream:
+        with self.path.open('rb') as stream:
             for line in stream:
-                line = line.strip()
-                if not line:
-                    continue
                 try:
-                    item = json.loads(line)
-                except json.JSONDecodeError:
+                    item = json.loads(line.decode('utf-8'))
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(item, dict):
                     self._items.append(item)
-        self._items = self._items[-self._max_memory:]
 
     def append(self, record) -> dict:
         """Persist one record and return its dictionary form.
@@ -47,12 +47,18 @@ class CaptureHistory:
         """
         item = record if isinstance(record, dict) else record.model_dump()
         payload = json.dumps(item, ensure_ascii=False)
+        stored = json.loads(payload)
         with self._lock:
-            self._items.append(item)
-            if len(self._items) > self._max_memory:
-                self._items = self._items[-self._max_memory:]
-            with self.path.open('a', encoding='utf-8') as stream:
-                stream.write(payload + '\n')
+            with self.path.open('a+b') as stream:
+                # Keep an interrupted or unterminated line separate from this record.
+                # 将中断或缺少换行符的旧记录与新记录分开。
+                if stream.tell():
+                    stream.seek(-1, os.SEEK_END)
+                    separator = b'\n' if stream.read(1) != b'\n' else b''
+                else:
+                    separator = b''
+                stream.write(separator + payload.encode('utf-8') + b'\n')
+            self._items.append(stored)
         return item
 
     def recent(self, limit: int = 20) -> list[dict]:
@@ -61,10 +67,7 @@ class CaptureHistory:
         """
         count = max(0, int(limit))
         with self._lock:
-            items = list(self._items)
-        if count == 0:
-            return []
-        return list(reversed(items[-count:]))
+            return [deepcopy(item) for item in islice(reversed(self._items), min(count, len(self._items)))]
 
     def get(self, capture_id: str) -> dict | None:
         """Return one record by identifier, or None when absent.
@@ -73,7 +76,7 @@ class CaptureHistory:
         with self._lock:
             for item in reversed(self._items):
                 if item.get('capture_id') == capture_id:
-                    return dict(item)
+                    return deepcopy(item)
         return None
 
     def count(self) -> int:
