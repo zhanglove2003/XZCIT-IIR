@@ -72,6 +72,16 @@ jobs:
       - name: Run BLE provisioning tests
         run: PYTHONPATH=Master python -m pytest Master/BLE/tests -q
 
+      - name: Run battery and Nav2 heartbeat unit tests
+        # ROS-free tests over code the release tree ships. 发布树内代码的免 ROS 单测。
+        run: |
+          set -euo pipefail
+          PYTHONPATH=Master/ROS/ros2_ws/src/c50c_uart3 \
+            python -m pytest \
+              Master/ROS/ros2_ws/src/c50c_uart3/test/test_battery_state.py \
+              Master/ROS/nav2/test_nav_heartbeat.py \
+              Master/ROS/nav2/test_charging_relay.py -q
+
   build-release:
     needs: test-gate
     runs-on: ubuntu-24.04
