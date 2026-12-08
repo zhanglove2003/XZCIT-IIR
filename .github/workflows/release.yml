@@ -101,49 +101,9 @@ jobs:
       - name: Generate latest.json and SHA256SUMS
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          from datetime import datetime, timezone
-
-          ver = os.environ["VER"]
-          tag = os.environ["TAG"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          pkg = f"xzcit-iir-ota-{ver}.tar.gz"
-          fw = "xzcit_iir_diff.bin"
-
-          def sha256(path: str) -> str:
-              digest = hashlib.sha256()
-              with open(path, "rb") as stream:
-                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                      digest.update(chunk)
-              return digest.hexdigest()
-
-          latest = {
-              "schema_version": 1,
-              "version": ver,
-              "tag": tag,
-              "package": pkg,
-              "package_sha256": sha256(pkg),
-              "package_size": os.path.getsize(pkg),
-              "firmware": fw,
-              "firmware_sha256": sha256(fw),
-              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "download": {
-                  "package": f"https://github.com/{repo}/releases/download/{tag}/{pkg}"
-              },
-          }
-          with open("latest.json", "w", encoding="utf-8", newline="\n") as stream:
-              json.dump(latest, stream, ensure_ascii=False, separators=(",", ":"))
-              stream.write("\n")
-
-          assets = [pkg, fw, "latest.json"]
-          lines = [f"{sha256(name)}  {name}" for name in assets]
-          lines.sort(key=lambda line: line.split("  ", 1)[1])
-          with open("SHA256SUMS", "w", encoding="utf-8", newline="\n") as stream:
-              stream.write("\n".join(lines) + "\n")
-          PY
+          python3 scripts/write_release_metadata.py \
+            --version "$VER" --tag "$TAG" --repository "$GITHUB_REPOSITORY" \
+            --package "xzcit-iir-ota-$VER.tar.gz" --firmware xzcit_iir_diff.bin
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
