@@ -89,36 +89,6 @@ PRINT_ALLOW_PREFIXES: tuple[str, ...] = ("opi_robot/scripts/",)
 # R3 中 Rust 的 logging.rs 豁免。
 RUST_LOG_FILE = "logging.rs"
 
-# R5 closed allowlist of legacy OPI_*/WEB_* env var names that already exist.
-# New variables MUST use IIR_*. Names not listed here are violations.
-# R5 存量遗留 OPI_*/WEB_* 环境变量封闭白名单（新增变量一律用 IIR_*；未列出的判违规）。
-# NOTE(converge-to-IIR): OPI_BRIDGE_SERVER / OPI_MILEAGE_FILE / OPI_TEST_ISOLATED /
-# WEB_NEXT_BIN are not individually listed in deploy/ENV_SCHEMA.md yet; tracked
-# here for convergence to IIR_* in a later wave.
-ENV_PREFIX_ALLOWLIST: frozenset[str] = frozenset({
-    "OPI_BOOT_MARKER",
-    "OPI_BRIDGE_SERVER",
-    "OPI_BRIDGE_TOKEN",
-    "OPI_GATEWAY",
-    "OPI_GATEWAY_ALLOW_ORIGINS",
-    "OPI_GATEWAY_BACKEND",
-    "OPI_GATEWAY_CAPTURE_SERVICE",
-    "OPI_GATEWAY_CAPTURE_TIMEOUT_S",
-    "OPI_GATEWAY_HISTORY_FILE",
-    "OPI_GATEWAY_HOST",
-    "OPI_GATEWAY_MAX_HISTORY",
-    "OPI_GATEWAY_MEDIA_DIR",
-    "OPI_GATEWAY_PORT",
-    "OPI_GATEWAY_REQUIRE_CHARGING_STATUS",
-    "OPI_GATEWAY_URL",
-    "OPI_MILEAGE_FILE",
-    "OPI_TEST_ISOLATED",
-    "OPI_WEB_FAKE",
-    "OPI_WEB_PASSWORD_SHA256",
-    "OPI_WEB_PORT",
-    "WEB_NEXT_BIN",
-})
-
 # R6 systemd units.
 # R6 systemd 单元。
 OTA_AGENT_UNIT = "iir-ota-agent.service"
@@ -581,6 +551,13 @@ _ENV_PATTERNS_DOTALL = (
 )
 _ENV_SERVICE_RE = re.compile(r"^\s*Environment=([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _ENV_SHELL_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+_ENV_SCHEMA_PATH = "deploy/ENV_SCHEMA.md"
+_ENV_SCHEMA_HEADER = "| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |"
+_ENV_SCHEMA_SEPARATOR = re.compile(r"(?:\| *:?-+:? *){5}\|")
+_ENV_SCHEMA_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_ENV_SCHEMA_RAW_HTML = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?=\s|>|$)", re.I)
+_ENV_SCHEMA_VARIABLE = re.compile(r"`([A-Z_][A-Z0-9_]*)`")
+_ENV_SCHEMA_NAMES = re.compile(r"`[A-Z_][A-Z0-9_]*`(?: */ *`[A-Z_][A-Z0-9_]*`)*")
 
 
 def _env_candidates(rel: str, lines: list[str]) -> set[str]:
@@ -601,20 +578,71 @@ def _env_candidates(rel: str, lines: list[str]) -> set[str]:
     return {n for n in names if n.startswith("OPI_") or n.startswith("WEB_")}
 
 
+def _registered_env_names(lines: list[str]) -> set[str]:
+    """Read the first column of top-level registry tables outside examples.
+    读取示例以外的顶层登记表首列。
+    """
+    names: set[str] = set()
+    fence = ""
+    html_end = ""
+    in_table = False
+    for index, raw_line in enumerate(lines):
+        line = raw_line.rstrip()
+        if fence:
+            marker = _ENV_SCHEMA_FENCE.match(line)
+            if marker and marker[1].startswith(fence) and not marker[2]:
+                fence = ""
+            continue
+        if html_end:
+            if html_end in line.lower():
+                html_end = ""
+            continue
+        marker = _ENV_SCHEMA_FENCE.match(line)
+        if marker:
+            fence = marker[1]
+            in_table = False
+            continue
+        raw_html = _ENV_SCHEMA_RAW_HTML.match(line)
+        if raw_html or line.lstrip().startswith("<!--"):
+            end = f"</{raw_html[1].lower()}>" if raw_html else "-->"
+            if end not in line.lower():
+                html_end = end
+            in_table = False
+            continue
+        if line == _ENV_SCHEMA_HEADER:
+            in_table = index + 1 < len(lines) and bool(_ENV_SCHEMA_SEPARATOR.fullmatch(lines[index + 1].rstrip()))
+            continue
+        if not line.startswith("|"):
+            in_table = False
+        if in_table:
+            column = line.split("|", 2)[1].strip()
+            if _ENV_SCHEMA_NAMES.fullmatch(column):
+                names.update(_ENV_SCHEMA_VARIABLE.findall(column))
+    return names
+
+
 def rule_r5_env_prefix(ctx: ScanContext) -> RuleResult:
     res = RuleResult("R5", "env-var prefix anti-proliferation")
     res.checked = 1
+    registry = ctx.read_lines(_ENV_SCHEMA_PATH)
+    if registry is None:
+        res.errors.append(RuleError("R5", f"cannot read {_ENV_SCHEMA_PATH}"))
+        return res
+    registered_names = _registered_env_names(registry)
+    if not registered_names:
+        res.errors.append(RuleError("R5", f"no variable rows in {_ENV_SCHEMA_PATH}"))
+        return res
+
     for rel in ctx.files:
         if not rel.endswith((".py", ".rs", ".sh", ".service")):
             continue
         lines = ctx.read_lines(rel)
         if lines is None:
             continue
-        for name in _env_candidates(rel, lines):
-            if name not in ENV_PREFIX_ALLOWLIST:
-                res.violations.append(
-                    Violation("R5", rel, None, f"unregistered {name} env var; use IIR_*")
-                )
+        for name in _env_candidates(rel, lines) - registered_names:
+            res.violations.append(
+                Violation("R5", rel, None, f"unregistered {name} env var; use IIR_*")
+            )
     return res
 
 

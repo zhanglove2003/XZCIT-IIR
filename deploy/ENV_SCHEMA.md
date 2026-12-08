@@ -61,6 +61,7 @@
 | `OPI_WEB_PORT` | Web-Next | `8088` | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_WEB_FAKE` | Web-Next | 未设置（`1`=fake 模式） | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_BOOT_MARKER` | Web-Next | 无 | 否 | 遗留 `OPI_` 前缀 |
+| `OPI_BRIDGE_SERVER` | ROS Web Bridge Shim（`--server` 默认值） | `http://127.0.0.1:8088` | 否 | 遗留 `OPI_` 前缀 |
 | `IIR_PREFS_FILE` | Web-Next / 相机桥 | `/opt/iir/shared/state/robot_prefs.json` | 否 | 无 |
 | `IIR_OTA_PROXY_ADDR` | Web-Next（自检 `POST /api/self-test` 的 OTA 可达性探测） | `127.0.0.1:8090` | 否 | 无 |
 | `IIR_NMCLI_BIN` | Web-Next（网络设置 `nmcli` 调用） | `nmcli` | 否 | 无 |
@@ -163,10 +164,18 @@
 
 ---
 
+## 9. 遗留工具与诊断变量
+
+| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |
+| --- | --- | --- | --- | --- |
+| `OPI_MILEAGE_FILE` | `opi_robot.chassis_status` 里程记录 | `~/.cache/opi-robot/trip` | 否 | 遗留 `OPI_` 前缀 |
+| `OPI_TEST_ISOLATED` | ROS QoS 与诊断工具 | 未设置（以 `1` 显式声明隔离，同时要求非零 `ROS_DOMAIN_ID`） | 否 | 遗留 `OPI_` 前缀 |
+| `WEB_NEXT_BIN` | `Master/Web-Next/tools/shim_e2e.py` | 未设置（回退到 `target/debug/web_next`，文件缺失时执行 `cargo build`） | 否 | 遗留 `WEB_` 前缀 |
+
 ## 维护规则
 
 - 新增/重命名环境变量时，须同时更新：对应服务 `settings.py::from_env`、`deploy/wp5.env.example`、
   相关 `*.service`，以及本文件。
-- 逐步收敛遗留 `OPI_*` 前缀为 `IIR_*`（见 `docs/00_Global/ADR-002_GATEWAY_BOUNDARY.md` 与后续波次），
-  过渡期内保持旧名回退兼容。
+- 新变量使用 `IIR_*`。R5 从顶层登记表的「变量名」列读取现有的 `OPI_*` 与 `WEB_*` 兼容项。
+  同一单元格登记多项时，分别用反引号包住变量名并以 `/` 分隔。
 - 令牌类变量禁止写入任何网页静态资源或提交进仓库。

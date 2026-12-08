@@ -16,8 +16,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "check_architecture.py"
+ENV_TABLE = '| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |\n| --- | --- | --- | --- | --- |\n'
 
 
 # ---------------------------------------------------------------------------
@@ -33,6 +36,7 @@ def make_repo(tmp_path: Path) -> Path:
         p.write_text(content, encoding="utf-8", newline="\n")
 
     write(".github/ros2-test-baseline.txt", "# zero baseline\n# no active entries\n")
+    write("deploy/ENV_SCHEMA.md", ENV_TABLE + "| `OPI_WEB_PORT` | Web-Next | `8088` | 否 | 遗留 |\n")
     write(
         "deploy/systemd/iir.target",
         "[Unit]\nRequires=core.service\nWants=iir-chassis.service\nAfter=core.service\n",
@@ -243,6 +247,56 @@ def test_r5_registered_and_iir_are_clean(tmp_path: Path) -> None:
     )
     inject(root, "Master/Gateway/app/app.py", content)
     _assert_clean(run_gate(root))
+
+
+def test_r5_reads_legacy_names_from_registry_rows(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/ENV_SCHEMA.md', ENV_TABLE +
+           '| `WEB_TOOL_BIN` / `OPI_TOOL_FOLDER` | Test tool | Empty | No | Legacy |\n')
+    inject(root, 'deploy/example.sh', 'echo "${WEB_TOOL_BIN}" "${OPI_TOOL_FOLDER}"\n')
+    _assert_clean(run_gate(root))
+
+
+def test_r5_ignores_legacy_names_mentioned_in_prose(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/ENV_SCHEMA.md', ENV_TABLE +
+           '| `OPI_OTHER` | `OPI_WEB_PORT` consumer | Empty | No | Legacy |\n'
+           '\nSee `OPI_WEB_PORT` for an example.\n')
+    inject(root, 'deploy/example.sh', 'echo "${OPI_WEB_PORT}"\n')
+    _assert_hit(run_gate(root), 'R5')
+
+
+@pytest.mark.parametrize('example', [
+    '{row}',
+    '````md\n{table}```\n````\n',
+    '~~~markdown\n{table}~~~\n',
+    '<!--\n{table}-->\n',
+    '<pre>\n{table}</pre>\n',
+    '<script type="text/plain">\n{table}</script>\n',
+    '    ' + '\n    '.join(ENV_TABLE.splitlines()) + '\n    {row}',
+])
+def test_r5_ignores_examples_outside_registration_tables(tmp_path: Path, example: str) -> None:
+    root = make_repo(tmp_path)
+    row = '| `OPI_EXAMPLE` | Tool | Empty | No | Legacy |\n'
+    doc = root / 'deploy/ENV_SCHEMA.md'
+    inject(root, 'deploy/ENV_SCHEMA.md',
+           doc.read_text(encoding='utf-8') + '\n' + example.format(row=row, table=ENV_TABLE + row))
+    inject(root, 'deploy/example.sh', 'echo "${OPI_EXAMPLE}"\n')
+    _assert_hit(run_gate(root), 'R5')
+
+
+@pytest.mark.parametrize('schema', [None, '# Registry without entries\n'])
+def test_r5_unavailable_registry_is_an_execution_error(tmp_path: Path, schema: str | None) -> None:
+    root = make_repo(tmp_path)
+    registry = root / 'deploy/ENV_SCHEMA.md'
+    if schema is None:
+        registry.unlink()
+    else:
+        inject(root, 'deploy/ENV_SCHEMA.md', schema)
+    result = run_gate(root)
+    assert result.returncode == 2, result.stdout
+    assert '[R5] ERROR:' in result.stdout
+    assert 'deploy/ENV_SCHEMA.md' in result.stdout
 
 
 # ---------------------------------------------------------------------------
