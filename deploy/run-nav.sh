@@ -37,10 +37,33 @@ loc_params="${IIR_LOC_PARAMS:-$root/Master/ROS/config/localization_params.yaml}"
 nav_launch="${IIR_NAV_LAUNCH:-$root/Master/ROS/nav2/nav2_navigation.launch.py}"
 nav2_params="${IIR_NAV2_PARAMS:-$root/Master/ROS/nav2/nav2_params_20261120.yaml}"
 relay_script="${IIR_NAV_RELAY_SCRIPT:-$root/Master/ROS/nav2/nav_relay.py}"
-map_yaml="${IIR_MAP_YAML:-$root/Master/ROS/config/maps/c50c-field-20261120/c50c-field-20261120.yaml}"
-keepout_yaml="${IIR_KEEPOUT_YAML:-$root/Master/ROS/config/maps/c50c-field-20261120/c50c-field-20261120_keepout.yaml}"
-bt_to_pose_xml="${IIR_BT_TO_POSE_XML:-$root/Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml}"
-bt_through_poses_xml="${IIR_BT_THROUGH_POSES_XML:-$root/Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml}"
+# Nav2 assets (map / keepout mask / behaviour trees) resolve through a three-tier
+# priority so an upgraded robot keeps the site map, mask and trees it already has:
+#   1. explicit IIR_* override; 2. absolute path recorded in the params file;
+#   3. repo-shipped default inside the release tree.
+# Nav2 资产（地图 / 禁行掩膜 / 行为树）按三级优先级解析，升级后仍沿用站点自有资产：
+#   1. 显式 IIR_* 覆盖；2. params 文件里记录的绝对路径；3. 发布树内置默认值。
+# 站点绝对路径缺失时直接失败，绝不静默退回“全部通行”的默认掩膜。
+asset_paths="$root/Master/ROS/nav2/nav2_asset_paths.py"
+nav_maps="$root/Master/ROS/config/maps/c50c-field-20261120"
+
+resolve_asset() {
+    python3 "$asset_paths" --name "$1" --explicit "${2:-}" --key "$3" \
+        --default "$4" --params "$5"
+}
+
+map_yaml=$(resolve_asset map_yaml "${IIR_MAP_YAML:-}" \
+    'map_server.ros__parameters.yaml_filename' \
+    "$nav_maps/c50c-field-20261120.yaml" "$loc_params")
+keepout_yaml=$(resolve_asset keepout_yaml "${IIR_KEEPOUT_YAML:-}" \
+    'filter_mask_server.ros__parameters.yaml_filename' \
+    "$nav_maps/c50c-field-20261120_keepout.yaml" "$nav2_params")
+bt_to_pose_xml=$(resolve_asset bt_to_pose_xml "${IIR_BT_TO_POSE_XML:-}" \
+    'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml' \
+    "$root/Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml" "$nav2_params")
+bt_through_poses_xml=$(resolve_asset bt_through_poses_xml "${IIR_BT_THROUGH_POSES_XML:-}" \
+    'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml' \
+    "$root/Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml" "$nav2_params")
 nav_max_speed="${IIR_NAV_MAX_SPEED:-0.12}"
 nav_min_turning_radius="${IIR_NAV_MIN_TURNING_RADIUS:-0.0}"
 

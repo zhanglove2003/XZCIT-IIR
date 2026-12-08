@@ -312,6 +312,9 @@ install_deps() {
     local packages=(
         python3-colcon-common-extensions python3-venv stm32flash whiptail
         pulseaudio openssl avahi-daemon avahi-utils
+        # PyYAML: run-nav.sh reads the Nav2 params files to resolve asset paths.
+        # PyYAML：run-nav.sh 读取 Nav2 params 文件以解析资产路径。
+        python3-yaml
         ros-humble-ros-base ros-humble-nav2-core ros-humble-nav2-costmap-2d
         ros-humble-nav2-util ros-humble-nav2-regulated-pure-pursuit-controller
         ros-humble-pluginlib ros-humble-angles ros-humble-tf2

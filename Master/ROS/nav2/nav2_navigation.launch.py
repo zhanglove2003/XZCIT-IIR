@@ -15,6 +15,7 @@ Humble 自带 navigation_launch.py 重映射到 /cmd_vel。
 本 launch 只启动软件节点，不启动建图、不启动硬件驱动、不发速度。
 导航模式下不允许 slam_toolbox 同时运行（map->odom 单发布者，见 README 第 4 节）。
 """
+import importlib.util
 import os
 
 from launch import LaunchDescription
@@ -60,11 +61,25 @@ _DEFAULT_BT_THROUGH_POSES = os.path.join(
     _HERE, 'bt_navigate_through_poses_no_spin_backup.xml')
 
 
+def _load_asset_paths():
+    """按文件路径加载同目录的 nav2_asset_paths.py。
+
+    ROS 2 用 SourceFileLoader 加载 launch 文件且不把本目录加入 sys.path，
+    因此普通 import 不可用，只能按路径加载。
+    """
+    path = os.path.join(_HERE, 'nav2_asset_paths.py')
+    spec = importlib.util.spec_from_file_location('nav2_asset_paths', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ASSET_PATHS = _load_asset_paths()
+
+
+
 def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
-    keepout_yaml = LaunchConfiguration('keepout_yaml')
-    bt_to_pose_xml = LaunchConfiguration('bt_to_pose_xml')
-    bt_through_poses_xml = LaunchConfiguration('bt_through_poses_xml')
     use_sim_time = LaunchConfiguration('use_sim_time')
     autostart = LaunchConfiguration('autostart')
     log_level = LaunchConfiguration('log_level')
@@ -73,8 +88,32 @@ def generate_launch_description():
     # Keep commissioning limits until measured speed and steering are accepted.
     # 在实测速度与转向验收前保留首调限值。
     # The keepout mask and behaviour trees are injected here so no board-specific
-    # absolute path lives in the parameters file.
-    # 禁行掩膜与行为树在此注入，参数文件里不再保存板端绝对路径。
+    # absolute path lives in the parameters file. Each resolves at launch time
+    # through the same three-tier priority run-nav.sh uses: explicit override,
+    # then an absolute path recorded in params_file (site assets), then the
+    # repo-shipped default. A missing site asset fails the launch rather than
+    # silently falling back to the all-free default mask.
+    # 禁行掩膜与行为树在此注入，参数文件里不再保存板端绝对路径。三者均在 launch
+    # 期按与 run-nav.sh 一致的三级优先级解析：显式覆盖、params_file 中记录的站点
+    # 绝对路径、仓库内置默认值；站点资产缺失时直接失败，不静默退回默认掩膜。
+    keepout_yaml = _ASSET_PATHS.AssetPathSubstitution(
+        name='keepout_yaml',
+        argument='keepout_yaml',
+        params_argument='params_file',
+        dotted_key='filter_mask_server.ros__parameters.yaml_filename',
+        default_path=_DEFAULT_KEEPOUT)
+    bt_to_pose_xml = _ASSET_PATHS.AssetPathSubstitution(
+        name='bt_to_pose_xml',
+        argument='bt_to_pose_xml',
+        params_argument='params_file',
+        dotted_key='bt_navigator.ros__parameters.default_nav_to_pose_bt_xml',
+        default_path=_DEFAULT_BT_TO_POSE)
+    bt_through_poses_xml = _ASSET_PATHS.AssetPathSubstitution(
+        name='bt_through_poses_xml',
+        argument='bt_through_poses_xml',
+        params_argument='params_file',
+        dotted_key='bt_navigator.ros__parameters.default_nav_through_poses_bt_xml',
+        default_path=_DEFAULT_BT_THROUGH_POSES)
     configured_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites={
@@ -174,14 +213,14 @@ def generate_launch_description():
                                   _HERE, 'nav2_params_20261120.yaml'),
                               description='绝对路径；单写 params_file= 会被 ros2 当未知参数'),
         DeclareLaunchArgument('keepout_yaml',
-                              default_value=_DEFAULT_KEEPOUT,
-                              description='Absolute path to the keepout filter mask YAML'),
+                              default_value='',
+                              description='绝对路径覆盖；留空则按 params_file 记录与内置默认值解析'),
         DeclareLaunchArgument('bt_to_pose_xml',
-                              default_value=_DEFAULT_BT_TO_POSE,
-                              description='Absolute path to the navigate-to-pose behaviour tree XML'),
+                              default_value='',
+                              description='绝对路径覆盖；留空则按 params_file 记录与内置默认值解析'),
         DeclareLaunchArgument('bt_through_poses_xml',
-                              default_value=_DEFAULT_BT_THROUGH_POSES,
-                              description='Absolute path to the navigate-through-poses behaviour tree XML'),
+                              default_value='',
+                              description='绝对路径覆盖；留空则按 params_file 记录与内置默认值解析'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('autostart', default_value='true'),
         DeclareLaunchArgument('log_level', default_value='info'),

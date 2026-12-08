@@ -892,14 +892,16 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertTrue((root / 'Master/ROS/nav2' / name).is_file(), f'缺少 {name}')
 
     def test_nav2_launches_inject_map_keepout_and_behavior_tree_paths(self):
-        """Launches must override the repo-relative defaults with absolute paths.
-        launch 必须用绝对路径覆盖仓库内的相对默认值。
+        """Launches resolve asset paths lazily; args default to empty (no override).
+        launch 延迟解析资产路径，参数默认留空表示未显式覆盖。
         """
         loc_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_localization.launch.py').read_text(
             encoding='utf-8')
         self.assertIn('map_yaml', loc_launch)
         self.assertIn("'map_server.ros__parameters.yaml_filename': map_yaml", loc_launch)
         self.assertIn('RewrittenYaml', loc_launch)
+        self.assertIn('AssetPathSubstitution', loc_launch)
+        self.assertIn("'map_yaml',\n            default_value=''", loc_launch)
 
         nav_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_navigation.launch.py').read_text(
             encoding='utf-8')
@@ -907,11 +909,16 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
                     "'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': bt_to_pose_xml",
                     "'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml':"):
             self.assertIn(key, nav_launch)
+        self.assertIn('AssetPathSubstitution', nav_launch)
+        for argument in ('keepout_yaml', 'bt_to_pose_xml', 'bt_through_poses_xml'):
+            self.assertIn(f"DeclareLaunchArgument('{argument}',\n"
+                          f"                              default_value=''", nav_launch)
 
         run_nav = (DEPLOY / 'run-nav.sh').read_text(encoding='utf-8')
         for env_name in ('IIR_MAP_YAML', 'IIR_KEEPOUT_YAML',
                          'IIR_BT_TO_POSE_XML', 'IIR_BT_THROUGH_POSES_XML'):
             self.assertIn(env_name, run_nav)
+        self.assertIn('nav2_asset_paths.py', run_nav)
         self.assertIn('map_yaml:="$map_yaml"', run_nav)
         self.assertIn('keepout_yaml:="$keepout_yaml"', run_nav)
         self.assertIn('bt_to_pose_xml:="$bt_to_pose_xml"', run_nav)
