@@ -29,7 +29,7 @@ function fixture() {
     setB: (el, text) => { if (el) el.textContent = text; },
     led() {}, midEllide: (el, text) => { el.textContent = text; },
   };
-  const App = { util, Audio: { renderMic() {}, syncSpkFill() {} }, Teleop: { syncPadHint() {} } };
+  const App = { util, Audio: { render() {} }, Teleop: { syncPadHint() {} } };
   const window = { C50C: { Store, App } };
   const document = { querySelector: () => null, querySelectorAll: () => [] };
   const file = path.resolve(__dirname, '..', 'js', 'app-status.js');
@@ -72,14 +72,4 @@ test('network latency displays WebSocket round-trip milliseconds', () => {
   f.ui.rtt = null;
   f.render.renderConn();
   assert.equal(f.element('ov-net-rtt').textContent, '—');
-});
-
-test('playback device status follows the detected audio device', () => {
-  const f = fixture();
-  f.status.audio = { speaker: true, mic_usb: false, volume: 79 };
-  f.render.renderCtrl();
-  assert.equal(f.element('sn-spk-st').textContent, '在线');
-  f.status.audio.speaker = false;
-  f.render.renderCtrl();
-  assert.equal(f.element('sn-spk-st').textContent, '未检测到');
 });

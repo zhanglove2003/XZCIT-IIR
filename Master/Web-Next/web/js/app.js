@@ -174,7 +174,7 @@
   function applyRoute(page, first) {
     var prev = ui.page;
     ui.page = page;
-    if ((page !== 'control' || !ui.authed) && A.state.interaction) A.state.interaction.stopAll();
+    if (page !== 'control' || !ui.authed) A.Audio.stopAll();
 
     var swap = function () {
       for (var key in PAGE_TITLES) {
@@ -303,7 +303,7 @@
     syncAuthButton();
     A.Teleop.syncPadHint();
     if (!on) {
-      if (A.state.interaction) A.state.interaction.stopAll();
+      A.Audio.stopAll();
       A.Teleop.releaseAll();
       if (ui.gear !== 0) A.Teleop.setGear(0);
     }
@@ -560,6 +560,7 @@
     bindCtlTabs();
     A.Teleop.bind();
     A.NavMap.bind();
+    A.Audio.bindDevices();
     A.Status.bind();
 
     Scheduler.frame(A.Status.camFrame);

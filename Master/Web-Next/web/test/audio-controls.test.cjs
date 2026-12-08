@@ -4,13 +4,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture(micFailure, micStatus) {
+function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
   const elements = {};
   const events = {};
   const calls = [];
+  const commands = [];
+  const messages = [];
+  const actions = [];
+  let sendOk = true;
+  let authorized = true;
+  let now = 0;
   function element(id) {
     return elements[id] ||= {
       textContent: '', hidden: id === 'camera-address', muted: false, attrs: {}, handlers: {},
+      style: { setProperty() {} },
       classList: { toggle() {} },
       addEventListener(name, fn) { this.handlers[name] = fn; },
       setAttribute(name, value) { this.attrs[name] = value; },
@@ -26,16 +33,44 @@ function fixture(micFailure, micStatus) {
     setMicrophoneMuted(muted) { calls.push(muted ? 'mute' : 'unmute'); return Promise.resolve({ muted }); },
     microphoneStatus() { return micStatus || (micFailure ? Promise.reject(new Error('音频服务不可用')) : Promise.resolve({ muted: false })); },
   };
-  const util = { $: element, T(el, text) { el.textContent = text; }, setB() {}, toast() {}, requireAuth() { return true; } };
+  const status = { audio: { speaker: true, mic_usb: true, volume: 40 } };
+  const util = {
+    $: element,
+    T(el, text) { el.textContent = text; },
+    setB(el, text) { el.textContent = text; },
+    toast(text) { messages.push(text); },
+    requireAuth(action) { actions.push(action); return authorized; },
+  };
   const window = { location: { hostname: '192.168.1.224' }, C50C: {
-    Store: { state: { ui: { page: 'control', authed: true } }, on(name, fn) { (events[name] ||= []).push(fn); } },
-    App: { util }, Interaction: { create() { return interaction; } },
+    Store: { FLAGS: {}, state: { ui: { page: 'control', authed: true }, status },
+      on(name, fn) { (events[name] ||= []).push(fn); } },
+    WS: { send(command) { commands.push({ ...command }); return sendOk; } },
+    App: { util, Teleop: { syncPadHint() {} } },
+    Interaction: { create() { return interaction; } },
   } };
   const document = { hidden: false, addEventListener() {} };
-  const source = path.resolve(__dirname, '..', 'js', 'app-audio.js');
-  vm.runInNewContext(fs.readFileSync(source, 'utf8'), { window, document });
-  window.C50C.App.Audio.bind();
-  return { element, calls, events, app: window.C50C.App, ui: window.C50C.Store.state.ui };
+  const context = vm.createContext({ window, document, Date: { now: () => now } });
+  const app = window.C50C.App;
+  function load(script) {
+    const source = path.resolve(__dirname, '..', 'js', script);
+    vm.runInContext(fs.readFileSync(source, 'utf8'), context, { filename: source });
+  }
+  load('app-audio.js');
+  app.Audio.bind();
+  app.Audio.bindDevices();
+  if (withStatusRenderer) load('app-status.js');
+  return {
+    element, calls, events, app, ui: window.C50C.Store.state.ui, commands, messages, actions,
+    emit(name, frame) { for (const listener of events[name] || []) listener(frame); },
+    render(overrides) {
+      Object.assign(status.audio, overrides);
+      if (withStatusRenderer) app.Status.renderCtrl();
+      else app.Audio.render(status.audio);
+    },
+    failSend() { sendOk = false; },
+    revokeAuthorization() { authorized = false; },
+    advance(ms) { now += ms; },
+  };
 }
 
 test('talk transmits only while pressed and leaves the vehicle microphone enabled', () => {
@@ -56,7 +91,7 @@ test('authenticated control page starts receiving the robot microphone', async (
 });
 
 test('unavailable audio service shows an error without creating a listening session', async () => {
-  const f = fixture(true);
+  const f = fixture({ micFailure: true });
   f.events.auth[0]({ ok: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.calls, []);
@@ -66,7 +101,7 @@ test('unavailable audio service shows an error without creating a listening sess
 test('leaving control while checking the microphone does not start listening', async () => {
   let finish;
   const status = new Promise(resolve => { finish = resolve; });
-  const f = fixture(false, status);
+  const f = fixture({ micStatus: status });
   f.events.auth[0]({ ok: true });
   f.ui.page = 'overview';
   finish({ muted: false });
@@ -113,4 +148,110 @@ test('camera button reveals independent RTSP address for current host', () => {
   f.element('btn-camera-address').fire('click');
   assert.equal(f.element('camera-address').textContent, 'rtsp://192.168.1.224:8554/camera');
   assert.equal(f.element('camera-address').hidden, false);
+});
+
+test('recording and playback reconcile stale snapshots with matching transitions', () => {
+  const f = fixture();
+  const record = f.element('btn-mic-rec');
+  const playback = f.element('btn-mic-play');
+  f.render({ mic: { phase: 'idle' } });
+  assert.equal(record.textContent, '开始录音');
+  record.fire('click');
+  f.render({ mic: { phase: 'idle' } });
+  assert.equal(record.textContent, '启动中…');
+  assert.equal(record.disabled, true);
+
+  f.render({ mic: { phase: 'recording', recording: true, elapsed_s: 2.2 } });
+  assert.equal(record.textContent, '结束录音');
+  assert.equal(record.attrs['aria-pressed'], 'true');
+  record.fire('click');
+  assert.equal(record.textContent, '保存中…');
+
+  f.emit('mic_reply', { mic: { phase: 'idle', has_recording: true, duration_s: 2.2 } });
+  assert.equal(f.element('sn-mic-rec').textContent, '已录 2.2s');
+  assert.equal(playback.disabled, false);
+  playback.fire('click');
+  assert.equal(playback.textContent, '播放中…');
+  f.emit('ws_close');
+  assert.equal(playback.textContent, '播放录音');
+  assert.deepEqual(f.commands, [{ t: 'mic_record_start' }, { t: 'mic_record_stop' }, { t: 'mic_play' }]);
+  assert.deepEqual(f.actions, ['麦克风录音', '结束录音', '播放录音']);
+});
+
+test('playback device status follows the detected audio device', () => {
+  const f = fixture({ withStatusRenderer: true });
+  f.render({ speaker: true, mic_usb: false, volume: 79 });
+  assert.equal(f.element('sn-spk-st').textContent, '在线');
+  f.render({ speaker: false });
+  assert.equal(f.element('sn-spk-st').textContent, '未检测到');
+});
+
+test('failed recording and playback sends restore controls and report the failure', () => {
+  const f = fixture();
+  f.render({ mic: { phase: 'idle', has_recording: true, duration_s: 2.2 } });
+  f.failSend();
+  const record = f.element('btn-mic-rec');
+  const playback = f.element('btn-mic-play');
+  record.fire('click');
+  playback.fire('click');
+  assert.equal(record.textContent, '开始录音');
+  assert.equal(playback.textContent, '播放录音');
+  assert.equal(record.disabled, false);
+  assert.equal(playback.disabled, false);
+  assert.deepEqual(f.messages, ['控制通道未连接，无法操作麦克风', '控制通道未连接，无法播放录音']);
+
+  f.revokeAuthorization();
+  record.fire('click');
+  playback.fire('click');
+  f.element('btn-spk-test').fire('click');
+  assert.deepEqual(f.commands, [{ t: 'mic_record_start' }, { t: 'mic_play' }]);
+});
+
+test('speaker keeps a pending value until the board acknowledges or catches up', () => {
+  const f = fixture();
+  const volume = f.element('spk-vol');
+  const label = f.element('spk-vol-v');
+  f.render({ volume: 40 });
+  assert.equal(volume.value, 40);
+  assert.equal(label.textContent, '40%');
+  volume.value = '52';
+  volume.fire('input');
+  volume.fire('change');
+  f.render({ volume: 40 });
+  assert.equal(label.textContent, '52%');
+
+  f.emit('sensor_reply', { ok: true, volume: 51 });
+  assert.equal(volume.value, 51);
+  assert.equal(volume.attrs['aria-valuetext'], '51%');
+  f.render({ volume: 40 });
+  assert.equal(label.textContent, '51%');
+  f.render({ volume: 51 });
+  f.render({ volume: 48 });
+  assert.equal(label.textContent, '48%');
+  f.element('btn-spk-test').fire('click');
+  assert.deepEqual(f.commands, [{ t: 'speaker_volume', volume: 52 }, { t: 'speaker_test' }]);
+});
+
+test('obsolete speaker acknowledgements leave new unsent edits in place until timeout', () => {
+  const f = fixture();
+  const volume = f.element('spk-vol');
+  f.render({ volume: 40 });
+  volume.value = '52';
+  volume.fire('input');
+  volume.fire('change');
+  volume.value = '56';
+  volume.fire('input');
+  f.emit('sensor_reply', { ok: true, volume: 51 });
+  f.render({ volume: 40 });
+  assert.equal(volume.value, '56');
+  f.advance(8001);
+  f.render({ volume: 40 });
+  assert.equal(volume.value, 40);
+
+  volume.value = '63';
+  volume.fire('input');
+  volume.fire('change');
+  f.emit('sensor_reply', { ok: false, volume: null });
+  f.render({ volume: 40 });
+  assert.equal(volume.value, 40);
 });

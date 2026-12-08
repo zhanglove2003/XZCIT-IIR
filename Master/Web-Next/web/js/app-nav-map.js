@@ -1,8 +1,8 @@
 /* =====================================================================
  * app-nav-map.js — 导航/地图域：地图模式、选点导航/航点、巡航、重定位、
- *                    传感器重启、喇叭/麦克风控制（控制页绑定）
+ *                    传感器重启（控制页绑定）
  * Nav/map domain: map modes, click-to-goal/waypoints, patrol, relocalize,
- *                 sensor restart, speaker/mic controls (control-page bindings).
+ *                 sensor restart (control-page bindings).
  * 零构建原生 IIFE：注册到 window.C50C.App.NavMap，由 app.js 启动时 bind()。
  * ===================================================================== */
 (function () {
@@ -21,9 +21,6 @@
   function requireAuth(a) { return A.util.requireAuth(a); }
   /* cross-domain forwarders (resolved at call time after app.js loads A.util). */
   function isManualLocked() { return A.Teleop.isManualLocked(); }
-  function applyMicSnapshot(m) { return A.Audio.applyMicSnapshot(m); }
-  function renderMic(a) { return A.Audio.renderMic(a); }
-  function syncSpkFill(e) { return A.Audio.syncSpkFill(e); }
   function navStateText(s) { return A.Status.navStateText(s); }
 
   /* ================= 地图页控件 ================= */
@@ -188,87 +185,6 @@
           toast(p[2] + '指令已下发，恢复需十几秒', 'ok');
         }
       });
-    });
-    // 喇叭：测试三声 + 音量条（松手才下发，拖动过程只更新读数，避免
-    // 每个像素一条命令）。音量持久化在 es8388 的 PCM 控件里，刷新后
-    // 由 status.audio.volume 回填。
-    $('btn-spk-test').addEventListener('click', function () {
-      if (!requireAuth('测试喇叭')) return;
-      C.WS.send({ t: 'speaker_test' });
-    });
-    // 矩阵麦克风：按下录音，再按结束；录制完成可经车体喇叭回放。
-    var micUi = state.micUi;
-    var micRecBtn = $('btn-mic-rec');
-    var micPlayBtn = $('btn-mic-play');
-    if (micRecBtn) {
-      micRecBtn.addEventListener('click', function () {
-        if (micUi.pending || micUi.phase === 'starting' || micUi.phase === 'stopping' || micUi.playing) return;
-        var stopping = micUi.recording;
-        if (!requireAuth(stopping ? '结束录音' : '麦克风录音')) return;
-        var cmd = stopping ? 'mic_record_stop' : 'mic_record_start';
-        micUi.pending = stopping ? 'stop' : 'start';
-        micUi.pendingAt = Date.now();
-        if (!C.WS.send({ t: cmd })) {
-          micUi.pending = null;
-          toast('控制通道未连接，无法操作麦克风', 'bad');
-        }
-        renderMic(Store.state.status && Store.state.status.audio);
-      });
-    }
-    if (micPlayBtn) {
-      micPlayBtn.addEventListener('click', function () {
-        if (!micUi.has_recording || micUi.recording || micUi.playing || micUi.pending) return;
-        if (!requireAuth('播放录音')) return;
-        micUi.pending = 'play';
-        micUi.pendingAt = Date.now();
-        if (!C.WS.send({ t: 'mic_play' })) {
-          micUi.pending = null;
-          toast('控制通道未连接，无法播放录音', 'bad');
-        }
-        renderMic(Store.state.status && Store.state.status.audio);
-      });
-    }
-    function clearMicPending() {
-      if (!micUi.pending) return;
-      micUi.pending = null;
-      renderMic(Store.state.status && Store.state.status.audio);
-    }
-    Store.on('mic_reply', function (m) {
-      micUi.pending = null;
-      if (m && m.mic) applyMicSnapshot(m.mic);
-      renderMic(Store.state.status && Store.state.status.audio);
-    });
-    Store.on('manual_error', clearMicPending);
-    Store.on('ws_close', clearMicPending);
-    var vol = $('spk-vol');
-    vol.addEventListener('input', function () {
-      state.spkPend = { v: Number(vol.value), t: Date.now() };
-      T($('spk-vol-v'), vol.value + '%');
-      vol.setAttribute('aria-valuetext', vol.value + '%');
-      syncSpkFill(vol);
-    });
-    vol.addEventListener('change', function () {
-      if (!requireAuth('调节音量')) return;
-      state.spkPend = { v: Number(vol.value), t: Date.now(), sent: true };
-      C.WS.send({ t: 'speaker_volume', volume: Number(vol.value) });
-    });
-    Store.on('sensor_reply', function (m) {
-      // 音量命令的回执带板端回读真值（amixer 会取整到原始刻度），
-      // 到手立刻定值，不等 5 s 快照；只认最近一次已发送的调整，
-      // 拖动中途（sent 已被 input 刷掉）的旧回执不抢。
-      // 失败回执 volume 为 null，也要清 pending 让状态帧恢复板端真值
-      if (!m) return;
-      if (!m.ok) {
-        if (state.spkPend && state.spkPend.sent) state.spkPend = null;
-        return;
-      }
-      if (typeof m.volume !== 'number') return;
-      if (!state.spkPend || !state.spkPend.sent) return;
-      state.spkPend = { v: m.volume, t: Date.now() };
-      vol.value = m.volume;
-      vol.setAttribute('aria-valuetext', m.volume + '%');
-      T($('spk-vol-v'), m.volume + '%');
-      syncSpkFill(vol);
     });
     $('btn-nav-home').addEventListener('click', function () {
       if (!requireAuth('回场')) return;

@@ -24,9 +24,6 @@
   /* cross-domain forwarders. */
   function setGear(v) { return A.Teleop.setGear(v); }
   function syncPadHint() { return A.Teleop.syncPadHint(); }
-  function applyMicSnapshot(m) { return A.Audio.applyMicSnapshot(m); }
-  function renderMic(a) { return A.Audio.renderMic(a); }
-  function syncSpkFill(e) { return A.Audio.syncSpkFill(e); }
 
   /* ================= 日志页 ================= */
 
@@ -586,44 +583,7 @@
       var v = (st.nodes || {})[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    var audio = st.audio;
-    var spkOn = !!(audio && typeof audio === 'object' && audio.speaker);
-    if (audio && typeof audio === 'object') {
-      setB($('sn-spk-st'), audio.speaker ? '在线' : '未检测到', !!audio.speaker);
-      setB($('sn-mic-st'), audio.mic_usb ? '在线' : '未检测到', !!audio.mic_usb);
-    } else {
-      setB($('sn-spk-st'), '无数据', null);
-      setB($('sn-mic-st'), '无数据', null);
-    }
-    // 喇叭音量：没检测到喇叭就置灰，避免对着空设备调音量自我安慰；
-    // 用户正在拖动的这半秒不回写，防止状态帧把滑块弹回去。
-    // audio.volume 是板端 5 s 一轮的快照，刚调完音量时还是旧值——
-    // spkPend 未清（回执定值 / 状态帧追上 / 8 s 超时）前整块不回写，
-    // 否则数字会被旧值压住「等一会儿才变」。
-    var spkVol = $('spk-vol');
-    var spkBtn = $('btn-spk-test');
-    if (spkVol) {
-      spkVol.disabled = !spkOn;
-      if (spkBtn) spkBtn.disabled = !spkOn;
-      var volVal = audio && typeof audio === 'object' ? audio.volume : null;
-      if (typeof volVal === 'number') {
-        if (state.spkPend && (volVal === state.spkPend.v || Date.now() - state.spkPend.t > 8000)) state.spkPend = null;
-        if (!state.spkPend) {
-          if (document.activeElement !== spkVol) spkVol.value = volVal;
-          spkVol.setAttribute('aria-valuetext', volVal + '%');
-          syncSpkFill(spkVol);
-          T($('spk-vol-v'), volVal + '%');
-        }
-      } else {
-        state.spkPend = null;
-        spkVol.setAttribute('aria-valuetext', '不可用');
-        T($('spk-vol-v'), '—');
-      }
-    }
-    if (audio && typeof audio === 'object' && audio.mic && typeof audio.mic === 'object') {
-      applyMicSnapshot(audio.mic);
-    }
-    renderMic(audio);
+    A.Audio.render(st.audio);
 
     var nav = st.nav || {};
     T($('nav-state'), navStateText(nav.state));

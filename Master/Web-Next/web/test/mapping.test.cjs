@@ -24,7 +24,6 @@ function fixture(responses) {
     on(name, handler) { (events[name] ||= []).push(handler); },
   };
   const window = { C50C: { Store: store, App: {
-    state: { micUi: {} },
     util: { $: element, T(el, text) { el.textContent = text; },
       toast(text) { messages.push(text); }, requireAuth() { return true; } },
   } } };

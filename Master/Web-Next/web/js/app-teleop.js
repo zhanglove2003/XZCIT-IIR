@@ -12,8 +12,6 @@
 
   /* Shared mutable domain state (initialized once here; other domain files load after). */
   A.state = A.state || {
-    spkPend: null,
-    micUi: { phase: 'idle', recording: false, playing: false, has_recording: false, duration_s: null, elapsed_s: 0, pending: null, pendingAt: 0 },
     pressed: [],
     hbTimer: 0,
     camImg: (function () { var im = new Image(); im.onload = function () { A.state.camDirty = true; }; return im; })(),
@@ -24,7 +22,6 @@
     logFilter: { time: 'all', type: '', dir: '', q: '' },
     logErr: '',
     poseWasUsable: null,
-    interaction: null,
   };
   var state = A.state;
 
