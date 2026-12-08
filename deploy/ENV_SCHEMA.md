@@ -13,9 +13,9 @@
 - **现役 `IIR_*`**：当前推荐使用的变量前缀。
 - **遗留 `OPI_*`**：Gateway 与 Web-Next 仍沿用的历史前缀（保留以兼容既有部署脚本与
   板端 `wp5.env`，短期不重命名）。`OPI_GATEWAY_*` 由 `Master/Gateway` 消费，
-  `OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next` 消费。
-- **兼容回退**：管理员令牌 `IIR_ADMIN_TOKEN` 未设置时，Gateway/OTA/Web-Next 均回退读取
-  旧名 `IIR_OTA_ADMIN_TOKEN`（见 `Master/iir_common/auth.py` 与各 `settings.py`）。
+  `OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next` 消费，OTA 也读取 `OPI_WEB_PASSWORD_SHA256`。
+- **兼容回退**：Gateway、OTA、BLE 和 Web-Next 先读取 `IIR_ADMIN_TOKEN`。去掉两端空白后为空时，
+  回退读取旧名 `IIR_OTA_ADMIN_TOKEN`。三个 Python 服务共用 `Master/iir_common/auth.py`。
 
 ## 字段说明
 
@@ -49,9 +49,9 @@
 
 | 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |
 | --- | --- | --- | --- | --- |
-| `IIR_ADMIN_TOKEN` | Web-Next / Gateway / OTA | 空（空=写接口 fail-closed 401） | 生产必填 | 回退 `IIR_OTA_ADMIN_TOKEN` |
-| `IIR_OTA_ADMIN_TOKEN` | OTA / Gateway / Web-Next（回退源） | 空 | 否（旧名） | 旧名，被 `IIR_ADMIN_TOKEN` 覆盖 |
-| `OPI_WEB_PASSWORD_SHA256` | Web-Next | 空 | 否（与 token 二选一） | 遗留 `OPI_` 前缀 |
+| `IIR_ADMIN_TOKEN` | Web-Next / Gateway / OTA / BLE | 空 | Gateway 抓拍写入与 BLE 配网需配置现役或旧名令牌，Web-Next 与 OTA 也接受已配置的 Web 口令 | 回退 `IIR_OTA_ADMIN_TOKEN` |
+| `IIR_OTA_ADMIN_TOKEN` | Web-Next / Gateway / OTA / BLE（回退源） | 空 | 否（旧名） | 旧名，被 `IIR_ADMIN_TOKEN` 覆盖 |
+| `OPI_WEB_PASSWORD_SHA256` | Web-Next / OTA | 空 | Web-Next 用户名和口令登录需要此项，Bearer 鉴权可以使用管理员令牌 | 遗留 `OPI_` 前缀 |
 | `OPI_BRIDGE_TOKEN` | Web-Next（`/bridge` 端点） | 空（空=全部 401 fail-closed） | ros 模式必填 | 遗留 `OPI_` 前缀 |
 
 ## 3. Web-Next（Rust，:8088）

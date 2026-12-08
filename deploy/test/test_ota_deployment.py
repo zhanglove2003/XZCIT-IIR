@@ -1,7 +1,23 @@
+import os
+import sys
 import unittest
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from unittest.mock import patch
 
 DEPLOY = Path(__file__).resolve().parents[1]
+MASTER = DEPLOY.parent / 'Master'
+
+
+def _load_settings(service):
+    """Load a service's settings with the deployment launcher's PYTHONPATH."""
+    spec = spec_from_file_location(f'{service.lower()}_settings_isolated',
+                                   MASTER / service / 'app/settings.py')
+    module = module_from_spec(spec)
+    with patch.object(sys, 'path', [str(MASTER), *sys.path]), \
+            patch.dict(sys.modules, {spec.name: module}):
+        spec.loader.exec_module(module)
+    return module.Settings
 
 
 class OtaDeploymentContractTest(unittest.TestCase):
@@ -93,19 +109,7 @@ class OtaDeploymentContractTest(unittest.TestCase):
         """Verify Master/OTA settings and wp5.env.example align with iir-chassis.service.
         验证 Master/OTA 配置与 wp5.env.example 中的底盘服务名与 iir-chassis.service 一致。
         """
-        import importlib.util
-        import sys
-        settings_path = DEPLOY.parent / 'Master/OTA/app/settings.py'
-        spec = importlib.util.spec_from_file_location('ota_settings_isolated', settings_path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        try:
-            spec.loader.exec_module(module)
-        finally:
-            sys.modules.pop(spec.name, None)
-        Settings = module.Settings
-
-        settings = Settings()
+        settings = _load_settings('OTA')()
         self.assertEqual(settings.chassis_service, 'iir-chassis.service')
         self.assertEqual(settings.chassis_scope, 'user')
         self.assertEqual(settings.flash_cmd_device, '/dev/iir_chassis')
@@ -120,6 +124,22 @@ class OtaDeploymentContractTest(unittest.TestCase):
 
         target_text = (DEPLOY / 'systemd/iir.target').read_text(encoding='utf-8')
         self.assertNotIn('iir-ota-agent.service', target_text)
+
+    def test_gateway_and_ota_read_admin_tokens_with_the_same_precedence(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('IIR_ADMIN_TOKEN', 'IIR_OTA_ADMIN_TOKEN')}
+        settings_types = [_load_settings('Gateway'), _load_settings('OTA')]
+        cases = [
+            ({}, ''),
+            ({'IIR_ADMIN_TOKEN': '  current  '}, 'current'),
+            ({'IIR_OTA_ADMIN_TOKEN': '  legacy  '}, 'legacy'),
+            ({'IIR_ADMIN_TOKEN': '   ', 'IIR_OTA_ADMIN_TOKEN': '  legacy  '}, 'legacy'),
+            ({'IIR_ADMIN_TOKEN': '  current  ', 'IIR_OTA_ADMIN_TOKEN': 'legacy'}, 'current'),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides), patch.dict(os.environ, env | overrides, clear=True):
+                self.assertEqual([settings.from_env().admin_token for settings in settings_types],
+                                 [expected, expected])
 
 
 if __name__ == '__main__':

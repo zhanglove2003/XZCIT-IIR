@@ -8,6 +8,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from iir_common.auth import admin_token_from_env
+
 
 @dataclass
 class Settings:
@@ -65,10 +67,7 @@ class Settings:
             target_mcu=os.environ.get('IIR_OTA_TARGET_MCU', 'STM32F407VET6'),
             chassis_type=os.environ.get('IIR_OTA_CHASSIS_TYPE', 'DIFF'),
             host_arch=os.environ.get('IIR_OTA_HOST_ARCH', 'aarch64'),
-            admin_token=(
-                os.environ.get('IIR_ADMIN_TOKEN', '').strip()
-                or os.environ.get('IIR_OTA_ADMIN_TOKEN', '').strip()
-            ),
+            admin_token=admin_token_from_env(),
             password_sha256=os.environ.get('OPI_WEB_PASSWORD_SHA256', ''),
             telemetry_url=os.environ.get('IIR_OTA_TELEMETRY_URL', 'http://127.0.0.1:8089/internal/ota/state'),
             root=Path(os.environ.get('IIR_OTA_ROOT', '/opt/iir')),

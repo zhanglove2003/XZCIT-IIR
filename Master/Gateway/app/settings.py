@@ -8,6 +8,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from iir_common.auth import admin_token_from_env
+
 
 @dataclass
 class Settings:
@@ -88,8 +90,5 @@ class Settings:
             port=int(os.environ.get('OPI_GATEWAY_PORT', '8089')),
             max_history=int(os.environ.get('OPI_GATEWAY_MAX_HISTORY', '500')),
             require_charging_status=require_charging_status,
-            admin_token=(
-                os.environ.get('IIR_ADMIN_TOKEN', '').strip()
-                or os.environ.get('IIR_OTA_ADMIN_TOKEN', '').strip()
-            ),
+            admin_token=admin_token_from_env(),
         )
