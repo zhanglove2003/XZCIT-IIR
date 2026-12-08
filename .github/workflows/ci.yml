@@ -187,6 +187,11 @@ jobs:
             deploy/test/test_mapping_runtime.py \
             deploy/test/test_nav_mapping_perception.py \
             deploy/test/test_nav2_asset_priority.py -q
+      - name: Run offline fleet, camera and boot contract tests
+        run: |
+          python -X utf8 -m pytest -q \
+            deploy/test/test_fleet_ota.py deploy/test/test_camera_rotation.py \
+            deploy/test/test_camera_service.py deploy/test/test_boot_selfcheck.py
       - name: Run OTA agent tests
         # Run separately: Gateway, OTA and BLE all use the top-level `app` package.
         # 分开运行：Gateway、OTA 与 BLE 都使用顶层 `app` 包，同一进程会冲突。
