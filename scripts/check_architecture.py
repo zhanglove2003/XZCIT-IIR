@@ -14,7 +14,7 @@ Rules / 规则:
   R3  Logging discipline: no raw eprintln!/println! in Web-Next Rust production
       (excluding #[cfg(test)] and logging.rs); no raw print( in Gateway/OTA/ROS
       production (allowlist: opi_robot/scripts/, iir_interaction/asr.py).
-  R4  Module boundary + size ratchet: iir_common must not import Gateway/OTA;
+  R4  Module boundary + size ratchet: iir_common must not import Gateway/OTA/BLE;
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
@@ -36,6 +36,7 @@ two tools differ in authority source, exit-code semantics and rule registry.
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import json
 import os
@@ -495,16 +496,35 @@ def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
     return res
 
 
-_IIC_REVERSE_IMPORT = (
-    re.compile(r"^\s*from\s+(?:Master\.)?(?:Gateway|OTA)(?:[.\s]|$)"),
-    re.compile(r"^\s*import\s+(?:Master\.)?(?:Gateway|OTA)(?:[.,\s]|$)"),
-)
+_SERVICE_PACKAGES = frozenset({"Gateway", "OTA", "BLE"})
+
+
+def _service_imports(tree: ast.AST, package: tuple[str, ...]):
+    """Yield statically imported service modules and their statement lines.
+    返回静态导入的服务模块及其语句行号。
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [tuple(alias.name.split(".")) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            prefix = package[:len(package) - node.level + 1] if node.level else ()
+            if node.level > len(package):
+                continue
+            module = prefix + (tuple(node.module.split(".")) if node.module else ())
+            modules = [module + (alias.name,) for alias in node.names]
+        else:
+            continue
+        for module in modules:
+            scope = module[1:] if module[0] == "Master" else module
+            if scope and (scope[0] in _SERVICE_PACKAGES or module[0] == "app"):
+                yield node.lineno, scope[0]
 
 
 def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
     res = RuleResult("R4", "module boundary + size ratchet")
     res.checked = 1
-    # iir_common must not import Gateway/OTA.
+    # Shared code is below the service packages in the dependency graph.
+    # 共享代码位于服务包的依赖下层。
     for rel in ctx.files:
         if not (rel.startswith("Master/iir_common/") and rel.endswith(".py")):
             continue
@@ -512,11 +532,14 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
         if lines is None:
             res.errors.append(RuleError("R4", f"cannot read {rel}"))
             continue
-        for i, line in enumerate(lines, start=1):
-            if line.lstrip().startswith("#"):
-                continue
-            if any(p.search(line) for p in _IIC_REVERSE_IMPORT):
-                res.violations.append(Violation("R4", rel, i, "reverse dependency on Gateway|OTA"))
+        try:
+            tree = ast.parse("\n".join(lines), filename=rel)
+        except SyntaxError as exc:
+            res.errors.append(RuleError("R4", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
+            continue
+        package = tuple(rel.split("/")[:-1])
+        for lineno, service in sorted(set(_service_imports(tree, package))):
+            res.violations.append(Violation("R4", rel, lineno, f"reverse dependency on {service}"))
     # Size ratchet: ros/*.rs (exclude tests.rs) and web/js/*.js.
     for rel in ctx.files:
         if re.match(r"^Master/Web-Next/src/ros/[^/]+\.rs$", rel):

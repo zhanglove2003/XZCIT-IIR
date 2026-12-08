@@ -199,10 +199,38 @@ def test_r3_comment_cfg_test_and_pprint_are_clean(tmp_path: Path) -> None:
 # R4 — module boundary + size ratchet / 模块边界与体量棘轮
 # ---------------------------------------------------------------------------
 
-def test_r4_iir_common_reverse_dependency(tmp_path: Path) -> None:
+@pytest.mark.parametrize(('module', 'statement'), [
+    ('a', 'from Gateway.app import settings'),
+    ('a', 'import os, OTA.app as ota'),
+    ('a', 'from Master import (BLE as provisioning,)'),
+    ('a', 'from Master.BLE.app import settings'),
+    ('a', 'from ..Gateway.app import settings'),
+    ('a', 'from .. import BLE'),
+    ('nested/a', 'from ... import Gateway'),
+    ('a', 'from app import settings'),
+])
+def test_r4_iir_common_reverse_dependency(tmp_path: Path, module: str, statement: str) -> None:
     root = make_repo(tmp_path)
-    inject(root, "Master/iir_common/a.py", "from Gateway.app import settings\n")
+    inject(root, f'Master/iir_common/{module}.py', statement + '\n')
     _assert_hit(run_gate(root), "R4")
+
+
+def test_r4_iir_common_allows_shared_imports_and_example_text(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/iir_common/nested/a.py',
+           '"""Example from a service.\nfrom Gateway.app import settings\n"""\n'
+           'from .. import auth\n'
+           'from iir_common import auth\n'
+           'from fastapi import HTTPException\n')
+    _assert_clean(run_gate(root))
+
+
+def test_r4_iir_common_reports_syntax_errors(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/iir_common/a.py', '\nfrom Gateway import (\n')
+    result = run_gate(root)
+    assert result.returncode == 2, result.stdout
+    assert '[R4] ERROR: cannot parse Master/iir_common/a.py:2:' in result.stdout
 
 
 def test_r4_rust_module_over_size(tmp_path: Path) -> None:
