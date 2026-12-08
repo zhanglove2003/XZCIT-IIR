@@ -54,6 +54,16 @@ def _prefs_force_https(prefs: dict) -> bool:
     return bool(value)
 
 
+def web_endpoint_fields(prefs: dict) -> dict[str, int | bool]:
+    """Normalize the connection fields shared by both BLE payloads.
+    归一化两种 BLE 载荷共用的连接字段。
+    """
+    return {
+        'web_port': _prefs_port(prefs),
+        'force_https': _prefs_force_https(prefs),
+    }
+
+
 def read_battery() -> tuple[float | None, int | None]:
     """Read battery voltage (V) and capacity (%), falling back to ``(None, None)``.
     读取电池电压（V）与电量（%），失败时回退 ``(None, None)``。
@@ -147,8 +157,7 @@ def build_status(
         'hostname': hostname,
         'wifi_ssid': _str_or_none(wifi_ssid),
         'ipv4': _str_or_none(ipv4),
-        'web_port': _prefs_port(prefs or {}),
-        'force_https': _prefs_force_https(prefs or {}),
+        **web_endpoint_fields(prefs or {}),
         'battery_v': voltage,
         'battery_pct': capacity,
         'fw_version': fw_version or '',

@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app import gatt
-from app import state as state_module
 from app.settings import Settings
 from app.state import Provisioner
 
@@ -53,43 +52,6 @@ def _wait_for(predicate, timeout=5.0):
             return True
         time.sleep(0.01)
     return False
-
-
-@pytest.mark.parametrize(
-    'prefs,expected',
-    [
-        ({}, 8443),
-        ({'web_port': 9000}, 9000),
-        ({'web_port': '9000'}, 9000),
-        ({'web_port': 'bad'}, 8443),
-        ({'web_port': None}, 8443),
-        ({'web_port': 0}, 8443),
-        ({'web_port': 70000}, 8443),
-    ],
-)
-def test_prefs_port_normalization(prefs, expected):
-    assert state_module._prefs_port(prefs) == expected
-
-
-@pytest.mark.parametrize(
-    'prefs,expected',
-    [
-        ({}, True),
-        ({'force_https': True}, True),
-        ({'force_https': False}, False),
-        ({'force_https': 'false'}, False),
-        ({'force_https': '0'}, False),
-        ({'force_https': 'no'}, False),
-        ({'force_https': 'off'}, False),
-        ({'force_https': ''}, False),
-        ({'force_https': 'yes'}, True),
-        ({'force_https': 0}, False),
-        ({'force_https': 1}, True),
-        ({'force_https': None}, False),
-    ],
-)
-def test_prefs_force_https_normalization(prefs, expected):
-    assert state_module._prefs_force_https(prefs) is expected
 
 
 def test_snapshot_defaults_when_prefs_missing(tmp_path):

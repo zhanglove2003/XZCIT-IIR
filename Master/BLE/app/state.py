@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from .status import read_ipv4, read_prefs
+from .status import read_ipv4, read_prefs, web_endpoint_fields
 from .wifi import connect_wifi, validate_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,8 +43,7 @@ class Provisioner:
         return {
             'state': state,
             'ipv4': ipv4,
-            'web_port': _prefs_port(prefs),
-            'force_https': _prefs_force_https(prefs),
+            **web_endpoint_fields(prefs),
             'error': error,
         }
 
@@ -107,20 +106,3 @@ class Provisioner:
             callback(self.snapshot())
         except Exception:  # noqa: BLE001 - notification must not kill the daemon
             _LOGGER.exception('provisioning change callback failed')
-
-
-def _prefs_port(prefs: dict) -> int:
-    try:
-        port = int(prefs.get('web_port', 8443))
-    except (TypeError, ValueError):
-        return 8443
-    return port if 1 <= port <= 65535 else 8443
-
-
-def _prefs_force_https(prefs: dict) -> bool:
-    value = prefs.get('force_https', True)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() not in ('false', '0', 'no', 'off', '')
-    return bool(value)

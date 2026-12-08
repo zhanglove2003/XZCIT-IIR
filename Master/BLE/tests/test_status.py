@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from app import status
+from app.state import Provisioner
 
 
 def _completed(returncode=0, stdout=''):
@@ -49,11 +50,17 @@ def test_read_prefs_returns_object(tmp_path):
         ({'web_port': 'bad'}, 8443),
         ({'web_port': None}, 8443),
         ({'web_port': 0}, 8443),
+        ({'web_port': 1}, 1),
+        ({'web_port': 65535}, 65535),
         ({'web_port': 65536}, 8443),
     ],
 )
-def test_prefs_port_falls_back_to_default(prefs, expected):
-    assert status._prefs_port(prefs) == expected
+def test_ble_payloads_report_normalized_web_port(tmp_path, prefs, expected):
+    prefs_path = tmp_path / 'robot_prefs.json'
+    prefs_path.write_text(json.dumps(prefs), encoding='utf-8')
+
+    assert status.build_status('iir', None, None, prefs, (None, None), '')['web_port'] == expected
+    assert Provisioner(str(prefs_path)).snapshot()['web_port'] == expected
 
 
 @pytest.mark.parametrize(
@@ -66,6 +73,7 @@ def test_prefs_port_falls_back_to_default(prefs, expected):
         ({'force_https': '0'}, False),
         ({'force_https': 'no'}, False),
         ({'force_https': 'off'}, False),
+        ({'force_https': ' OFF '}, False),
         ({'force_https': ''}, False),
         ({'force_https': 'true'}, True),
         ({'force_https': 'yes'}, True),
@@ -74,8 +82,12 @@ def test_prefs_port_falls_back_to_default(prefs, expected):
         ({'force_https': None}, False),
     ],
 )
-def test_prefs_force_https_normalization(prefs, expected):
-    assert status._prefs_force_https(prefs) is expected
+def test_ble_payloads_report_normalized_https_preference(tmp_path, prefs, expected):
+    prefs_path = tmp_path / 'robot_prefs.json'
+    prefs_path.write_text(json.dumps(prefs), encoding='utf-8')
+
+    assert status.build_status('iir', None, None, prefs, (None, None), '')['force_https'] is expected
+    assert Provisioner(str(prefs_path)).snapshot()['force_https'] is expected
 
 
 def test_read_battery_converts_microvolts(tmp_path):
