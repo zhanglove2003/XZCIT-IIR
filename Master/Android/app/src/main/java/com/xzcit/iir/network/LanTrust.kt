@@ -7,7 +7,6 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSession
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -67,10 +66,6 @@ class InMemoryCertPinStore : CertPinStore {
  */
 object LanTrust {
 
-    /** Platform verifier: SAN/IP-SAN aware on Android, JDK verifier in unit tests. 平台校验器：Android 上按 SAN/IP SAN 校验，单测中为 JDK 实现。 */
-    private val platformHostnameVerifier: HostnameVerifier =
-        HttpsURLConnection.getDefaultHostnameVerifier()
-
     fun trustManagerFor(host: String, pinStore: CertPinStore): X509TrustManager {
         val delegate = defaultTrustManager()
         val normalizedHost = host.trim().lowercase()
@@ -96,10 +91,14 @@ object LanTrust {
 
     /**
      * Strict verifier for the configured host: the URL host must be that host and
-     * the peer certificate must be valid for it. Delegating the SAN check keeps the
-     * platform rules (DNS/IP SAN, no CN fallback) instead of a lax verifier.
-     * 面向已配置主机的严格校验：URL 主机必须就是该主机，且对端证书必须对其有效；
-     * 把 SAN 校验交给平台规则（DNS/IP SAN，不回退到 CN），而不是放宽校验。
+     * the peer leaf certificate must carry a matching subjectAltName. The SAN match
+     * is implemented here (an RFC 6125 subset) rather than delegated to the platform
+     * verifier: the JDK and Android verifiers disagree on IP-literal hosts, and a
+     * TLS client must not depend on that difference. There is no CN fallback.
+     * 面向已配置主机的严格校验：URL 主机必须就是该主机，且对端叶证书必须带有匹配
+     * 的 subjectAltName。SAN 匹配在本类内实现（RFC 6125 子集），不委托平台校验器：
+     * JVM 与 Android 对 IP 字面量主机的处理不一致，TLS 客户端不能依赖该差异。
+     * 不回退到 CN。
      */
     fun hostnameVerifierFor(expectedHost: String): HostnameVerifier {
         val host = expectedHost.trim()
@@ -107,8 +106,55 @@ object LanTrust {
             override fun verify(hostname: String?, session: SSLSession?): Boolean {
                 if (hostname == null || session == null) return false
                 if (!hostname.equals(host, ignoreCase = true)) return false
-                return platformHostnameVerifier.verify(hostname, session)
+                val peer = runCatching { session.peerCertificates.firstOrNull() }.getOrNull()
+                val leaf = peer as? X509Certificate ?: return false
+                return matchesSubjectAlternativeName(host, leaf)
             }
+        }
+    }
+
+    /** True when [leaf] names [host] in its subjectAltName extension. 叶证书的 SAN 是否覆盖 [host]。 */
+    private fun matchesSubjectAlternativeName(host: String, leaf: X509Certificate): Boolean {
+        val alternatives = runCatching { leaf.subjectAlternativeNames }.getOrNull() ?: return false
+        val ipLiteral = isIpLiteral(host)
+        for (alternative in alternatives) {
+            val type = alternative.getOrNull(0) as? Int ?: continue
+            val value = alternative.getOrNull(1) as? String ?: continue
+            if (ipLiteral) {
+                if (type == SAN_TYPE_IP_ADDRESS && value.equals(host, ignoreCase = true)) return true
+            } else if (type == SAN_TYPE_DNS_NAME && matchesDnsName(host, value)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Exact DNS match, or a single-label wildcard such as `*.robot.local`. 精确匹配或单级通配符。 */
+    private fun matchesDnsName(host: String, pattern: String): Boolean {
+        val name = host.trimEnd('.').lowercase()
+        val candidate = pattern.trimEnd('.').lowercase()
+        if (candidate == name) return true
+        if (!candidate.startsWith("*.")) return false
+        val suffix = candidate.removePrefix("*.")
+        if (suffix.isEmpty() || !name.endsWith(".$suffix")) return false
+        val label = name.removeSuffix(".$suffix")
+        return label.isNotEmpty() && !label.contains('.')
+    }
+
+    /** subjectAltName type 2: dNSName. SAN 类型 2：DNS 名。 */
+    private const val SAN_TYPE_DNS_NAME = 2
+
+    /** subjectAltName type 7: iPAddress. SAN 类型 7：IP 地址。 */
+    private const val SAN_TYPE_IP_ADDRESS = 7
+
+    /** IPv4 dotted quad or IPv6 literal. IPv4 点分四段或 IPv6 字面量。 */
+    private fun isIpLiteral(host: String): Boolean {
+        if (host.contains(':')) return true
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            part.isNotEmpty() && part.all { it.isDigit() } &&
+                part.toIntOrNull()?.let { it in 0..255 } == true
         }
     }
 
