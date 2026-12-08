@@ -16,8 +16,11 @@ IIR_BT_TO_POSE_XML、IIR_BT_THROUGH_POSES_XML，而站点 params 文件里写的
 第 3、4 级解决 OTA 切换 current 后站点绝对路径只留在旧发布树里的问题：切换后
 current 指向新发布树，其 params 记录的是仓库内相对路径，站点自己的绝对路径就
 读不到了。HostUpdater 在切换前把站点路径固化到部署根，解析时先读固化记录，
-再回退到 previous 发布树。记录里出现绝对路径即视为站点部署：成组判定，任何
-一个缺失都失败，绝不静默回退“全部通行”的默认掩膜。
+再回退到 previous 发布树。两处都成组判定：上一发布树的四个路径全部在磁盘上
+不存在时，说明这台机器从未部署过现场文件（例如 params 仍带出厂绝对路径的开发
+板从旧版本升级），视为未配置并落回第 5 级默认值；只要有任意一个存在，其余任一
+缺失即失败。已固化的记录更严：记录里含该项而文件缺失就失败，绝不静默回退
+“全部通行”的默认掩膜。
 
 任何失败都以 AssetPathError 抛出，由调用方转成非零退出码或 launch 失败，
 不存在静默降级路径。
@@ -109,7 +112,12 @@ def resolve_asset(name, explicit, params_file, dotted_key, default_path, base_di
 
         if _in_release_tree(params_file, base_dir):
             inherited = _previous_site_assets(base_dir)
-            if inherited:
+            # Group rule: none of the recorded paths existing means this board
+            # never received site files, so the built-in defaults apply. As soon as
+            # one exists the machine is a real site and every path must exist.
+            # 成组判定：记录的路径一个都不存在，说明这台机器从未部署过现场文件，
+            # 落回发布树默认值；只要有一个存在就是真实现场机，其余缺失即失败。
+            if inherited and any(os.path.isfile(inherited[key]) for key in inherited):
                 missing = [key for key in sorted(inherited) if not os.path.isfile(inherited[key])]
                 if missing:
                     details = '、'.join(f'{key} = {inherited[key]}' for key in missing)

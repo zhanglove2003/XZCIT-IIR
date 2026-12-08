@@ -248,6 +248,27 @@ def test_host_updater_refuses_a_site_with_a_missing_nav_asset(tmp_path):
     assert not (root / 'site-nav-assets.json').exists()
 
 
+def test_host_updater_upgrades_a_board_whose_site_paths_all_vanished(tmp_path):
+    """All recorded paths missing means a stock board, not a broken site.
+    四个绝对路径全都不存在说明是出厂机器，应照常升级。
+
+    开发板从未部署过现场地图（例如 params 仍带出厂绝对路径，从旧版本升级），
+    此时没有需要保留的资产：不写记录、不拒绝升级，由新发布树的内置默认值接手。
+    """
+    root = tmp_path / 'iir'
+    assets = _site_assets(tmp_path)
+    _seed_site_release(root, assets)
+    for value in assets.values():
+        Path(value).unlink()
+    bundle = _params_bundle(tmp_path, 'host.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    assert updater.apply(bundle, version='1.3.0')['success']
+    assert (root / 'current').resolve() == (root / 'releases' / '1.3.0').resolve()
+    assert not (root / 'site-nav-assets.json').exists(), \
+        '现场文件全都不存在时仍写入了站点资产记录'
+
+
 def test_safe_extract_rejects_absolute_symlink_target(tmp_path):
     """Reject a symlink whose target is absolute, not just a relative escape.
     拒绝目标为绝对路径的软链接，而不仅是相对路径越界。

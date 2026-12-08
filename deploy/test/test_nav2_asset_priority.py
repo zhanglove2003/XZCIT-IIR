@@ -93,6 +93,15 @@ def _make_release_tree(tree):
         encoding='utf-8')
     shutil.copy2(NAV2 / 'nav2_asset_paths.py',
                  tree / 'Master/ROS/nav2/nav2_asset_paths.py')
+    # 第 5 级要落到发布树内置资产，假树里也得真有这几个文件。
+    for source in (DEFAULT_MAP, DEFAULT_KEEPOUT,
+                   DEFAULT_BT_TO_POSE, DEFAULT_BT_THROUGH_POSES):
+        target = tree / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        image = source.with_suffix('.pgm')
+        if image.is_file():
+            shutil.copy2(image, target.with_suffix('.pgm'))
     return tree
 
 
@@ -249,6 +258,31 @@ class Nav2AssetPriorityTest(unittest.TestCase):
             self.assertIn('site_keepout.yaml', res.stderr)
             self.assertNotIn('nav2_navigation.launch.py', _calls(log_file),
                              '掩膜缺失时仍启动了导航栈（已降级为默认掩膜）')
+
+    def test_upgraded_board_without_any_site_file_falls_back_to_defaults(self):
+        """旧发布树留着出厂绝对路径、盘上一个都不存在时，必须落回发布树默认资产。
+
+        开发板从未部署过现场文件（例如从 0c4ac3e 升级），params 里仍是出厂绝对
+        路径；四个路径全都不存在说明不是现场机，升级后要能正常启动导航，不能以
+        “站点资产缺失”失败。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            _make_upgraded_root(base)
+            shutil.rmtree(base / 'site-assets')
+            env, log_file = _run_nav(base, str(base / 'current/deploy'))
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = _calls(log_file)
+            tree = base / 'current'
+            self.assertIn(f'map_yaml:={tree / DEFAULT_MAP.relative_to(ROOT)}', calls)
+            self.assertIn(f'keepout_yaml:={tree / DEFAULT_KEEPOUT.relative_to(ROOT)}', calls)
+            self.assertIn(f'bt_to_pose_xml:={tree / DEFAULT_BT_TO_POSE.relative_to(ROOT)}',
+                          calls)
+            self.assertIn(
+                f'bt_through_poses_xml:={tree / DEFAULT_BT_THROUGH_POSES.relative_to(ROOT)}',
+                calls)
 
     def test_frozen_site_record_beats_a_previous_tree_with_relative_paths(self):
         """第二次升级时 previous 树只有相对路径，固化的站点记录必须继续生效。"""
