@@ -321,6 +321,74 @@ def test_host_updater_migrates_site_assets_left_in_the_previous_tree(tmp_path):
         '升级后导航没有沿用现场禁行掩膜'
 
 
+def test_host_updater_lets_the_incoming_tree_override_the_stored_record(tmp_path):
+    """A new release's site mask wins over the stored record, not the other way.
+    新发布包带来的现场掩膜覆盖已有持久记录，不能被旧记录反盖。
+
+    合并优先级固定为：current 随树绝对路径 > 已有 site-nav-assets.json >
+    previous 随树绝对路径。
+    """
+    root = tmp_path / 'iir'
+    old = _site_assets(tmp_path)
+    _seed_site_release(root, old)
+    record = root / 'site-nav-assets.json'
+    record.write_text(json.dumps(old), encoding='utf-8')
+
+    fresh = tmp_path / 'site-v2'
+    fresh.mkdir()
+    updated = {name: str(fresh / Path(value).name) for name, value in old.items()}
+    bundle = _params_bundle(tmp_path, 'host-v2.tar.gz', site_assets=updated)
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    assert updater.apply(bundle, version='1.3.0')['success']
+
+    saved = json.loads(record.read_text(encoding='utf-8'))
+    assert saved == updated, '新树的现场掩膜没有覆盖旧持久记录'
+    assert saved['keepout_yaml'] == updated['keepout_yaml']
+
+
+def test_host_updater_refuses_a_stored_record_whose_assets_vanished(tmp_path):
+    """A stored record is validated even when both trees carry only relative paths.
+    current 与 previous 都是相对路径树时，已有持久记录仍必须逐项校验。
+
+    记录里的掩膜在盘上缺失时必须拒绝切换 current，否则导航会静默落回默认
+    全可通行掩膜。
+    """
+    root = tmp_path / 'iir'
+    _seed_site_release(root)
+    missing = tmp_path / 'stale' / 'gone_keepout.yaml'
+    record = root / 'site-nav-assets.json'
+    record.write_text(json.dumps({'keepout_yaml': str(missing)}), encoding='utf-8')
+    before = (root / 'current').resolve()
+    bundle = _params_bundle(tmp_path, 'host.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    with pytest.raises(ValueError, match='site nav assets missing'):
+        updater.apply(bundle, version='1.3.0')
+
+    assert (root / 'current').resolve() == before, '记录中的掩膜缺失时仍然切换了 current'
+    assert not (root / 'releases' / '1.3.0').exists(), '拒绝升级后仍留下了新发布树'
+
+
+def test_host_updater_refuses_an_unreadable_site_record(tmp_path):
+    """A corrupt record fails closed instead of being silently dropped.
+    持久记录损坏时 fail-closed，绝不静默丢弃或继续升级。
+    """
+    root = tmp_path / 'iir'
+    _seed_site_release(root)
+    record = root / 'site-nav-assets.json'
+    record.write_text('{not json', encoding='utf-8')
+    before = (root / 'current').resolve()
+    bundle = _params_bundle(tmp_path, 'host.tar.gz')
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+
+    with pytest.raises(ValueError, match='record is unreadable'):
+        updater.apply(bundle, version='1.3.0')
+
+    assert (root / 'current').resolve() == before
+    assert not (root / 'releases' / '1.3.0').exists()
+
+
 def test_safe_extract_rejects_absolute_symlink_target(tmp_path):
     """Reject a symlink whose target is absolute, not just a relative escape.
     拒绝目标为绝对路径的软链接，而不仅是相对路径越界。

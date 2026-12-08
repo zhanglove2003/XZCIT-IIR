@@ -173,56 +173,55 @@ def _read_site_assets(tree: Path) -> dict:
     return recorded
 
 
-def _persist_site_assets(root: Path, current: Path) -> None:
+def _persist_site_assets(root: Path, incoming: Path,
+                         outgoing: Path | None = None) -> None:
     """Freeze the site's nav assets into ``root`` before ``current`` is switched.
     在切换 ``current`` 前把站点导航资产固化到部署根。
 
     After the switch, ``current`` points at the new tree whose params hold
     repo-relative paths, so the site's absolute paths would become unreachable.
-    Already recorded keys are kept as they are: the second upgrade's outgoing
-    tree only carries relative paths, and it must not erase what the first
-    upgrade captured. The old agent's first upgrade wrote no record at all, so
-    the site's absolute paths may live only in the tree that is about to become
-    ``previous``: those are migrated here before the switch overwrites that
-    link. Any recorded absolute path missing on disk refuses the upgrade instead
-    of silently falling back to the all-free default mask.
+    Four sources are merged with a fixed priority -- the incoming release, the
+    tree that is running now, the stored record, and the older ``previous``
+    tree -- so a new site mask shipped by the release overrides a stale record,
+    and the tree that is about to become ``previous`` is captured before the
+    switch overwrites that link. Every effective entry is then validated: a
+    missing file, an unreadable record or a malformed record refuses the upgrade
+    before ``current`` is touched, so the board never silently falls back to the
+    all-free default mask. Only a board with relative paths everywhere and no
+    record passes through without writing one.
     切换后 ``current`` 指向 params 只有仓库内相对路径的新树，站点的绝对路径就读不
-    到了。已记录的键原样保留：第二次升级的旧发布树只有相对路径，不能把第一次升级
-    固化的值擦掉。旧代理做的第一次升级根本没有记录，现场绝对路径可能只留在即将被
-    覆盖的 ``previous`` 树里，切换前先迁移过来。记录里的绝对路径只要在磁盘上缺失，
-    就拒绝升级，绝不静默退回“全部通行”的默认掩膜。
+    到了。四个来源按固定优先级合并——即将上线的新树 > 正在运行的 current 树 >
+    已有持久记录 > 更早的 previous 树——新发布包带来的现场掩膜因此覆盖过期记录，
+    即将变成 previous 的现有树也在软链被改写前被捕获。合并后的每一项都要校验：
+    文件缺失、记录不可读或记录格式损坏，都在改动 ``current`` 之前拒绝升级，绝不
+    静默退回“全部通行”的默认掩膜。只有各处都是相对路径且没有记录的机器才直接
+    放行、不写记录。
     """
-    if not current.is_dir():
+    if not incoming.is_dir():
         return
-    recorded = _read_site_assets(current)
-    previous = root / 'previous'
-    if previous.is_dir():
-        # The old agent's first upgrade never wrote the record, so the site's
-        # absolute paths survive only in the tree that is about to become
-        # ``previous``. Merge them before the switch overwrites that link.
-        # 旧代理做的第一次升级不写记录，现场绝对路径只留在即将被覆盖的
-        # previous 树里；切换前先迁移进来。
-        for name, value in _read_site_assets(previous).items():
-            recorded.setdefault(name, value)
-    if not recorded:
-        return
-    missing = [name for name in sorted(recorded) if not os.path.isfile(recorded[name])]
-    if missing:
-        details = '、'.join(f'{name} = {recorded[name]}' for name in missing)
-        raise ValueError(
-            f'site nav assets missing, refusing to switch current: {details}')
     record_path = root / _SITE_RECORD_NAME
     merged: dict[str, str] = {}
+    previous = root / 'previous'
+    if previous.is_dir():
+        merged.update(_read_site_assets(previous))
     if record_path.is_file():
         try:
-            existing = json.loads(record_path.read_text(encoding='utf-8'))
+            stored = json.loads(record_path.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
             raise ValueError(f'site nav asset record is unreadable: {record_path} ({exc})')
-        if isinstance(existing, dict):
-            merged.update({str(key): str(value)
-                           for key, value in existing.items() if value})
-    for name, value in recorded.items():
-        merged.setdefault(name, value)
+        if not isinstance(stored, dict):
+            raise ValueError(f'site nav asset record is malformed: {record_path}')
+        merged.update({str(key): str(value) for key, value in stored.items() if value})
+    if outgoing is not None and Path(outgoing).is_dir():
+        merged.update(_read_site_assets(Path(outgoing)))
+    merged.update(_read_site_assets(incoming))
+    if not merged:
+        return
+    missing = [name for name in sorted(merged) if not os.path.isfile(merged[name])]
+    if missing:
+        details = '、'.join(f'{name} = {merged[name]}' for name in missing)
+        raise ValueError(
+            f'site nav assets missing, refusing to switch current: {details}')
     temp = record_path.with_name(record_path.name + '.new')
     temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
                     encoding='utf-8')
@@ -301,10 +300,6 @@ class HostUpdater:
         current = self.root / 'current'
         if current.exists() and not current.is_symlink():
             raise ValueError(f'current release path must be a symlink: {current}')
-        # Freeze the site's own nav assets before anything on disk changes, so a
-        # broken site deployment is refused without leaving a release behind.
-        # 任何落盘动作之前先固化站点资产，站点部署损坏时拒绝升级且不残留发布树。
-        _persist_site_assets(self.root, current)
         staging = _prepare_staging(releases / f'.staging-{version}')
         try:
             safe_extract_tar(archive, staging)
@@ -321,6 +316,14 @@ class HostUpdater:
             raise
 
         current = self.root / 'current'
+        try:
+            # 新树已在 releases 里、尚未切换：此时才能读到它的 params，让新发布包
+            # 带来的现场掩膜覆盖过期记录，也才能读到即将变成 previous 的现有树。
+            # 校验失败时不切换：删掉刚放好的新树，板端继续运行原发布。
+            _persist_site_assets(self.root, destination, current)
+        except ValueError:
+            remove_path(destination)
+            raise
         previous = self.root / 'previous'
         previous_target = _switch_current(current, previous, destination)
         if (restart and not self.restart()) or not self.health_check():
