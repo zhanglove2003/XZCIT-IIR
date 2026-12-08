@@ -1,9 +1,5 @@
-"""Safe OTA archive parsing and manifest verification.
-安全的 OTA 归档解析与 manifest 校验。
-
-All archives are extracted with explicit path checks; tar/zip slip, absolute
-paths, symlinks and hardlinks are rejected before any file is written.
-所有归档均执行显式路径检查；在写入文件前拒绝 Tar/Zip Slip、绝对路径、符号链接与硬链接。
+"""Verify the manifest and payloads in an uploaded OTA package.
+校验 OTA 上传包中的清单和产物。
 """
 
 from __future__ import annotations
@@ -11,10 +7,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tarfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .archive import ArchiveError, safe_extract_tar
 from .models import ReleaseManifest
 
 
@@ -36,18 +32,6 @@ class LoadedPackage:
     label_paths: dict[str, Path] | None = None
 
 
-def _safe_member(member: tarfile.TarInfo) -> PurePosixPath:
-    """Validate one tar member path and reject links/traversal.
-    校验单个 tar 成员路径并拒绝链接/路径穿越。
-    """
-    name = PurePosixPath(member.name)
-    if member.name.startswith('/') or any(part == '..' for part in name.parts):
-        raise PackageError(f'unsafe archive path: {member.name!r}')
-    if member.issym() or member.islnk():
-        raise PackageError(f'links are not allowed in OTA packages: {member.name!r}')
-    return name
-
-
 def verify_sha256(path: Path, expected: str) -> bool:
     """Return True when the file SHA256 matches the manifest value.
     文件 SHA256 与清单值匹配时返回 True。
@@ -63,24 +47,10 @@ def extract_package(archive: Path, target_dir: Path) -> Path:
     """Safely extract a .tar.gz package into an empty target directory.
     安全地将 .tar.gz 包解压到空目标目录。
     """
-    target_dir = Path(target_dir)
-    target_dir.mkdir(parents=True, exist_ok=False)
-    with tarfile.open(archive, mode='r:gz') as tar:
-        for member in tar.getmembers():
-            relative = _safe_member(member)
-            destination = target_dir.joinpath(*relative.parts)
-            if member.isdir():
-                destination.mkdir(parents=True, exist_ok=True)
-                continue
-            if not member.isfile():
-                raise PackageError(f'unsupported tar member type: {member.name!r}')
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            source = tar.extractfile(member)
-            if source is None:
-                raise PackageError(f'cannot read tar member: {member.name!r}')
-            with destination.open('wb') as stream:
-                stream.write(source.read())
-    return target_dir
+    try:
+        return safe_extract_tar(archive, target_dir, data_only=True)
+    except ArchiveError as exc:
+        raise PackageError(str(exc)) from exc
 
 
 def load_package(archive: Path, work_dir: Path) -> LoadedPackage:
