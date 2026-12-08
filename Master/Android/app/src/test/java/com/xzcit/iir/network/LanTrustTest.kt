@@ -125,11 +125,13 @@ class LanTrustTest {
     fun pinsAreScopedPerHost() {
         val pins = InMemoryCertPinStore()
 
+        // 第二台主机用 b 证书实际覆盖的名字（robot.local）：SAN 不覆盖主机名的证书
+        // 现在会在固化指纹之前被拒绝，因此不能再拿 192.168.1.11 当第二台主机。
         trustManager(pins).checkServerTrusted(arrayOf(valid), "ECDHE_RSA")
-        trustManager(pins, "192.168.1.11").checkServerTrusted(arrayOf(other), "ECDHE_RSA")
+        trustManager(pins, "robot.local").checkServerTrusted(arrayOf(other), "ECDHE_RSA")
 
         assertEquals(LanTrust.fingerprint(valid), pins.getPin(host))
-        assertEquals(LanTrust.fingerprint(other), pins.getPin("192.168.1.11"))
+        assertEquals(LanTrust.fingerprint(other), pins.getPin("robot.local"))
     }
 
     @Test
