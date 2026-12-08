@@ -130,6 +130,43 @@ def test_r1_untracked_cache_only_is_clean(tmp_path: Path) -> None:
     _assert_clean(run_gate(root))
 
 
+def test_r1_uses_filesystem_when_git_index_is_empty(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    subprocess.run(['git', 'init', '--quiet', str(root)], check=True)
+    inject(root, 'Master/Web/resurrected.py', 'x = 1\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R1')
+    assert 'source=filesystem' in result.stdout
+
+
+def test_r1_uses_git_index_when_files_are_tracked(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    subprocess.run(['git', 'init', '--quiet', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+    inject(root, 'Master/Web/local.py', 'x = 1\n')
+
+    result = run_gate(root)
+    _assert_clean(result)
+    assert 'source=git' in result.stdout
+
+    subprocess.run(['git', '-C', str(root), 'add', 'Master/Web/local.py'], check=True)
+    _assert_hit(run_gate(root), 'R1')
+
+
+def test_r1_keeps_git_inventory_for_an_untracked_subtree(tmp_path: Path) -> None:
+    subprocess.run(['git', 'init', '--quiet', str(tmp_path)], check=True)
+    inject(tmp_path, 'tracked.txt', 'indexed outside the scan scope\n')
+    subprocess.run(['git', '-C', str(tmp_path), 'add', 'tracked.txt'], check=True)
+    subtree = tmp_path / 'nested'
+    subtree.mkdir()
+    root = make_repo(subtree)
+    inject(root, 'Master/Web/local.py', 'x = 1\n')
+
+    result = run_gate(root)
+    _assert_clean(result)
+    assert 'source=git' in result.stdout
+
+
 # ---------------------------------------------------------------------------
 # R2 — test hygiene and zero-baseline / 测试卫生与零基线
 # ---------------------------------------------------------------------------

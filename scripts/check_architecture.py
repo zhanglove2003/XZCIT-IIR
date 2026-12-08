@@ -21,11 +21,11 @@ Rules / 规则:
   R6  Independent-service boundary: iir.target Requires= must not include
       iir-ota-agent.service; Wants= must include iir-chassis.service.
 
-R1 uses `git ls-files` as the authoritative source so untracked leftovers (e.g.
-local __pycache__ under a retired directory) do not cause false positives; with
-no usable Git it falls back to a filesystem walk that skips cache/build dirs.
-R1 以 `git ls-files` 为权威源（本地 __pycache__ 等未跟踪残留不误报）；无可用 Git
-时回退文件树遍历并跳过缓存/构建目录。
+R1 uses a populated Git index as the inventory, excluding untracked leftovers.
+With an empty index or unavailable Git, the gate walks the filesystem and
+skips cache/build dirs.
+R1 使用已有内容的 Git 索引作为清单，排除未跟踪残留。索引为空或 Git 不可用时，
+门禁遍历文件树并跳过缓存和构建目录。
 
 This script intentionally does NOT import/reuse scripts/check_encoding.py; the
 two tools differ in authority source, exit-code semantics and rule registry.
@@ -169,30 +169,29 @@ def _is_skipped(rel_posix: str) -> bool:
 def resolve_inventory(root: Path) -> tuple[str, list[str]]:
     """Return (source, sorted POSIX-relative file list).
 
-    Uses `git ls-files` when the root is inside a Git work tree; otherwise walks
-    the filesystem skipping cache/build dirs. Returns ("git"|"filesystem", files).
-    返回 (source, 排序后的 POSIX 相对路径列表)。root 在 Git 工作树内时用
-    `git ls-files`，否则遍历文件树并跳过缓存/构建目录。
+    Uses a populated Git index or walks the filesystem skipping cache/build dirs.
+    Returns ("git"|"filesystem", files).
+    使用已有内容的 Git 索引或遍历文件树（跳过缓存和构建目录）。返回来源及文件清单。
     """
     try:
         top = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=3,
+            capture_output=True, text=True, encoding="utf-8", timeout=3,
         )
         if top.returncode == 0:
+            top_path = Path(top.stdout.rstrip("\r\n"))
             listing = subprocess.run(
-                ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+                ["git", "-C", str(top_path), "ls-files", "-z"],
                 capture_output=True, timeout=3,
             )
-            if listing.returncode == 0:
-                top_path = Path(top.stdout.strip())
+            if listing.returncode == 0 and listing.stdout:
                 files: list[str] = []
                 for raw in listing.stdout.split(b"\x00"):
                     if not raw:
                         continue
                     rel = os.path.relpath((top_path / raw.decode("utf-8")).as_posix(), root.as_posix())
                     rel = rel.replace(os.sep, "/")
-                    if rel.startswith(".."):
+                    if rel == ".." or rel.startswith("../"):
                         continue
                     if _is_skipped(rel):
                         continue
