@@ -16,11 +16,9 @@ IIR_BT_TO_POSE_XML、IIR_BT_THROUGH_POSES_XML，而站点 params 文件里写的
 第 3、4 级解决 OTA 切换 current 后站点绝对路径只留在旧发布树里的问题：切换后
 current 指向新发布树，其 params 记录的是仓库内相对路径，站点自己的绝对路径就
 读不到了。HostUpdater 在切换前把站点路径固化到部署根，解析时先读固化记录，
-再回退到 previous 发布树。两处都成组判定：上一发布树的四个路径全部在磁盘上
-不存在时，说明这台机器从未部署过现场文件（例如 params 仍带出厂绝对路径的开发
-板从旧版本升级），视为未配置并落回第 5 级默认值；只要有任意一个存在，其余任一
-缺失即失败。已固化的记录更严：记录里含该项而文件缺失就失败，绝不静默回退
-“全部通行”的默认掩膜。
+再回退到 previous 发布树。两处都严格失败：记录里出现绝对路径即视为站点部署，
+任何一个缺失（含全部缺失）都失败，绝不静默回退“全部通行”的默认掩膜。只有
+随树 YAML 里根本没有绝对路径、也没有固化记录时，才走第 5 级内置默认资产。
 
 任何失败都以 AssetPathError 抛出，由调用方转成非零退出码或 launch 失败，
 不存在静默降级路径。
@@ -112,12 +110,12 @@ def resolve_asset(name, explicit, params_file, dotted_key, default_path, base_di
 
         if _in_release_tree(params_file, base_dir):
             inherited = _previous_site_assets(base_dir)
-            # Group rule: none of the recorded paths existing means this board
-            # never received site files, so the built-in defaults apply. As soon as
-            # one exists the machine is a real site and every path must exist.
-            # 成组判定：记录的路径一个都不存在，说明这台机器从未部署过现场文件，
-            # 落回发布树默认值；只要有一个存在就是真实现场机，其余缺失即失败。
-            if inherited and any(os.path.isfile(inherited[key]) for key in inherited):
+            # Any absolute path recorded in the previous tree marks a site
+            # deployment: every one of them must exist. A single missing file
+            # fails the launch instead of silently selecting the default mask.
+            # previous 树里只要记录了绝对路径就说明是站点部署：全部必须存在，
+            # 任一缺失（含全部缺失）即失败，绝不静默使用默认掩膜。
+            if inherited:
                 missing = [key for key in sorted(inherited) if not os.path.isfile(inherited[key])]
                 if missing:
                     details = '、'.join(f'{key} = {inherited[key]}' for key in missing)
@@ -186,6 +184,44 @@ def _require(name, source, path):
     return path
 
 
+def infer_base_dir(*candidates):
+    """Derive the deploy root from a path inside a release tree.
+    从发布树内的路径反推部署根（未导出 IIR_BASE_DIR 时使用）。
+
+    ``ros2 launch /opt/iir/current/Master/ROS/nav2/nav2_navigation.launch.py``
+    runs without run-nav.sh, so IIR_BASE_DIR is unset and the frozen site record
+    and the previous tree would be skipped. Both ``<root>/current/Master/...``
+    and ``<root>/releases/<version>/Master/...`` name the deploy root. A
+    candidate is only accepted when the derived directory really carries a
+    deploy-root marker, so a plain checkout never turns into a bogus base_dir.
+    直接 ``ros2 launch /opt/iir/current/Master/...`` 时不经过 run-nav.sh，
+    IIR_BASE_DIR 为空，会跳过固化记录与 previous。``<root>/current/Master/...``
+    与 ``<root>/releases/<ver>/Master/...`` 两种布局都能推出部署根；只有推出
+    的目录确实带部署根标志（site-nav-assets.json / previous / releases）时才
+    采用，避免把仓库源码树误判为部署根。
+    """
+    for candidate in candidates:
+        if not candidate:
+            continue
+        # 不解析软链：current 本身就是软链，realpath 会把层级抹掉。
+        raw = os.path.abspath(os.path.expanduser(os.path.expandvars(str(candidate))))
+        parts = raw.split(os.sep)
+        for index in range(1, len(parts)):
+            if parts[index] != 'Master':
+                continue
+            base = ''
+            if parts[index - 1] == 'current':
+                base = os.sep.join(parts[:index - 1]) or os.sep
+            elif index >= 2 and parts[index - 2] == 'releases':
+                base = os.sep.join(parts[:index - 2]) or os.sep
+            if not base:
+                continue
+            if (os.path.isfile(os.path.join(base, SITE_RECORD_NAME))
+                    or os.path.isdir(os.path.join(base, 'previous'))
+                    or os.path.isdir(os.path.join(base, 'releases'))):
+                return base
+    return ''
+
 if Substitution is not None:
 
     class AssetPathSubstitution(Substitution):
@@ -193,7 +229,8 @@ if Substitution is not None:
 
         params_file 的取值只有在 launch 时才确定（可能来自命令行覆盖），
         因此不能在 import 阶段解析。第 3、4 级需要的部署根取 run-nav.sh 导出的
-        IIR_BASE_DIR；未导出时只在本发布树内解析。
+        IIR_BASE_DIR；未导出时（直接 ros2 launch）用 infer_base_dir 从发布树
+        路径反推，保证固化记录与 previous 仍然生效。
         """
 
         def __init__(self, name, argument, params_argument, dotted_key, default_path):
@@ -212,9 +249,11 @@ if Substitution is not None:
                 context, [LaunchConfiguration(self._argument)]).strip()
             params_file = perform_substitutions(
                 context, [LaunchConfiguration(self._params_argument)]).strip()
+            base_dir = os.environ.get('IIR_BASE_DIR', '').strip()
+            if not base_dir:
+                base_dir = infer_base_dir(params_file, self._default_path)
             return resolve_asset(self._name, explicit, params_file,
-                                 self._dotted_key, self._default_path,
-                                 os.environ.get('IIR_BASE_DIR', '').strip())
+                                 self._dotted_key, self._default_path, base_dir)
 
 
 def main(argv=None):
@@ -231,8 +270,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        base_dir = args.base_dir or infer_base_dir(args.params, args.default)
         path = resolve_asset(args.name, args.explicit, args.params, args.key,
-                             args.default, args.base_dir)
+                             args.default, base_dir)
     except AssetPathError as exc:
         print(exc, file=sys.stderr)
         return 2

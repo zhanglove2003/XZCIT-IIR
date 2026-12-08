@@ -160,7 +160,10 @@ object LanTrust {
 
     /**
      * Accept or reject a fallback self-signed leaf, pinning it on first use.
+     * The subjectAltName must cover the configured host before anything is
+     * pinned: the handshake reaches this method before the hostname verifier.
      * 兜底的自签名叶证书：满足全部条件才接受，并在首次使用时固定其指纹。
+     * 固定之前必须确认 SAN 覆盖已配置主机——握手先到本方法，后到主机名校验。
      */
     private fun acceptSelfSignedLeaf(
         host: String,
@@ -179,6 +182,15 @@ object LanTrust {
             throw ex
         } catch (ex: GeneralSecurityException) {
             throw CertificateException("$host: invalid self-signed leaf certificate: ${ex.message}", ex)
+        }
+
+        // The TLS handshake calls checkServerTrusted before HostnameVerifier.verify,
+        // so a certificate that does not even name this robot must fail here:
+        // pinning it first would poison the store and lock out the real robot with
+        // a pin mismatch. 握手先走 checkServerTrusted 再走 HostnameVerifier；证书
+        // 连主机名都不覆盖时必须在此拒绝，先固化指纹会让真机器此后永远 pin mismatch。
+        if (!matchesSubjectAlternativeName(host, leaf)) {
+            throw CertificateException("$host: leaf certificate subjectAltName does not cover the host")
         }
 
         val pin = fingerprint(leaf)

@@ -92,6 +92,25 @@ class LanTrustTest {
     }
 
     @Test
+    fun aCertificateForAnotherHostIsRejectedBeforeAnythingIsPinned() {
+        // 握手先跑 checkServerTrusted 再跑 HostnameVerifier；SAN 不匹配的证书若在
+        // 这里就固化了指纹，真机器之后会永远 pin mismatch，等于被伪造证书锁死。
+        val pins = InMemoryCertPinStore()
+        val manager = trustManager(pins)
+
+        val thrown = assertThrows(CertificateException::class.java) {
+            manager.checkServerTrusted(arrayOf(foreign), "ECDHE_RSA")
+        }
+
+        assertTrue(thrown.message!!.contains("subjectAltName"))
+        assertNull(pins.getPin(host))
+
+        // 随后合法证书仍能正常 TOFU 固化并通过。
+        manager.checkServerTrusted(arrayOf(valid), "ECDHE_RSA")
+        assertEquals(LanTrust.fingerprint(valid), pins.getPin(host))
+    }
+
+    @Test
     fun aChainWithMoreThanTheLeafIsRejected() {
         val pins = InMemoryCertPinStore()
 

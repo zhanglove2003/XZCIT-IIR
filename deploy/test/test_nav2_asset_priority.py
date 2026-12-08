@@ -5,11 +5,14 @@ IIR_BT_TO_POSE_XML / IIR_BT_THROUGH_POSES_XML，站点 params 里记录的是板
 路径。发布升级后必须继续沿用站点自有资产；站点资产缺失时必须失败，绝不能静默
 退回“全部通行”的默认掩膜。
 """
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -93,15 +96,6 @@ def _make_release_tree(tree):
         encoding='utf-8')
     shutil.copy2(NAV2 / 'nav2_asset_paths.py',
                  tree / 'Master/ROS/nav2/nav2_asset_paths.py')
-    # 第 5 级要落到发布树内置资产，假树里也得真有这几个文件。
-    for source in (DEFAULT_MAP, DEFAULT_KEEPOUT,
-                   DEFAULT_BT_TO_POSE, DEFAULT_BT_THROUGH_POSES):
-        target = tree / source.relative_to(ROOT)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        image = source.with_suffix('.pgm')
-        if image.is_file():
-            shutil.copy2(image, target.with_suffix('.pgm'))
     return tree
 
 
@@ -146,6 +140,46 @@ def _calls(log_file):
         return ''
     return log_file.read_text(encoding='utf-8')
 
+
+def _load_asset_module():
+    """导入 nav2_asset_paths，并用最小替身顶掉 launch 的三个符号。
+
+    部署测试环境（本机与 CI）都没有 ROS，AssetPathSubstitution 只在能 import
+    launch 时才定义。替身让它能在纯 Python 环境下被直接驱动，从而回归“直接
+    ros2 launch、未设 IIR_BASE_DIR”时的解析路径。
+    """
+    launch = types.ModuleType('launch')
+    launch.__path__ = []
+    substitution = types.ModuleType('launch.substitution')
+
+    class Substitution:
+        pass
+
+    class LaunchConfiguration:
+        def __init__(self, name):
+            self.name = name
+
+    substitution.Substitution = Substitution
+    substitutions = types.ModuleType('launch.substitutions')
+    substitutions.LaunchConfiguration = LaunchConfiguration
+    utilities = types.ModuleType('launch.utilities')
+    utilities.perform_substitutions = lambda context, configurations: ''
+    stubs = {'launch': launch, 'launch.substitution': substitution,
+             'launch.substitutions': substitutions, 'launch.utilities': utilities}
+    saved = {name: sys.modules.get(name) for name in stubs}
+    sys.modules.update(stubs)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            'nav2_asset_paths_launch', NAV2 / 'nav2_asset_paths.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        for name, previous in saved.items():
+            if previous is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous
+    return module
 
 class Nav2AssetPriorityTest(unittest.TestCase):
     """run-nav.sh 的五级优先级必须与 launch 文件一致。"""
@@ -259,30 +293,69 @@ class Nav2AssetPriorityTest(unittest.TestCase):
             self.assertNotIn('nav2_navigation.launch.py', _calls(log_file),
                              '掩膜缺失时仍启动了导航栈（已降级为默认掩膜）')
 
-    def test_upgraded_board_without_any_site_file_falls_back_to_defaults(self):
-        """旧发布树留着出厂绝对路径、盘上一个都不存在时，必须落回发布树默认资产。
+    def test_upgraded_board_whose_site_assets_all_vanished_never_starts(self):
+        """现场资产全部丢失是部署损坏，不是出厂机器，必须拒绝启动。
 
-        开发板从未部署过现场文件（例如从 0c4ac3e 升级），params 里仍是出厂绝对
-        路径；四个路径全都不存在说明不是现场机，升级后要能正常启动导航，不能以
-        “站点资产缺失”失败。
+        回退默认掩膜会让机器人静默失去禁行区，因此“四个绝对路径全都不存在”
+        同样 fail-closed。
         """
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            _make_upgraded_root(base)
+            site, _ = _make_upgraded_root(base)
             shutil.rmtree(base / 'site-assets')
             env, log_file = _run_nav(base, str(base / 'current/deploy'))
             res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
                                  capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-            calls = _calls(log_file)
-            tree = base / 'current'
-            self.assertIn(f'map_yaml:={tree / DEFAULT_MAP.relative_to(ROOT)}', calls)
-            self.assertIn(f'keepout_yaml:={tree / DEFAULT_KEEPOUT.relative_to(ROOT)}', calls)
-            self.assertIn(f'bt_to_pose_xml:={tree / DEFAULT_BT_TO_POSE.relative_to(ROOT)}',
-                          calls)
-            self.assertIn(
-                f'bt_through_poses_xml:={tree / DEFAULT_BT_THROUGH_POSES.relative_to(ROOT)}',
-                calls)
+            self.assertNotEqual(res.returncode, 0, '现场资产全缺失时 run-nav.sh 未失败')
+            self.assertIn('site_keepout.yaml', res.stderr)
+            self.assertNotIn('nav2_navigation.launch.py', _calls(log_file),
+                             '现场资产全缺失时仍启动了导航栈（已降级为默认掩膜）')
+
+    def test_direct_launch_without_base_dir_env_still_reads_the_site_record(self):
+        """未设 IIR_BASE_DIR 的直接 ros2 launch 也要读到部署根，不能跳级。
+
+        ros2 launch /opt/iir/current/Master/ROS/nav2/nav2_navigation.launch.py 不经过
+        run-nav.sh，部署根必须从发布树路径反推；否则第 3、4 级整段被跳过，导航会
+        选中默认掩膜。
+        """
+        module = _load_asset_module()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            site, _ = _make_upgraded_root(base)
+            params = base / 'current/Master/ROS/nav2/nav2_params_20261120.yaml'
+            substitution = module.AssetPathSubstitution(
+                name='keepout_yaml',
+                argument='keepout_yaml',
+                params_argument='params_file',
+                dotted_key='filter_mask_server.ros__parameters.yaml_filename',
+                default_path=str(base / 'current/Master/ROS/nav2/default_keepout.yaml'))
+            values = {'keepout_yaml': '', 'params_file': str(params)}
+            module.perform_substitutions = (
+                lambda context, configurations: values[configurations[0].name])
+            saved = os.environ.pop('IIR_BASE_DIR', None)
+            try:
+                # 没有固化记录时，从 previous 发布树继承现场掩膜。
+                self.assertEqual(str(site['keepout']), substitution.perform(None))
+                # 有固化记录时，记录优先于 previous。
+                record = base / 'site-nav-assets.json'
+                record.write_text(json.dumps({'keepout_yaml': str(site['bt_to_pose'])}),
+                                  encoding='utf-8')
+                self.assertEqual(str(site['bt_to_pose']), substitution.perform(None))
+                # releases/<ver>/Master/... 这种已解析布局也要推出同一个部署根。
+                values['params_file'] = str(
+                    base / 'releases/v2/Master/ROS/nav2/nav2_params_20261120.yaml')
+                self.assertEqual(str(site['bt_to_pose']), substitution.perform(None))
+            finally:
+                if saved is not None:
+                    os.environ['IIR_BASE_DIR'] = saved
+
+    def test_infer_base_dir_ignores_a_plain_checkout(self):
+        """仓库源码树（没有 current/releases 层级）不能被当成部署根。"""
+        module = _load_asset_module()
+        self.assertEqual('', module.infer_base_dir(
+            str(ROOT / 'Master/ROS/nav2/nav2_params_20261120.yaml')))
+        self.assertEqual('', module.infer_base_dir(''))
+        self.assertEqual('', module.infer_base_dir(None))
 
     def test_frozen_site_record_beats_a_previous_tree_with_relative_paths(self):
         """第二次升级时 previous 树只有相对路径，固化的站点记录必须继续生效。"""

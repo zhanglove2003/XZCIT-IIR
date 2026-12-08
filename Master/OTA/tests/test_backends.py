@@ -6,6 +6,7 @@ import io
 import json
 import stat
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from app.archive import ArchiveError, safe_extract_tar
 from app.backends import HostUpdater, ModelUpdater
 from fakes import MockFlasherBackend
 
+
+ROOT = Path(__file__).resolve().parents[3]
+ASSET_CLI = ROOT / 'Master/ROS/nav2/nav2_asset_paths.py'
 
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -248,25 +252,73 @@ def test_host_updater_refuses_a_site_with_a_missing_nav_asset(tmp_path):
     assert not (root / 'site-nav-assets.json').exists()
 
 
-def test_host_updater_upgrades_a_board_whose_site_paths_all_vanished(tmp_path):
-    """All recorded paths missing means a stock board, not a broken site.
-    四个绝对路径全都不存在说明是出厂机器，应照常升级。
+def test_host_updater_refuses_a_site_whose_nav_assets_all_vanished(tmp_path):
+    """A site whose assets all disappeared is broken, not a stock board.
+    现场资产全部丢失说明部署已损坏，不能当成出厂机器放行。
 
-    开发板从未部署过现场地图（例如 params 仍带出厂绝对路径，从旧版本升级），
-    此时没有需要保留的资产：不写记录、不拒绝升级，由新发布树的内置默认值接手。
+    回退默认掩膜会让机器人静默失去禁行区，因此全部缺失同样必须拒绝升级。
     """
     root = tmp_path / 'iir'
     assets = _site_assets(tmp_path)
     _seed_site_release(root, assets)
     for value in assets.values():
         Path(value).unlink()
+    before = (root / 'current').resolve()
     bundle = _params_bundle(tmp_path, 'host.tar.gz')
     updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
 
-    assert updater.apply(bundle, version='1.3.0')['success']
-    assert (root / 'current').resolve() == (root / 'releases' / '1.3.0').resolve()
-    assert not (root / 'site-nav-assets.json').exists(), \
-        '现场文件全都不存在时仍写入了站点资产记录'
+    with pytest.raises(ValueError, match='site nav assets missing'):
+        updater.apply(bundle, version='1.3.0')
+
+    assert (root / 'current').resolve() == before, '现场资产全缺失时仍然切换了 current'
+    assert not (root / 'releases' / '1.3.0').exists(), \
+        '拒绝升级后仍留下了新发布树'
+    assert not (root / 'site-nav-assets.json').exists()
+
+
+def test_host_updater_migrates_site_assets_left_in_the_previous_tree(tmp_path):
+    """The old agent wrote no record, so the next upgrade migrates from previous.
+    旧代理第一次升级不写记录，新代理必须从 previous 迁移现场资产。
+
+    v1（旧代理）从 1.2.0 直接切到 1.3.0：current -> 1.3.0、previous -> 1.2.0，
+    没有 site-nav-assets.json。新代理升级到 1.4.0 时切换会覆盖 previous，因此
+    必须在覆盖前把 v1 树里的现场绝对路径固化下来。
+    """
+    root = tmp_path / 'iir'
+    assets = _site_assets(tmp_path)
+    _seed_site_release(root, assets, version='1.2.0')
+    (root / 'current').unlink()
+    _seed_site_release(root, version='1.3.0')
+    (root / 'previous').symlink_to(Path('releases') / '1.2.0')
+    assert not (root / 'site-nav-assets.json').exists()
+
+    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
+    assert updater.apply(_params_bundle(tmp_path, 'host-v3.tar.gz'),
+                         version='1.4.0')['success']
+
+    record = root / 'site-nav-assets.json'
+    assert record.is_file(), '第二次升级没有从 previous 迁移现场资产'
+    assert json.loads(record.read_text(encoding='utf-8')) == assets
+    assert (root / 'current').resolve() == (root / 'releases' / '1.4.0').resolve()
+    assert (root / 'previous').resolve() == (root / 'releases' / '1.3.0').resolve()
+
+    # 第三次升级时 previous 已是只有相对路径的 1.3.0，固化记录仍必须保留。
+    assert updater.apply(_params_bundle(tmp_path, 'host-v4.tar.gz'),
+                         version='1.5.0')['success']
+    assert json.loads(record.read_text(encoding='utf-8')) == assets, \
+        '第三次升级把固化的现场资产弄丢了'
+
+    # 升级后导航仍必须解析到现场掩膜，而不是发布树默认的全可通行掩膜。
+    resolved = subprocess.run(
+        [sys.executable, str(ASSET_CLI), '--name', 'keepout_yaml',
+         '--params', str(root / 'current/Master/ROS/nav2/nav2_params_20261120.yaml'),
+         '--key', 'filter_mask_server.ros__parameters.yaml_filename',
+         '--default', str(root / 'current/Master/ROS/nav2/nav2_params_20261120.yaml'),
+         '--base-dir', str(root)],
+        capture_output=True, text=True)
+    assert resolved.returncode == 0, resolved.stderr
+    assert resolved.stdout.strip() == assets['keepout_yaml'], \
+        '升级后导航没有沿用现场禁行掩膜'
 
 
 def test_safe_extract_rejects_absolute_symlink_target(tmp_path):

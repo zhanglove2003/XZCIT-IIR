@@ -181,28 +181,30 @@ def _persist_site_assets(root: Path, current: Path) -> None:
     repo-relative paths, so the site's absolute paths would become unreachable.
     Already recorded keys are kept as they are: the second upgrade's outgoing
     tree only carries relative paths, and it must not erase what the first
-    upgrade captured. The four paths are judged as a group: when none of them
-    exists on disk the board never received site files (for example a dev board
-    upgrading from a tree whose params still carry stock absolute paths), so the
-    new tree's built-in defaults take over and the upgrade goes ahead. Once at
-    least one exists, a real site deployment is present and any missing path
-    refuses the upgrade instead of silently falling back to the all-free default
-    mask.
+    upgrade captured. The old agent's first upgrade wrote no record at all, so
+    the site's absolute paths may live only in the tree that is about to become
+    ``previous``: those are migrated here before the switch overwrites that
+    link. Any recorded absolute path missing on disk refuses the upgrade instead
+    of silently falling back to the all-free default mask.
     切换后 ``current`` 指向 params 只有仓库内相对路径的新树，站点的绝对路径就读不
     到了。已记录的键原样保留：第二次升级的旧发布树只有相对路径，不能把第一次升级
-    固化的值擦掉。四个路径成组判定：全部在磁盘上不存在时说明这台机器从未部署过现
-    场文件（例如 params 仍带出厂绝对路径的开发板从旧版本升级），此时改用新发布树
-    内置默认值并照常升级；只要有至少一个存在，就说明是真实的存量现场机，其余任一
-    缺失即拒绝升级，绝不静默退回“全部通行”的默认掩膜。
+    固化的值擦掉。旧代理做的第一次升级根本没有记录，现场绝对路径可能只留在即将被
+    覆盖的 ``previous`` 树里，切换前先迁移过来。记录里的绝对路径只要在磁盘上缺失，
+    就拒绝升级，绝不静默退回“全部通行”的默认掩膜。
     """
     if not current.is_dir():
         return
     recorded = _read_site_assets(current)
+    previous = root / 'previous'
+    if previous.is_dir():
+        # The old agent's first upgrade never wrote the record, so the site's
+        # absolute paths survive only in the tree that is about to become
+        # ``previous``. Merge them before the switch overwrites that link.
+        # 旧代理做的第一次升级不写记录，现场绝对路径只留在即将被覆盖的
+        # previous 树里；切换前先迁移进来。
+        for name, value in _read_site_assets(previous).items():
+            recorded.setdefault(name, value)
     if not recorded:
-        return
-    if not any(os.path.isfile(recorded[name]) for name in recorded):
-        # No site file exists: nothing to preserve, keep the stock defaults.
-        # 现场文件一个都不存在：没有需要保留的资产，沿用出厂默认值。
         return
     missing = [name for name in sorted(recorded) if not os.path.isfile(recorded[name])]
     if missing:
