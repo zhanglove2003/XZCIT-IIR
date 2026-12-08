@@ -19,11 +19,14 @@
 | 导航与建图启动参数 `844cfde` | 两个入口共用激光、车体、EKF 命令和同一锁实现。Git Bash 验证默认值、显式覆盖、环境求值时机及命令分隔，复审核对 PID、锁与发布打包。Linux 实锁和 Humble 尚未运行。 |
 | 管理员令牌配置 `5a30fc2` | Gateway、OTA 和 BLE 共用现有读取函数。部署 10 项及 5 个子用例、OTA 遥测 35 项、BLE 鉴权和日志 22 项通过。独立复审核对 401、口令路径和生产 `PYTHONPATH`。 |
 | Gateway 抓拍历史 `efa36d0`、`bed1c98` | 四种一致性与恢复问题均有先失败后通过的回归。Gateway 47 项通过，独立复审另核对并发追加、写入关闭失败、过大限制和混合 LF、CRLF、CR 的兼容。 |
+| OTA 归档解包 `155a290` | 上传与安装迁移到同一个分块解包器，保留各自链接和权限策略。27 项归档、打包和安装离线测试通过，24 项 API 契约测试使用空 `termios` 模块完成导入后通过。独立复审用三种正常 tar 格式验证分块和输出。7 项 POSIX 权限和目录链接切换用例需要 Linux。 |
+| 浏览器渲染时钟 `24eae8f` | 回归先复现定时器接管时又排出动画帧的问题。当前迟到的动画帧退出前不消耗更新。48 项 Node 测试通过，独立复审比较了两条路径的时间和任务顺序。 |
+| 部署测试覆盖 `c551167` | 将 4 个既有测试文件接入 CI。Windows Git Bash 71 项通过，独立复审记录的车队模拟请求全部发往回环地址。GitHub Actions 尚未执行。 |
 
 ## 当前验证基线
 
 - 导入点 `eef6402` 来自本地 T3 快照，原 `master` 无提交。相比原文件树，快照仅归一化了 40 个供应商文件的换行。
-- Gateway 47 项通过，ROS-free 电量与导航心跳等 33 项通过，Web Node 46 项通过。为 Gateway 测试临时补装 `httpx2` 后弃用提示消失。宿主固件通过 Clang 严格构建与 7 项 CTest。
+- Gateway 47 项通过，ROS-free 电量与导航心跳等 33 项通过，Web Node 48 项通过。为 Gateway 测试临时补装 `httpx2` 后弃用提示消失。宿主固件通过 Clang 严格构建与 7 项 CTest。
 - Windows 的 OTA 完整测试依赖 `termios`。部分 ROS 用例依赖 Linux `fcntl`，Wi-Fi 热点测试中 Git Bash 的临时 `hostname` 替换未生效。完整 Humble、Web-Next Rust、Android、ARM 固件和现场验证仍需对应环境。
 
 ## 治理任务池
@@ -31,9 +34,11 @@
 | 状态 | 项目 | 收敛路径 / 验证 |
 |---|---|---|
 | 待确认 | 独立巡检桥的管理员令牌读取 | 整机发行包含 `iir_common`，历史裸 shim 部署有独立目录并使用系统 Python。复用需要确定裸 shim 如何取得共享包，并保证配置读取可用标准库运行。`OPI_GATEWAY_URL` 由抓拍客户端消费，独立于 Gateway 监听地址。 |
-| 调查中 | OTA 归档校验与解包 | 上传包严格禁止链接，安装内包支持相对内部链接并保留经过清理的执行权限。核对两者共用的解包与错误生命周期。 |
+| 待核对 | OTA 校验失败后的工件保留 | 上传工作目录在解包失败时清理。解包后若清单或哈希校验失败，归档与工作目录仍被保留。先确认诊断、审计和回收需求。 |
 | 需 Linux 验证 | Rust 模拟模块反向依赖 | `ws_video`、ROS inputs、patrol 和 status 从 `fake.rs` 读写媒体，共用两个状态视图构建器。可由中立媒体模块持有帧槽和栅格视图，并在状态模型复用构建器。保留控制锁、媒体锁的获取顺序以及模拟和 ROS 各自的周期。Windows 缺少 Unix 构建环境。 |
 | 需 Linux 验证 | 三个 Python `app` 导入冲突 | 三组 `conftest.py` 和 CI 分进程掩盖冲突。三份服务启动器明示以 `python -m app` 启动，部署测试也固化该契约。先确定双入口迁移契约，再以同进程导入与 Linux 生产启动验证。 |
 | 需 ROS 验证 | ROS 包循环依赖 | 将共用的纯雷达几何移至中立包，保留 `opi_robot` 的原导出，迁移 motion guard 的直接依赖、包清单、安装和 fleet staging。现有离线基线 223 项。Humble 需验证落盘、依赖加载和 DDS 链路。`python -m opi_robot.chassis_status` 仍可直接调用，退役等外部消费者确认。 |
-| 需 Android 验证 | Android 重复扫描生命周期与 WS 状态解码 | Home/Settings 共享扫描流程，Home/Control 重复解码同一帧。两类业务状态投影由对应页面所有。 |
+| 需 Android 验证 | Android 重复扫描生命周期与 WS 状态解码 | `HomeViewModel` 和 `SettingsViewModel` 可共用扫描去重、取消与重扫，保留页面状态与 GATT 后续动作。`HomeViewModel` 和 `ControlViewModel` 可共用 `/ws` 的 `StatusFrame` 解码，保留订阅、状态投影与鉴权。重连授权归属单独核对。 |
+| 可实施 | Web 管理请求头 | 设置、地图、日志、OTA 与巡检抓拍五个入口都有令牌头拼接。共用请求构造前先锁定各自 401 行为、公开巡检读取和 multipart 契约。 |
+| 待核对 | BLE 和 Web Bridge 跨运行时契约样例 | BLE 的 GATT 分片由 Python 和 Kotlin 分别测试。ROS shim 与 Rust Web 服务已有各自测试。增加共享的常规载荷样例核对协议两端。 |
 | 待确认 | 现场安全、外部健康与默认兼容 | 固件执行门限、OTA 互锁的观测来源和跨语言电量标定需要实车证据。浏览器默认同源请求 `/healthz`，Caddy 当前未路由到 Gateway，需明确健康检查的目标。遗留 env 名保留既有读取行为。 |

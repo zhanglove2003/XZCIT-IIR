@@ -13,7 +13,8 @@
 - **现役 `IIR_*`**：当前推荐使用的变量前缀。
 - **遗留 `OPI_*`**：Gateway 与 Web-Next 仍沿用的历史前缀（保留以兼容既有部署脚本与
   板端 `wp5.env`，短期不重命名）。`OPI_GATEWAY_*` 由 `Master/Gateway` 消费，
-  `OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next` 消费，OTA 也读取 `OPI_WEB_PASSWORD_SHA256`。
+  巡检桥读取 `OPI_GATEWAY_URL`。`OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next`
+  消费，OTA 也读取 `OPI_WEB_PASSWORD_SHA256`。
 - **兼容回退**：Gateway、OTA、BLE 和 Web-Next 先读取 `IIR_ADMIN_TOKEN`。去掉两端空白后为空时，
   回退读取旧名 `IIR_OTA_ADMIN_TOKEN`。三个 Python 服务共用 `Master/iir_common/auth.py`。
 
@@ -62,7 +63,8 @@
 | `OPI_WEB_FAKE` | Web-Next | 未设置（`1`=fake 模式） | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_BOOT_MARKER` | Web-Next | 无 | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_BRIDGE_SERVER` | ROS Web Bridge Shim（`--server` 默认值） | `http://127.0.0.1:8088` | 否 | 遗留 `OPI_` 前缀 |
-| `IIR_PREFS_FILE` | Web-Next / 相机桥 | `/opt/iir/shared/state/robot_prefs.json` | 否 | 无 |
+| `IIR_PREFS_FILE` | Web-Next 写入，相机桥和 BLE 读取 | `/opt/iir/shared/state/robot_prefs.json` | 否 | 无 |
+| `OPI_GATEWAY_URL` | ROS Web Bridge 巡检抓拍客户端 | `http://127.0.0.1:8089` | 否 | 遗留 |
 | `IIR_OTA_PROXY_ADDR` | Web-Next（自检 `POST /api/self-test` 的 OTA 可达性探测） | `127.0.0.1:8090` | 否 | 无 |
 | `IIR_NMCLI_BIN` | Web-Next（网络设置 `nmcli` 调用） | `nmcli` | 否 | 无 |
 | `IIR_ENV_FILE` | Web-Next（`PUT /api/settings/web` 写 Caddy 环境行） | `$HOME/.config/iir/wp5.env` | 否 | 无 |
@@ -91,7 +93,6 @@
 | `OPI_GATEWAY_CAPTURE_SERVICE` | Gateway | `/inspection/capture` | 否 | 遗留 |
 | `OPI_GATEWAY_CAPTURE_TIMEOUT_S` | Gateway | `8.0` | 否 | 遗留 |
 | `OPI_GATEWAY_MAX_HISTORY` | Gateway | `500` | 否 | 遗留 |
-| `OPI_GATEWAY_URL` | 抓拍钩子（本机 Gateway） | `http://127.0.0.1:8089` | 否 | 遗留 |
 
 ## 5. OTA Agent（Python，:8090，独立运行）
 

@@ -50,6 +50,16 @@ flowchart LR
 | 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | Android Home、Settings、Control 的 ViewModel 持页面状态。 |
 | 鉴权和可观测性 | `iir_common/auth.py` 提供 Python 管理员 Bearer 策略，Web-Next 自行实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |
 
+## 发布和部署的数据契约
+
+| 契约 | 写入端 | 读取端 |
+|---|---|---|
+| `wp5.env` 实例与变量登记 | `provision-robot.sh` 基于站点配置写实例，Web 的 `netcfg.rs` 更新 Caddy 相关值。`wp5.env.example` 是模板，`ENV_SCHEMA.md` 登记受支持变量。 | systemd 与各服务的运行时设置。端口映射由 Caddy 路由和服务监听端点共同决定。 |
+| OTA 上传包内的 `manifest.json` | `scripts/build_ota_package.py` 记录目标平台、工件路径、版本、尺寸和哈希。 | `Master/OTA/app/manifest.py` 与 `models.py` 解包并校验，安装后端接收已解析的工件。 |
+| GitHub Release 的 `latest.json` 与 `SHA256SUMS` | GitHub Release 工作流生成下载元数据及发布文件的摘要。 | Android `LatestManifest.kt` 读取 `latest.json`，兼容扁平和嵌套格式。`bootstrap-github.sh` 依据 `SHA256SUMS` 验证下载。 |
+| USB 部署包根目录的 `manifest.json` | `bootstrap-github.sh` 与 `export-usb-bundle.sh` 记录发布树和离线依赖的位置。 | `provision-robot.sh` 验证结构并部署。 |
+| Fleet 升级配置 | 运维提供机器人和升级包清单。 | `scripts/fleet_ota.py` 解析配置并调度升级，离线测试用本地 HTTP 服务模拟机器人。 |
+
 ## 验证入口
 
 | 范围 | 现有验证 |
@@ -60,5 +70,7 @@ flowchart LR
 | Python | Gateway、OTA、BLE 的 pytest 入口当前进程隔离。完整 OTA 测试依赖 Linux TTY/PTY；部分部署测试也需要 Linux 路径和工具。 |
 | Web | Cargo fmt、clippy、测试、aarch64 musl 构建，浏览器端 `node --test` 加 JS 语法检查。 |
 | Android 与部署 | Android Gradle 构建工作流；Caddy 容器配置和路由验证；部署脚本、设备资产选择、升级与现场守护有 Python 测试。 |
+
+跨运行时契约的本地验证以 UART 的 C/Python 帧互操作为基线。BLE GATT 分片和 ROS shim HTTP 消息已有单侧测试，跨消费者的共享样例仍在任务池。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
 
 治理批次与待确认边界见 [进度与任务池](progress.md)，已采纳方案见 [架构决策](decisions.md)。
