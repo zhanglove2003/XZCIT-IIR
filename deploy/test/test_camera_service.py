@@ -87,9 +87,3 @@ def test_camera_service_starts_with_target_without_navigation_dependency():
     assert 'PartOf=iir.target' in unit
     assert 'iir-nav.service' not in unit
     assert 'iir-camera.service' in wants.removeprefix('Wants=').split()
-
-
-def test_mapping_launch_does_not_pass_camera_device():
-    mapping = (DEPLOY / 'run-mapping.sh').read_text()
-    assert 'robot.launch.py' in mapping
-    assert 'video_device:=' not in mapping

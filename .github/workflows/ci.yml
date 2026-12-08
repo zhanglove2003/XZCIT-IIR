@@ -185,6 +185,7 @@ jobs:
             deploy/test/test_deployment.py deploy/test/test_integration_contract.py \
             deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
             deploy/test/test_mapping_runtime.py \
+            deploy/test/test_nav_mapping_perception.py \
             deploy/test/test_nav2_asset_priority.py -q
       - name: Run OTA agent tests
         # Run separately: Gateway, OTA and BLE all use the top-level `app` package.

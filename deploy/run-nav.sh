@@ -10,13 +10,8 @@ root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
 IIR_ROS_SETUP="${IIR_ROS_SETUP:-/opt/ros/humble/setup.bash}"
 IIR_ROS_WS_SETUP="${IIR_ROS_WS_SETUP:-$root/Master/ROS/ros2_ws/install/setup.bash}"
 
-# AMCL and SLAM both publish map->odom; only one stack may own it.
-mkdir -p "$HOME/.cache/iir"
-exec 9>"$HOME/.cache/iir/nav-mapping.lock"
-if ! flock -n 9; then
-    printf '建图或导航服务正在运行，无法启动导航\n' >&2
-    exit 1
-fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/nav-mapping-common.sh"
+acquire_nav_mapping_lock '建图或导航服务正在运行，无法启动导航'
 
 if [ -n "${IIR_LIDAR_PORT:-}" ]; then
     lidar_port="$IIR_LIDAR_PORT"
@@ -25,13 +20,7 @@ elif [ -e /dev/iir_lidar ]; then
 else
     lidar_port="/dev/ttyUSB0"
 fi
-enable_cmd_vel="${IIR_NAV_ENABLE_CMD_VEL:-true}"
-body_half_length="${IIR_BODY_HALF_LENGTH:-0.2}"
-body_half_width="${IIR_BODY_HALF_WIDTH:-0.2}"
-body_center_x="${IIR_BODY_CENTER_X:--0.08}"
-
-
-ekf_params="${IIR_EKF_PARAMS:-$root/Master/ROS/config/ekf.yaml}"
+configure_perception "$root" "$lidar_port" "${IIR_NAV_ENABLE_CMD_VEL:-true}"
 loc_launch="${IIR_LOC_LAUNCH:-$root/Master/ROS/nav2/nav2_localization.launch.py}"
 loc_params="${IIR_LOC_PARAMS:-$root/Master/ROS/config/localization_params.yaml}"
 nav_launch="${IIR_NAV_LAUNCH:-$root/Master/ROS/nav2/nav2_navigation.launch.py}"
@@ -114,22 +103,12 @@ trap 'cleanup INT; exit 0' INT TERM
 
 # 1. opi_robot (lidar and fusion).
 # 1. 启动 opi_robot（雷达与融合节点）。
-robot_launch_args=(
-    "lidar_port:=$lidar_port"
-    "enable_cmd_vel:=$enable_cmd_vel"
-    "body_half_length:=$body_half_length"
-    "body_half_width:=$body_half_width"
-    "body_center_x:=$body_center_x"
-
-)
-ros2 launch opi_robot robot.launch.py "${robot_launch_args[@]}" &
+"${robot_command[@]}" &
 pids+=("$!")
 
 # 2. Static TFs measured for C50C-V4.3 (laser, ultrasonic_front, imu_link).
 # 2. 发布 C50C-V4.3 实测静态外参变换（雷达、前置超声波、IMU）。
-ros2 run tf2_ros static_transform_publisher \
-    --x 0.105 --y 0 --z 0.25 --qx 0 --qy 0 --qz 0 --qw 1 \
-    --frame-id base_link --child-frame-id laser &
+"${laser_tf_command[@]}" &
 pids+=("$!")
 
 ros2 run tf2_ros static_transform_publisher \
@@ -144,9 +123,7 @@ pids+=("$!")
 
 # 3. EKF odometry fusion node (/odom_candidate + /imu/data_raw -> odom->base_link TF).
 # 3. 启动 EKF 里程计融合节点（融合编码器候选里程计与 IMU 角速度）。
-ros2 run robot_localization ekf_node --ros-args \
-    -r __node:=ekf_filter_node \
-    --params-file "$ekf_params" &
+"${ekf_command[@]}" &
 pids+=("$!")
 
 # 4. Nav2 localization (map_server + AMCL) and navigation stack (controller/planner/relay).
