@@ -1,0 +1,5 @@
+<library path="goal_heading_controller">
+  <class type="iir_goal_heading_controller::GoalHeadingController" base_class_type="nav2_core::Controller">
+    <description>Regulated pure pursuit with reverse and final goal heading alignment.</description>
+  </class>
+</library>

@@ -1,0 +1,18 @@
+# 存量 colcon/pytest 失败基线（棘轮白名单）
+#
+# 现状：Wave 0（refactor/w0-test-hygiene）已将存量 121 条失败全部清零：
+#   - 类别 A：引用仓库外失联路径（deploy_stage1.sh、baseline-src/、raw-data/、
+#     2026-11-08-50pct-migrate/ 等从未纳入 git 的本机文件）的死测试已删除；
+#   - 类别 B：真实仓内逻辑但断言过时的测试已对齐当前 50 字节状态帧协议与现役接线。
+#   本文件当前为 0 条豁免。
+#
+# 规则（棘轮只进不退）：
+#   - 基线内的失败不阻断 CI（存量债务）
+#   - 基线外的任何新失败 → 判定为回归，CI 红
+#   - 修好某个用例后，请从本文件删除对应行
+#
+# 生成方式（本地实跑后从 build/*/pytest.xml 提取）：
+#   python3 -c "import glob,xml.etree.ElementTree as ET;\
+#     [print(f\"{t.get('classname')}::{t.get('name')}\") for f in glob.glob('build/*/pytest.xml')\
+#      for t in ET.parse(f).getroot().iter('testcase')\
+#      if t.find('failure') is not None or t.find('error') is not None]" | sort -u

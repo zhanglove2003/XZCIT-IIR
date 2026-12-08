@@ -1,0 +1,17 @@
+[Unit]
+PartOf=iir.target
+Description=IIR ROS Web bridge
+Requires=iir-web.service
+After=iir-web.service
+
+[Service]
+Type=exec
+# Keep unit active (exited) when IIR_WEB_BRIDGE is intentionally empty so health.sh stays green.
+# 当 IIR_WEB_BRIDGE 显式留空禁用时保持 active (exited)，避免 health.sh 误判。
+RemainAfterExit=yes
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStartPre=/usr/bin/python3 ${IIR_DEPLOY_DIR}/wait-ready.py web
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-bridge.sh
+
+[Install]
+WantedBy=default.target

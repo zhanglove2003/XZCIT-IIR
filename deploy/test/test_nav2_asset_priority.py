@@ -1,0 +1,185 @@
+"""Nav2 资产（地图 / 禁行掩膜 / 行为树）三级优先级解析的回归测试。
+
+覆盖站点升级场景：旧 wp5.env 没有 IIR_MAP_YAML / IIR_KEEPOUT_YAML /
+IIR_BT_TO_POSE_XML / IIR_BT_THROUGH_POSES_XML，站点 params 里记录的是板端绝对
+路径。发布升级后必须继续沿用站点自有资产；站点资产缺失时必须失败，绝不能静默
+退回“全部通行”的默认掩膜。
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+DEPLOY = Path(__file__).resolve().parents[1]
+ROOT = DEPLOY.parent
+MAPS = ROOT / 'Master/ROS/config/maps/c50c-field-20261120'
+NAV2 = ROOT / 'Master/ROS/nav2'
+DEFAULT_MAP = MAPS / 'c50c-field-20261120.yaml'
+DEFAULT_KEEPOUT = MAPS / 'c50c-field-20261120_keepout.yaml'
+DEFAULT_BT_TO_POSE = NAV2 / 'bt_navigate_to_pose_no_spin_backup.xml'
+DEFAULT_BT_THROUGH_POSES = NAV2 / 'bt_navigate_through_poses_no_spin_backup.xml'
+
+OVERLAY_ENV = ('IIR_MAP_YAML', 'IIR_KEEPOUT_YAML',
+               'IIR_BT_TO_POSE_XML', 'IIR_BT_THROUGH_POSES_XML')
+
+
+def _clean_env():
+    """去掉本机可能存在的 IIR_* 覆盖，保证测试从“旧站点配置”起步。"""
+    return {key: value for key, value in os.environ.items() if key not in OVERLAY_ENV}
+
+
+def _copy_asset(source, target_dir, name):
+    """复制资产并保证同名 PGM 就位（map_server 需要旁边的图像文件）。"""
+    target = target_dir / name
+    target.write_bytes(source.read_bytes())
+    image = source.with_suffix('.pgm')
+    if image.is_file():
+        (target_dir / (target.stem + '.pgm')).write_bytes(image.read_bytes())
+    return target
+
+
+def _write_site_params(base, keepout_missing=False):
+    """生成站点 params：字段是板端绝对路径，模拟升级前的既有部署。"""
+    site_map = _copy_asset(DEFAULT_MAP, base, 'site_map.yaml')
+    site_keepout = _copy_asset(DEFAULT_KEEPOUT, base, 'site_keepout.yaml')
+    site_bt_to_pose = _copy_asset(DEFAULT_BT_TO_POSE, base, 'site_bt_pose.xml')
+    site_bt_through = _copy_asset(DEFAULT_BT_THROUGH_POSES, base, 'site_bt_through.xml')
+    if keepout_missing:
+        site_keepout.unlink()
+        (base / 'site_keepout.pgm').unlink(missing_ok=True)
+
+    loc_params = base / 'site_localization_params.yaml'
+    loc_params.write_text(
+        (ROOT / 'Master/ROS/config/localization_params.yaml').read_text(encoding='utf-8')
+        .replace('"Master/ROS/config/maps/c50c-field-20261120/'
+                 'c50c-field-20261120.yaml"', f'"{site_map}"'),
+        encoding='utf-8')
+    nav2_params = base / 'site_nav2_params.yaml'
+    nav2_params.write_text(
+        (NAV2 / 'nav2_params_20261120.yaml').read_text(encoding='utf-8')
+        .replace('"Master/ROS/config/maps/c50c-field-20261120/'
+                 'c50c-field-20261120_keepout.yaml"', f'"{site_keepout}"')
+        .replace('"Master/ROS/nav2/bt_navigate_to_pose_no_spin_backup.xml"',
+                 f'"{site_bt_to_pose}"')
+        .replace('"Master/ROS/nav2/bt_navigate_through_poses_no_spin_backup.xml"',
+                 f'"{site_bt_through}"'),
+        encoding='utf-8')
+    return {
+        'loc_params': loc_params,
+        'nav2_params': nav2_params,
+        'map': site_map,
+        'keepout': site_keepout,
+        'bt_to_pose': site_bt_to_pose,
+        'bt_through': site_bt_through,
+    }
+
+
+def _run_nav(base):
+    """跑 run-nav.sh：fake ros2 只记录 launch 参数，不真正启动 Nav2。"""
+    log_file = base / 'ros2_calls.log'
+    fake_ros2 = base / 'ros2'
+    fake_ros2.write_text(
+        '#!/usr/bin/env bash\n'
+        f'printf "%s\\n" "$*" >> "{log_file}"\n'
+        'sleep 0.05\n')
+    fake_ros2.chmod(0o755)
+    ros_setup = base / 'ros_setup.sh'
+    ros_setup.write_text('export IIR_FAKE_ROS=1\n')
+    ws_setup = base / 'ws_setup.sh'
+    ws_setup.write_text('export IIR_FAKE_WS=1\n')
+    env = _clean_env() | {
+        'PATH': str(base) + ':' + os.environ['PATH'],
+        'IIR_DEPLOY_DIR': str(DEPLOY),
+        'IIR_ROS_SETUP': str(ros_setup),
+        'IIR_ROS_WS_SETUP': str(ws_setup),
+    }
+    return env, log_file
+
+
+def _calls(log_file):
+    if not log_file.is_file():
+        return ''
+    return log_file.read_text(encoding='utf-8')
+
+
+class Nav2AssetPriorityTest(unittest.TestCase):
+    """run-nav.sh 的三级优先级必须与 launch 文件一致。"""
+
+    def test_upgraded_site_keeps_its_absolute_map_mask_and_behaviour_trees(self):
+        """旧 wp5.env 无新变量时，站点 params 的绝对路径必须被沿用。
+        不变量：绝对路径 = 站点自有资产，升级不得改写。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            site = _write_site_params(base)
+            env, log_file = _run_nav(base)
+            env |= {
+                'IIR_LOC_PARAMS': str(site['loc_params']),
+                'IIR_NAV2_PARAMS': str(site['nav2_params']),
+            }
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = _calls(log_file)
+            self.assertIn(f'map_yaml:={site["map"]}', calls, '站点地图被改写')
+            self.assertIn(f'keepout_yaml:={site["keepout"]}', calls, '站点掩膜被改写')
+            self.assertIn(f'bt_to_pose_xml:={site["bt_to_pose"]}', calls, '站点行为树被改写')
+            self.assertIn(f'bt_through_poses_xml:={site["bt_through"]}', calls,
+                          '站点行为树被改写')
+
+    def test_missing_site_mask_fails_instead_of_using_the_default_mask(self):
+        """站点掩膜缺失且未覆盖时必须失败，绝不回退到全通行默认掩膜。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            site = _write_site_params(base, keepout_missing=True)
+            env, log_file = _run_nav(base)
+            env |= {
+                'IIR_LOC_PARAMS': str(site['loc_params']),
+                'IIR_NAV2_PARAMS': str(site['nav2_params']),
+            }
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, '站点掩膜缺失时 run-nav.sh 未失败')
+            self.assertIn('site_keepout.yaml', res.stderr)
+            self.assertNotIn('nav2_navigation.launch.py', _calls(log_file),
+                             '掩膜缺失时仍启动了导航栈（已降级为默认掩膜）')
+
+    def test_repo_defaults_resolve_to_release_tree_assets_on_a_fresh_install(self):
+        """全新安装（无任何覆盖）落到发布树内置的 20261120 资产。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            env, log_file = _run_nav(base)
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = _calls(log_file)
+            self.assertIn(f'map_yaml:={DEFAULT_MAP}', calls)
+            self.assertIn(f'keepout_yaml:={DEFAULT_KEEPOUT}', calls)
+            self.assertIn(f'bt_to_pose_xml:={DEFAULT_BT_TO_POSE}', calls)
+            self.assertIn(f'bt_through_poses_xml:={DEFAULT_BT_THROUGH_POSES}', calls)
+
+    def test_explicit_env_override_beats_the_site_absolute_paths(self):
+        """显式 IIR_* 覆盖优先于站点 params 里的绝对路径。"""
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            site = _write_site_params(base)
+            env, log_file = _run_nav(base)
+            env |= {
+                'IIR_LOC_PARAMS': str(site['loc_params']),
+                'IIR_NAV2_PARAMS': str(site['nav2_params']),
+                'IIR_MAP_YAML': str(DEFAULT_MAP),
+                'IIR_KEEPOUT_YAML': str(DEFAULT_KEEPOUT),
+            }
+            res = subprocess.run(['bash', str(DEPLOY / 'run-nav.sh')], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = _calls(log_file)
+            self.assertIn(f'map_yaml:={DEFAULT_MAP}', calls)
+            self.assertIn(f'keepout_yaml:={DEFAULT_KEEPOUT}', calls)
+            self.assertIn(f'bt_to_pose_xml:={site["bt_to_pose"]}', calls,
+                          '未覆盖的行为树仍应沿用站点路径')
+
+
+if __name__ == '__main__':
+    unittest.main()

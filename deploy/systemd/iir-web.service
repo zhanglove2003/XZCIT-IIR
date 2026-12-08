@@ -1,0 +1,15 @@
+[Unit]
+PartOf=iir.target
+Description=IIR Web-Next
+# Keep audio optional so missing USB mic/AEC never blocks core Web/HTTPS/OTA UI.
+# 将音频服务改为弱依赖，避免缺少外接麦/AEC 故障阻断核心 Web/HTTPS/OTA 管理台。
+Wants=iir-audio.service
+After=iir-audio.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_WEB_BIN} --port 8088
+
+[Install]
+WantedBy=default.target

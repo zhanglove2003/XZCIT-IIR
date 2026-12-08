@@ -1,0 +1,30 @@
+[Unit]
+PartOf=iir.target
+Description=IIR camera RTSP bridge
+
+# Publish mode pushes into MediaMTX, so MediaMTX must be up first; the ROS
+# subscription retries until the camera pipeline starts publishing.
+# 发布模式向 MediaMTX 推流，因此 MediaMTX 必须先就绪；ROS 订阅会重试直到相机管道开始发布。
+Requires=iir-mediamtx.service
+After=iir-mediamtx.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+# Publish mode is mutually exclusive with the pull-mode upstream: when
+# IIR_CAMERA_UPSTREAM is set, MediaMTX already sources the camera path
+# externally and a second publisher would fight over the path.
+# 发布模式与拉流上游互斥：IIR_CAMERA_UPSTREAM 已设置时 MediaMTX 的 camera 路径
+# 已有外部源，再推流会与外部源争抢路径。
+ExecStartPre=/bin/sh -c 'test -z "${IIR_CAMERA_UPSTREAM}"'
+# The bridge imports rclpy/sensor_msgs, which live in the ROS environment rather
+# than in the virtual environment, so start it through the launcher that sources
+# both setup scripts first.
+# 桥会导入 rclpy/sensor_msgs，这些模块在 ROS 环境而非虚拟环境中，因此通过先
+# source 两个 setup 脚本的启动器来运行。
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-camera-bridge.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,19 @@
+# /etc/systemd/system/iir-rknpu-dbgperm.service
+# 让 web_next（orangepi 用户）能读 RKNPU debugfs 的 NPU 负载（概览页 NPU 占用环数据源）。
+# 最小授权：debugfs 根目录只加 x（可穿越、不可列目录），其余 debugfs 子树对
+# 非 root 依旧不可达；仅放行 rknpu/{load,version} 两个只读文件。
+# 安装（板端）：scp 本文件到 /etc/systemd/system/ 后
+#   sudo systemctl daemon-reload && sudo systemctl enable --now iir-rknpu-dbgperm.service
+[Unit]
+Description=Grant web_next read access to RKNPU debugfs load (NPU metric)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/chmod o+x /sys/kernel/debug
+ExecStart=/bin/chmod o+rx /sys/kernel/debug/rknpu
+ExecStart=/bin/chmod o+r /sys/kernel/debug/rknpu/load /sys/kernel/debug/rknpu/version
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,166 @@
+name: Release OTA Package
+
+# Build the ARM64 (musl) Web-Next binary together with the STM32 firmware, assemble
+# the real release tree, build the OTA package and publish the four release assets
+# defined by C-RELEASE@1 on the triggering v* tag.
+# 交叉编译 ARM64 (musl) Web-Next 与 STM32 固件，组装真实发布树，生成 OTA 包，
+# 并把 C-RELEASE@1 规定的四个发布资产上传到触发用的 v* tag。
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve release version
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$VER" = "$GITHUB_REF_NAME" ]; then
+            echo "unexpected ref '$GITHUB_REF_NAME' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "TAG=v$VER" >> "$GITHUB_ENV"
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
+            cmake ninja-build rsync
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          cmake --preset stm32-diff-release -DIIR_FW_VERSION="$VER"
+          cmake --build --preset stm32-diff-release
+
+      - name: Build Web-Next (aarch64 musl)
+
+        run: |
+          set -euo pipefail
+          cargo build --release \
+            --target aarch64-unknown-linux-musl \
+            --manifest-path Master/Web-Next/Cargo.toml
+
+      - name: Assemble release tree
+        run: |
+          set -euo pipefail
+          rm -rf release_tree
+          mkdir -p release_tree/Master
+          excludes=(--exclude 'target/' --exclude 'build/' --exclude '__pycache__/'
+                    --exclude '.pytest_cache/' --exclude '*.pyc')
+          rsync -a "${excludes[@]}" deploy release_tree/
+          for d in iir_common Gateway OTA ROS Web-Next BLE; do
+            rsync -a "${excludes[@]}" "Master/$d" release_tree/Master/
+          done
+          # Place the musl binary at the path the deploy scripts resolve.
+          # 把 musl 二进制放到 deploy 脚本解析的路径。
+          musl_bin="Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
+          dst="release_tree/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
+          mkdir -p "$(dirname "$dst")"
+          cp "$musl_bin" "$dst"
+          # Fail instead of producing a broken package when required entries are missing.
+          # 缺少必需条目时直接失败，禁止生成坏包。
+          test -f release_tree/deploy/health.sh \
+            || { echo "missing required entry: deploy/health.sh" >&2; exit 1; }
+          test -f release_tree/Master/iir_common/__init__.py \
+            || { echo "missing required entry: Master/iir_common/__init__.py" >&2; exit 1; }
+          test -f release_tree/Master/BLE/requirements.txt \
+            || { echo "missing required entry: Master/BLE/requirements.txt" >&2; exit 1; }
+          test -f "$dst" \
+            || { echo "missing required entry: musl web_next" >&2; exit 1; }
+          tar -czf xzcit_iir_master.tar.gz -C release_tree deploy Master
+
+      - name: Build OTA package
+        run: |
+          set -euo pipefail
+          python3 scripts/build_ota_package.py \
+            --version "$VER" \
+            --firmware build/stm32-diff-release/xzcit_iir_diff.bin \
+            --master-bundle "$PWD/xzcit_iir_master.tar.gz" \
+            --output "xzcit-iir-ota-$VER.tar.gz"
+          cp build/stm32-diff-release/xzcit_iir_diff.bin xzcit_iir_diff.bin
+
+      - name: Generate latest.json and SHA256SUMS
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pkg = f"xzcit-iir-ota-{ver}.tar.gz"
+          fw = "xzcit_iir_diff.bin"
+
+          def sha256(path: str) -> str:
+              digest = hashlib.sha256()
+              with open(path, "rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          latest = {
+              "schema_version": 1,
+              "version": ver,
+              "tag": tag,
+              "package": pkg,
+              "package_sha256": sha256(pkg),
+              "package_size": os.path.getsize(pkg),
+              "firmware": fw,
+              "firmware_sha256": sha256(fw),
+              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "download": {
+                  "package": f"https://github.com/{repo}/releases/download/{tag}/{pkg}"
+              },
+          }
+          with open("latest.json", "w", encoding="utf-8", newline="\n") as stream:
+              json.dump(latest, stream, ensure_ascii=False, separators=(",", ":"))
+              stream.write("\n")
+
+          assets = [pkg, fw, "latest.json"]
+          lines = [f"{sha256(name)}  {name}" for name in assets]
+          lines.sort(key=lambda line: line.split("  ", 1)[1])
+          with open("SHA256SUMS", "w", encoding="utf-8", newline="\n") as stream:
+              stream.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xzcit-iir-release-${{ env.VER }}
+          path: |
+            xzcit-iir-ota-*.tar.gz
+            xzcit_iir_diff.bin
+            SHA256SUMS
+            latest.json
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          files: |
+            xzcit-iir-ota-${{ env.VER }}.tar.gz
+            xzcit_iir_diff.bin
+            SHA256SUMS
+            latest.json

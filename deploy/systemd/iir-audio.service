@@ -1,0 +1,18 @@
+[Unit]
+PartOf=iir.target
+Description=IIR audio service
+Requires=iir-aec.service iir-mediamtx.service
+After=iir-aec.service iir-mediamtx.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+# Playback goes straight to the speaker sink: the echo-cancel reference is an
+# analog input on the microphone module, not a PulseAudio virtual sink.
+# 播放直接落到喇叭 sink：回声消除参考是麦克风模块的模拟输入，不是 PulseAudio 虚拟 sink。
+ExecStartPre=/usr/bin/bash -c 'pactl list short sinks | awk -v name="$IIR_AUDIO_SINK" '\''$2 == name {found=1} END {exit !found}'\'''
+ExecStartPre=/usr/bin/python3 ${IIR_DEPLOY_DIR}/wait-ready.py webrtc
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-audio.sh
+
+[Install]
+WantedBy=default.target

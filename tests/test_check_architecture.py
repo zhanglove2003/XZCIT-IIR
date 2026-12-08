@@ -1,0 +1,283 @@
+"""Negative + anti-false-positive tests for scripts/check_architecture.py.
+
+Each rule must (a) pass on a clean skeleton and the real repository, and (b)
+precisely flag an injected violation. Samples are built so this test file itself
+never contains the offending literals it injects (the gate scans this file too);
+string payloads use runtime concatenation and no xfail/skip is allowed.
+scripts/check_architecture.py 的负向与反误报测试。每条规则须（a）在干净骨架与真实仓库
+通过，（b）精准拦截注入的违规。样本以运行时拼接构造，避免本测试文件被自身扫描误伤；
+禁止 xfail/skip。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "scripts" / "check_architecture.py"
+
+
+# ---------------------------------------------------------------------------
+# Fixtures / 夹具
+# ---------------------------------------------------------------------------
+
+def make_repo(tmp_path: Path) -> Path:
+    """Create a minimal, fully clean repository skeleton under tmp_path.
+    在 tmp_path 下创建可全绿的最小仓库骨架。"""
+    def write(rel: str, content: str) -> None:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8", newline="\n")
+
+    write(".github/ros2-test-baseline.txt", "# zero baseline\n# no active entries\n")
+    write(
+        "deploy/systemd/iir.target",
+        "[Unit]\nRequires=core.service\nWants=iir-chassis.service\nAfter=core.service\n",
+    )
+    write("Master/Web-Next/src/ros/.keep", "")
+    write("Master/Web-Next/web/js/.keep", "")
+    write("Master/iir_common/.keep", "")
+    write("deploy/test/test_ok.py", "def test_ok():\n    assert True\n")
+    return tmp_path
+
+
+def inject(root: Path, rel: str, content: str) -> None:
+    """Write (or overwrite) a file within the fixture root. 写入/覆盖夹具文件。"""
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8", newline="\n")
+
+
+def run_gate(root: Path) -> subprocess.CompletedProcess:
+    """Invoke the gate against root and capture output. 调用门禁并捕获输出。"""
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(root)],
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+def _assert_hit(result: subprocess.CompletedProcess, rule: str) -> None:
+    assert result.returncode == 1, f"expected exit 1\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert f"[{rule}]" in result.stdout, f"expected {rule} hit\nstdout:\n{result.stdout}"
+
+
+def _assert_clean(result: subprocess.CompletedProcess) -> None:
+    assert result.returncode == 0, f"expected exit 0\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+# ---------------------------------------------------------------------------
+# Baseline: clean skeleton + real repo / 基线：干净骨架与真实仓库
+# ---------------------------------------------------------------------------
+
+def test_clean_skeleton_passes(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    result = run_gate(root)
+    _assert_clean(result)
+    assert "source=filesystem" in result.stdout
+
+
+def test_real_repo_passes_zero_violations() -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(REPO), "--json"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout)
+    assert data["violations"] == []
+    assert data["exit_code"] == 0
+    assert data["source"] == "git"
+
+
+# ---------------------------------------------------------------------------
+# R1 — retired subsystems / 退役体系
+# ---------------------------------------------------------------------------
+
+def test_r1_retired_dir_resurrected(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web/opi_robot/x.py", "x = 1\n")
+    _assert_hit(run_gate(root), "R1")
+
+
+def test_r1_retired_d50a_dir_resurrected(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    # Runtime concatenation avoids the test file being scanned as a retired path itself.
+    inject(root, "Drivers/BSP/" + "d50a_rs485/bsp_d50a.c", "x\n")
+    _assert_hit(run_gate(root), "R1")
+
+
+def test_r1_retired_glob_service(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web-Next/deploy/c50c-web.service", "[Unit]\n")
+    _assert_hit(run_gate(root), "R1")
+
+
+def test_r1_retired_output_glob_subfile(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "output/wp4-depth-static-20261128/probe.txt", "x\n")
+    _assert_hit(run_gate(root), "R1")
+
+
+def test_r1_untracked_cache_only_is_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web/__pycache__/x.pyc", "x")
+    _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R2 — test hygiene and zero-baseline / 测试卫生与零基线
+# ---------------------------------------------------------------------------
+
+def test_r2_non_test_file_in_deploy_test(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "deploy/test/probe.py", "x = 1\n")
+    _assert_hit(run_gate(root), "R2")
+
+
+def test_r2_host_specific_path_in_test(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    host_marker = "/ho" + "me/"
+    inject(root, "Master/Gateway/tests/test_x.py", "P = '" + host_marker + "runner/proj'\n")
+    _assert_hit(run_gate(root), "R2")
+
+
+def test_r2_baseline_active_entry(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, ".github/ros2-test-baseline.txt", "# header\nsome.pkg::test_case\n")
+    _assert_hit(run_gate(root), "R2")
+
+
+def test_r2_baseline_missing(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    (root / ".github/ros2-test-baseline.txt").unlink()
+    _assert_hit(run_gate(root), "R2")
+
+
+def test_r2_deploy_path_and_tmp_path_are_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Gateway/tests/test_ok2.py", "P = '/opt/iir/current/x'\nQ = 'tmp_path'\n")
+    _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R3 — logging discipline / 日志纪律
+# ---------------------------------------------------------------------------
+
+def test_r3_rust_raw_macro_in_production(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web-Next/src/main.rs", "fn main() {\n    eprintln!(\"x\");\n}\n")
+    _assert_hit(run_gate(root), "R3")
+
+
+def test_r3_python_raw_print_in_production(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Gateway/app/app.py", "print(\"d\")\n")
+    _assert_hit(run_gate(root), "R3")
+
+
+def test_r3_comment_cfg_test_and_pprint_are_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    rust = (
+        "// avoid println! here\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    fn t() { println!(\"t\"); }\n"
+        "}\n"
+        "fn ok() { pprint(x); }\n"
+    )
+    inject(root, "Master/Web-Next/src/anti.rs", rust)
+    _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R4 — module boundary + size ratchet / 模块边界与体量棘轮
+# ---------------------------------------------------------------------------
+
+def test_r4_iir_common_reverse_dependency(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/iir_common/a.py", "from Gateway.app import settings\n")
+    _assert_hit(run_gate(root), "R4")
+
+
+def test_r4_rust_module_over_size(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web-Next/src/ros/big.rs", "// filler\n" * 801)
+    _assert_hit(run_gate(root), "R4")
+
+
+def test_r4_js_module_over_size(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/Web-Next/web/js/big.js", "// filler\n" * 801)
+    _assert_hit(run_gate(root), "R4")
+
+
+def test_r4_prose_and_exempt_files_are_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, "Master/iir_common/a.py", '"""Shared prose about the Gateway and OTA."""\nX = 1\n')
+    inject(root, "Master/Web-Next/src/ros/tests.rs", "// filler\n" * 1200)
+    inject(root, "Master/Web-Next/src/safety.rs", "// filler\n" * 900)
+    _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R5 — env-var prefix anti-proliferation / 环境变量前缀防扩散
+# ---------------------------------------------------------------------------
+
+def test_r5_unregistered_env_var(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    name = "OPI_" + "NEW_FLAG"
+    content = "import os\nV = os.environ.get(\"" + name + "\")\n"
+    inject(root, "Master/Gateway/app/app.py", content)
+    _assert_hit(run_gate(root), "R5")
+
+
+def test_r5_registered_and_iir_are_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    content = (
+        '"""Doc mentions OPI_GATEWAY_* only, not an access."""\n'
+        "import os\n"
+        "A = os.environ.get(\"OPI_WEB_PORT\")\n"
+        "B = os.environ.get(\"IIR_NEW\")\n"
+    )
+    inject(root, "Master/Gateway/app/app.py", content)
+    _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R6 — independent-service boundary / 独立服务边界
+# ---------------------------------------------------------------------------
+
+def test_r6_requires_includes_ota_agent(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(
+        root,
+        "deploy/systemd/iir.target",
+        "[Unit]\nRequires=core.service iir-ota-agent.service\nWants=iir-chassis.service\n",
+    )
+    _assert_hit(run_gate(root), "R6")
+
+
+def test_r6_wants_missing_chassis(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(
+        root,
+        "deploy/systemd/iir.target",
+        "[Unit]\nRequires=core.service\nWants=iir-pulse.service\n",
+    )
+    _assert_hit(run_gate(root), "R6")
+
+
+def test_r6_comment_and_continuation_are_clean(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(
+        root,
+        "deploy/systemd/iir.target",
+        "[Unit]\n"
+        "Requires=core.service\n"
+        "Wants=iir-pulse.service \\\n"
+        "    iir-chassis.service\n"
+        "# iir-ota-agent.service stays independent of iir.target\n",
+    )
+    _assert_clean(run_gate(root))
