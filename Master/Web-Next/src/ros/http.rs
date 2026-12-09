@@ -36,6 +36,7 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
     }
     ENABLED.store(true, Ordering::Relaxed);
     tokio::spawn(tick_task());
+    status::start_audio_probe();
     crate::log_info!(
         "ros 模式：/bridge 已装配（POST /bridge/frames ≤{FRAME_BATCH_MAX} 帧/批、\
          GET /bridge/commands 长轮询），等待垫片连接"

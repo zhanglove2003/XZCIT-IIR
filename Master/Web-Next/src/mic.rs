@@ -657,6 +657,7 @@ mod tests {
 
     #[test]
     fn play_job_drop_restores_idle_phase() {
+        let _guard = crate::test_support::lock_globals();
         let wav_path =
             std::env::temp_dir().join(format!("wbnext-mic-drop-{}.wav", std::process::id()));
         std::fs::write(&wav_path, b"RIFF").unwrap();

@@ -1,7 +1,5 @@
-//! 音频设备探测：读 `/proc/asound/cards` 与 `/dev/snd/pcm*`（纯文件系统
-//! 读取，不起外部命令），5 秒缓存进进程级槽；`/api/state` 与
-//! `{t:"status"}` 的 `status.audio` 从这里取快照（fake 模式保持 null，
-//! fake.rs 不参与）。
+//! ALSA 设备探测：读取 `/proc/asound/cards`、`/dev/snd/pcm*` 和 `/sys/class`。
+//! ROS 状态装配负责定期采样，录音和播放通过这里定位设备。
 //!
 //! 板上事实（2026-11-22）：RK3588 有 4 张声卡——HDMI/DP 无外接喇叭、
 //! es8388（card2：播放 pcmC2D0p = 车体喇叭，采集 pcmC2D0c = 板载麦克
@@ -9,25 +7,9 @@
 //! 设备——若后续接入（如 ReSpeaker），新采集卡出现在 /proc/asound 里
 //! 即可被 mic_usb 计入。
 //!
-//! 安全边界：读取失败就回退 `Value::Null`，不 panic、不拖累 20Hz 的
-//! tick_task；采集在 spawn_blocking 阻塞线程里跑。
+//! 探测只读取文件系统，由调用方在阻塞线程中执行。
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
-
-use crate::Config;
-
-/// 采集周期（秒）。
-const POLL_SECS: u64 = 5;
-
-/// 进程级音频设备槽：ros 模式的探测任务写，其余线程只读（snapshot）。
-fn slot() -> &'static Mutex<(Option<Instant>, Value)> {
-    static SLOT: OnceLock<Mutex<(Option<Instant>, Value)>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new((None, Value::Null)))
-}
 
 /// 当前选定的录音采集设备（声卡号 + ALSA 设备串 + 简洁来源标签）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,43 +32,6 @@ const PREFERRED_MIC_KEYWORDS: &[&str] = &[
     "usb audio",
     "usb-audio",
 ];
-
-/// 最新音频设备快照；未采到过返回 `Value::Null`。任何异常都回退
-/// `Value::Null`，不 panic。ros 模式下附带实时麦克风状态 `mic`（纯内存
-/// 读，无 I/O）。
-pub fn snapshot() -> Value {
-    let mut v = match slot().lock() {
-        Ok(g) => g.1.clone(),
-        Err(_) => Value::Null, // 槽中毒：宁可空也不炸
-    };
-    if let Value::Object(ref mut map) = v {
-        map.insert("mic".into(), crate::mic::status_snapshot());
-    }
-    v
-}
-
-/// ros 模式装配：spawn 一个音频探测后台任务，立刻采一次，之后每 5 秒
-/// 一次；fake 模式内部跳过。调用方与 20Hz 的 tick_task 不被阻塞。
-pub async fn maybe_start(cfg: &Arc<Config>) {
-    if cfg.fake {
-        return;
-    }
-    tokio::spawn(async move {
-        loop {
-            let v = tokio::task::spawn_blocking(collect)
-                .await
-                .unwrap_or(Value::Null);
-            if !v.is_null() {
-                if let Ok(mut g) = slot().lock() {
-                    g.0 = Some(Instant::now());
-                    g.1 = v;
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
-        }
-    });
-    crate::log_info!("ros 模式：音频设备探测已启动（每 {POLL_SECS}s，/proc/asound）");
-}
 
 /// 在 /proc/asound/cards 里按编解码器名找声卡号（如 "es8388" → 2）。
 /// 行格式：`  2 [rockchipes8388  ]: rockchip_es8388 - rockchip,es8388`。
@@ -235,16 +180,19 @@ pub fn capture_device() -> Option<CaptureTarget> {
     select_capture_device(&cards, &capture_pcms, es8388_card())
 }
 
-/// 探测一次：喇叭挂 es8388 编解码器，外置矩阵麦克风通过 `is_usb_mic_card`
-/// 识别（排除板载 es8388 空悬输入与 USB 摄像头无效音频端点）。
-fn collect() -> Value {
-    let es = card_of("es8388");
+#[derive(Clone, Copy)]
+pub(crate) struct DevicePresence {
+    pub(crate) speaker: bool,
+    pub(crate) mic_board: bool,
+    pub(crate) mic_usb: bool,
+}
+
+/// 喇叭挂 es8388，外置矩阵麦克风通过 `is_usb_mic_card` 排除 USB 摄像头。
+pub(crate) fn probe_devices() -> Option<DevicePresence> {
+    let es = es8388_card();
     let cards = cards_in("/proc/asound/cards");
     let (mut speaker, mut mic_board, mut mic_usb) = (false, false, false);
-    let entries = match std::fs::read_dir("/dev/snd") {
-        Ok(e) => e,
-        Err(_) => return Value::Null,
-    };
+    let entries = std::fs::read_dir("/dev/snd").ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some((card, _, playback)) = classify_pcm_dev(&name.to_string_lossy()) else {
@@ -261,11 +209,11 @@ fn collect() -> Value {
             mic_usb = true;
         }
     }
-    // 当前音量：首次读一次 amixer 真值（之后由 speaker::set_volume 维护
-    // 缓存，探测不再 fork 进程）；读不到（本机无 amixer，如开发机 fake
-    // 模式）就回 null，前端显示「—」并把滑块置灰，绝不瞎猜百分比。
-    let volume = crate::speaker::cached_volume().map_or(Value::Null, |v| json!(v));
-    json!({ "speaker": speaker, "mic_board": mic_board, "mic_usb": mic_usb, "volume": volume })
+    Some(DevicePresence {
+        speaker,
+        mic_board,
+        mic_usb,
+    })
 }
 
 #[cfg(test)]
@@ -377,10 +325,10 @@ mod tests {
     }
 
     #[test]
-    fn collect_falls_back_to_null_without_snd() {
-        // /dev/snd 在 CI/容器里不存在时 collect 必须回退 Null 而不是 panic
-        // （真机上有 /dev/snd，板上实测验证；这里只保证不炸的契约）。
-        let v = collect();
-        assert!(v.is_null() || v.is_object());
+    fn probe_requires_a_readable_sound_device_directory() {
+        assert_eq!(
+            probe_devices().is_some(),
+            std::fs::read_dir("/dev/snd").is_ok()
+        );
     }
 }

@@ -503,8 +503,6 @@ async fn main() {
     ros::maybe_start(&cfg).await;
     // WiFi/网络信息采集器（ros 模式启动后台任务，fake 模式内部跳过）。
     netinfo::maybe_start(&cfg).await;
-    // 音频设备探测（喇叭/板载麦克风挂 es8388 编解码器；同 netinfo，fake 跳过）。
-    audio::maybe_start(&cfg).await;
     // 系统占用采集（CPU/GPU/内存/磁盘；同 netinfo，fake 跳过）。
     sysinfo::maybe_start(&cfg).await;
 

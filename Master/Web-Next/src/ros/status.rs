@@ -1,6 +1,52 @@
 use super::*;
-use crate::media;
+use crate::audio::{self, DevicePresence};
 use crate::state::{boot_view, wheel_view};
+use crate::{media, mic, speaker};
+
+#[derive(Clone, Copy)]
+struct AudioProbe {
+    devices: DevicePresence,
+    volume: Option<u32>,
+}
+
+static AUDIO_PROBE: Mutex<Option<AudioProbe>> = Mutex::new(None);
+
+pub(super) fn start_audio_probe() {
+    const POLL_SECS: u64 = 5;
+
+    tokio::spawn(async {
+        loop {
+            let sample = tokio::task::spawn_blocking(|| {
+                let devices = audio::probe_devices()?;
+                Some(AudioProbe {
+                    devices,
+                    volume: speaker::cached_volume(),
+                })
+            })
+            .await;
+            if let Ok(Some(sample)) = sample
+                && let Ok(mut slot) = AUDIO_PROBE.lock()
+            {
+                *slot = Some(sample);
+            }
+            tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
+        }
+    });
+    crate::log_info!("ros 模式：音频设备探测已启动（每 {POLL_SECS}s，/proc/asound）");
+}
+
+fn audio_view() -> Value {
+    let Some(sample) = AUDIO_PROBE.lock().ok().and_then(|slot| *slot) else {
+        return Value::Null;
+    };
+    json!({
+        "speaker": sample.devices.speaker,
+        "mic_board": sample.devices.mic_board,
+        "mic_usb": sample.devices.mic_usb,
+        "volume": sample.volume,
+        "mic": mic::status_snapshot(),
+    })
+}
 
 /// 新鲜度三态（sensors.py:23-36 freshness 的移植）：None=从未收到→unknown。
 pub(crate) fn freshness(
@@ -400,11 +446,9 @@ pub(crate) fn assemble_status() {
         image_fps,
         scan_frames: json!(media_stat.1),
         scan_valid: json!(media_stat.0),
-        // 网络信息快照来自 netinfo（5 秒间隔采集器最新值，未采到为
-        // null）；host 保持 null（未定义主机名语义）；audio 来自
-        // audio.rs 的设备探测（喇叭/麦克风设备在位性）。
+        // 网络信息与音频设备使用最近一次采样，未采到为 null。
         network: crate::netinfo::snapshot(),
-        audio: crate::audio::snapshot(),
+        audio: audio_view(),
         sys: crate::sysinfo::snapshot(),
         host: Value::Null,
         lidar_detail,
@@ -475,6 +519,50 @@ pub(crate) fn reset_globals_for_test() {
 #[cfg(test)]
 mod sensor_display_tests {
     use super::*;
+
+    #[test]
+    fn audio_status_combines_last_probe_with_live_microphone() {
+        let _guard = crate::test_support::lock_globals();
+        let cfg = Config {
+            fake: false,
+            port: 0,
+            password_sha256: None,
+            admin_token: None,
+            bridge_token: None,
+            boot_marker: std::path::PathBuf::from("/tmp/iir-audio-status-test-boot"),
+        };
+        safety::init_hub(&cfg);
+        let store = crate::state::init_global("ros");
+        reset_globals_for_test();
+
+        let previous = AUDIO_PROBE.lock().unwrap().take();
+        assemble_status();
+        let missing = store.snapshot().audio;
+        *AUDIO_PROBE.lock().unwrap() = Some(AudioProbe {
+            devices: DevicePresence {
+                speaker: true,
+                mic_board: false,
+                mic_usb: true,
+            },
+            volume: Some(42),
+        });
+        assemble_status();
+        let present = store.snapshot().audio;
+        *AUDIO_PROBE.lock().unwrap() = previous;
+        reset_globals_for_test();
+
+        assert_eq!(missing, Value::Null);
+        assert_eq!(
+            present,
+            json!({
+                "speaker": true,
+                "mic_board": false,
+                "mic_usb": true,
+                "volume": 42,
+                "mic": crate::mic::status_snapshot(),
+            }),
+        );
+    }
 
     #[test]
     fn sensor_status_requires_recent_frames() {
