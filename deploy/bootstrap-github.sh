@@ -39,11 +39,6 @@ VER=""
 TAG=""
 DOWNLOAD_BASE=""
 EFFECTIVE_MODE=""
-PROXY_ARGS=()
-
-if [ -n "$PROXY" ]; then
-    PROXY_ARGS=(-x "$PROXY")
-fi
 
 log() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
 warn() { printf '[%s] WARN: %s\n' "$PROG" "$*" >&2; }
@@ -154,8 +149,8 @@ parse_args() {
         die 2 "invalid --version: $VERSION (expected latest or vX.Y.Z)"
     fi
 
-    # Rebuild proxy args after parsing so --proxy on the CLI is honoured.
-    # 解析后再构建代理参数，确保命令行 --proxy 生效。
+    # Build curl's proxy arguments from the final CLI value.
+    # 按命令行最终代理值构建 curl 参数。
     PROXY_ARGS=()
     if [ -n "$PROXY" ]; then
         PROXY_ARGS=(-x "$PROXY")

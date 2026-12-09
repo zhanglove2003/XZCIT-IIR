@@ -47,18 +47,26 @@ STUB_CURL = textwrap.dedent("""\
     out=""
     method="GET"
     url=""
+    proxy_args=()
     while [ $# -gt 0 ]; do
         case "$1" in
             -o) out=$2; shift 2 ;;
             -X) method=$2; shift 2 ;;
-            -F|-H|-d|-x|--retry) shift 2 ;;
+            -x) proxy_args+=("$2"); shift 2 ;;
+            -F|-H|-d|--retry) shift 2 ;;
             -fSL|-fsS|-fsSL|-C|-sS|-L) shift ;;
             -*) shift ;;
             *) url=$1; shift ;;
         esac
     done
     if [ -n "${STUB_LOG:-}" ]; then
-        printf '%s %s\\n' "$method" "$url" >> "$STUB_LOG"
+        {
+            printf '%s %s' "$method" "$url"
+            for proxy in "${proxy_args[@]}"; do
+                printf '\\t%s' "$proxy"
+            done
+            printf '\\n'
+        } >> "$STUB_LOG"
     fi
     case "$url" in
         *api/ota/status) exit 0 ;;
@@ -281,6 +289,26 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertIn(f"https://mirror.example/rel/{TAG}/{OTA_NAME}", result.stdout)
         self.assertIn(
             f"https://mirror.example/rel/{ASSETS_TAG}/{ASSETS_NAME}", result.stdout)
+
+    def test_latest_lookup_uses_final_cli_proxy(self) -> None:
+        latest_api = f"https://api.github.com/repos/{REPO}/releases/latest"
+        (self.stub_src / "latest").write_text(json.dumps({"tag_name": TAG}), encoding="utf-8")
+        initial = "http://first.example:8080"
+        final = "socks5h://final.example:1080"
+        cases = (
+            ((), []),
+            (("--proxy", initial), [initial]),
+            (("--proxy", initial, f"--proxy={final}"), [final]),
+            (("--proxy", initial, "--proxy="), []),
+        )
+        for args, proxies in cases:
+            with self.subTest(args=args):
+                self.stub_log.write_text("", encoding="utf-8")
+                result = self._run("--dry-run", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"tag: {TAG}", result.stdout)
+                calls = self.stub_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(calls, ["\t".join([f"GET {latest_api}", *proxies])])
 
     def test_sha256_mismatch_aborts_and_cleans_up(self) -> None:
         self._write_sums(ota_sha="0" * 64)
