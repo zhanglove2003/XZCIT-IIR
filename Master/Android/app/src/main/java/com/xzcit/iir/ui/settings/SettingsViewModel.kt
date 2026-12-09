@@ -12,6 +12,7 @@ import com.xzcit.iir.network.IirHttpClient
 import com.xzcit.iir.network.PrefsPatch
 import com.xzcit.iir.network.WifiScanEntry
 import com.xzcit.iir.network.WifiScanResponse
+import com.xzcit.iir.network.stringField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,11 +23,9 @@ import kotlinx.coroutines.flow.update
 
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
@@ -336,6 +335,3 @@ class SettingsViewModel(
             }
     }
 }
-
-private fun JsonObject.stringField(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

@@ -15,6 +15,7 @@ import com.xzcit.iir.network.OtaProgress
 import com.xzcit.iir.network.OtaStatusResponse
 import com.xzcit.iir.network.SelfTestReport
 import com.xzcit.iir.network.StatusFrame
+import com.xzcit.iir.network.stringField
 import com.xzcit.iir.ota.LatestManifest
 import com.xzcit.iir.ota.OtaCoordinator
 import com.xzcit.iir.ota.OtaState
@@ -32,7 +33,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 
@@ -377,10 +377,7 @@ class HomeViewModel(
     }
 
     private fun applyControlFrame(frame: JsonObject) {
-        if (frame.stringField("t") != "status") return
-        val status = runCatching {
-            ApiJson.json.decodeFromString(StatusFrame.serializer(), frame.toString())
-        }.getOrNull() ?: return
+        val status = StatusFrame.fromMessage(frame) ?: return
         _state.update { it.copy(status = status) }
     }
 
@@ -437,8 +434,5 @@ class HomeViewModel(
         }.getOrNull().orEmpty()
     }
 }
-
-private fun JsonObject.stringField(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 private fun JsonObject.intField(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull

@@ -2,6 +2,7 @@ package com.xzcit.iir.network
 
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,16 +73,17 @@ class ApiModelsTest {
 
     @Test
     fun statusFrameDecodesNestedPartialPayload() {
-        val frame = ApiJson.json.decodeFromString(
-            StatusFrame.serializer(),
+        val message = ApiJson.json.parseToJsonElement(
             """{
               "t":"status",
               "mode":"manual",
               "battery":{"percent":87,"charging":true,"state":"ok"},
               "nodes":{"camera_node":"ok"},
-              "drive_safety":{"state":"ok","allowed":true}
+              "drive_safety":{"state":"ok","allowed":true},
+              "future_field":"ignored"
             }""",
-        )
+        ).jsonObject
+        val frame = requireNotNull(StatusFrame.fromMessage(message))
 
         assertEquals("status", frame.t)
         assertEquals("manual", frame.mode)
@@ -91,6 +93,18 @@ class ApiModelsTest {
         assertEquals("unknown", frame.nodes?.lidarNode)
         assertTrue(frame.driveSafety?.allowed == true)
         assertNull(frame.chassis)
+    }
+
+    @Test
+    fun statusFrameIgnoresUnrelatedAndMalformedMessages() {
+        for (message in listOf(
+            """{"t":"pong"}""",
+            """{}""",
+            """{"t":["status"]}""",
+            """{"t":"status","battery":{"percent":"unknown"}}""",
+        )) {
+            assertNull(message, StatusFrame.fromMessage(ApiJson.json.parseToJsonElement(message).jsonObject))
+        }
     }
 
     @Test

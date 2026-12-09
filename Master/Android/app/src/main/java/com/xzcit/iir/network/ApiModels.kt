@@ -5,7 +5,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /**
@@ -20,6 +22,9 @@ object ApiJson {
         isLenient = true
     }
 }
+
+internal fun JsonObject.stringField(key: String): String? =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 // ---------------------------------------------------------------------------
 // Settings / preferences
@@ -225,7 +230,16 @@ data class StatusFrame(
     @SerialName("drive_safety") val driveSafety: DriveSafetyView? = null,
     val task: TaskView? = null,
     val host: JsonObject? = null,
-)
+) {
+    companion object {
+        internal fun fromMessage(message: JsonObject): StatusFrame? {
+            if (message.stringField("t") != "status") return null
+            return runCatching {
+                ApiJson.json.decodeFromString(serializer(), message.toString())
+            }.getOrNull()
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // /ws/video and /ws/ota/progress frames
