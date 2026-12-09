@@ -23,18 +23,21 @@ from typing import Iterable
 # File extensions subject to UTF-8 (no BOM) and LF enforcement.
 # 需要强制执行 UTF-8（无 BOM）与 LF 校验的文件扩展名集合。
 TARGET_EXTENSIONS: frozenset[str] = frozenset({
-    ".c", ".h", ".cpp", ".hpp",
+    ".c", ".h", ".cpp", ".hpp", ".s", ".ld", ".ioc", ".in",
     ".py", ".rs",
-    ".ts", ".tsx", ".js", ".css", ".html",
-    ".yaml", ".yml", ".xml", ".json",
-    ".cmake", ".md", ".sh", ".service", ".toml", ".txt",
+    ".ts", ".tsx", ".js", ".cjs", ".css", ".html",
+    ".kt", ".kts", ".pro", ".properties",
+    ".msg", ".srv",
+    ".yaml", ".yml", ".xml", ".json", ".tsv",
+    ".cmake", ".md", ".sh", ".service", ".target", ".toml", ".txt",
+    ".cfg", ".conf", ".ini", ".pa",
 })
 
 # Exact filenames (without relying on suffix) subject to enforcement.
 # 需要强制校验的特定文件名集合（不依赖扩展名）。
 TARGET_FILENAMES: frozenset[str] = frozenset({
-    "CMakeLists.txt",
-    ".editorconfig",
+    "CMakeLists.txt", "Cargo.lock", "Caddyfile", "wp5.env.example",
+    ".editorconfig", ".gitattributes", ".gitignore",
 })
 
 # Directory names skipped during recursive repository scans.
