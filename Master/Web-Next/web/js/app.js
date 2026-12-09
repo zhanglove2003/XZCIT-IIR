@@ -13,7 +13,8 @@
  *   C50C.App.Teleop  = app-teleop.js  （遥控与接管）
  *   C50C.App.NavMap  = app-nav-map.js （导航/地图控制）
  *   C50C.App.Audio   = app-audio.js   （音频/对讲）
- *   C50C.App.Status / App.Camera = app-status.js  （系统状态与相机渲染）
+ *   C50C.App.Status = app-status.js  （系统状态）
+ *   C50C.App.Camera = app-camera.js  （相机预览与截图）
  * 本文件只保留 shell 职责：C50C.App.util（跨域工具）+ 鉴权 + 路由 + 启动。
  * ===================================================================== */
 (function () {

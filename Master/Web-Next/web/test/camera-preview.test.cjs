@@ -4,6 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+test('the console loads camera preview after its store and before shell startup', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
+  const scripts = [...html.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
+  const store = scripts.indexOf('store.js');
+  const camera = scripts.indexOf('app-camera.js');
+  const shell = scripts.indexOf('app.js');
+  assert.ok(store >= 0 && store < camera && camera < shell);
+});
+
 function fixture({ loadNavFirst = false } = {}) {
   const elements = new Map();
   const draws = [];
@@ -40,7 +49,7 @@ function fixture({ loadNavFirst = false } = {}) {
     toast: (...args) => toasts.push(args) } };
   const context = vm.createContext({
     window: { C50C: { Store, App, Auth: { require: () => true } }, addEventListener() {} },
-    document: { readyState: 'loading', querySelectorAll: () => [], addEventListener() {},
+    document: { getElementById: element, readyState: 'loading', querySelectorAll: () => [], addEventListener() {},
       createElement: () => ({ click() { downloads.push(this); } }) },
     Image: class { constructor() { image = this; } },
     localStorage: { getItem: () => '270', setItem: (...args) => writes.push(args) },
@@ -48,7 +57,7 @@ function fixture({ loadNavFirst = false } = {}) {
     setTimeout(callback, delay) { assert.equal(delay, 1000); callback(); },
   });
   const scripts = loadNavFirst ? ['app-nav-map'] : [];
-  for (const name of ['html', ...scripts, 'app-settings', 'app-status']) {
+  for (const name of [...scripts, 'app-settings', 'app-camera']) {
     const file = path.resolve(__dirname, '../js', `${name}.js`);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
   }
