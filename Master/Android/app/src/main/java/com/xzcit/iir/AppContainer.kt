@@ -78,10 +78,6 @@ class AppContainer(context: Context) {
             }
         }
 
-    /** Backwards-compatible alias of [connectHost]. [connectHost] 的兼容别名。 */
-    fun updateHost(ip: String, port: Int, token: String, lanTrust: Boolean = true): IirHttpClient =
-        connectHost(ip, port, token, lanTrust)
-
     fun currentHost(): HostConfig? = secureStore.loadHost()
 
     private fun downloadDir(): File = File(applicationContext.cacheDir, OTA_DOWNLOAD_DIR).apply { mkdirs() }

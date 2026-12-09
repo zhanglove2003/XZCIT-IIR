@@ -122,6 +122,7 @@
 |---|---|
 | R5 systemd 环境变量扫描 | 门禁此前只识别 `Environment=` 行首的第一个未加引号变量。现在按 systemd 单词规则读取同一指令的多个赋值、引号赋值和反斜杠续行，并排除变量值内部看似赋值的文本。新增回归后架构门禁测试 84 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
 | R6 systemd 安装关系 | 将 `[Unit]` 与 `[Install]` 解析分离，禁止 OTA 单元通过 `WantedBy=iir.target` 或 `RequiredBy=iir.target` 在启用后反向建立生命周期关系。新增回归后架构门禁测试 87 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
+| Android 主机连接别名 | 删除 `AppContainer.updateHost` 这一无调用方的单行兼容转发，保留 `connectHost` 作为主机持久化、旧客户端关闭及 HTTP/OTA 重建的唯一实现。架构门禁测试 87 项通过，独立复审确认同名 `HomeViewModel.updateHost` 属于不同职责。完整 APK 构建仍受板上依赖网络阻塞。 |
 
 ## 治理任务池
 
