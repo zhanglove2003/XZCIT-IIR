@@ -4,20 +4,19 @@ XZCIT-IIR 巡检业务网关的 FastAPI 应用。
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
-import json
 import logging
 
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from iir_common.auth import verify_admin_bearer
+from iir_common.websocket import WebSocketBroadcast
 
 from .backends import build_backend
 from .history import CaptureHistory
@@ -34,46 +33,6 @@ _MEDIA_TYPES = {
 }
 
 
-class ConnectionManager:
-    """Track live inspection WebSocket clients and fan out alerts.
-    跟踪在线巡检 WebSocket 客户端并广播告警。
-    """
-
-    def __init__(self):
-        self._connections: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register one browser connection.
-        接受并登记一个浏览器连接。
-        """
-        await websocket.accept()
-        async with self._lock:
-            self._connections.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        """Remove one browser connection if still registered.
-        移除仍已登记的浏览器连接。
-        """
-        async with self._lock:
-            self._connections.discard(websocket)
-
-    async def broadcast(self, payload: dict) -> None:
-        """Send one JSON payload to every live client.
-        向所有在线客户端发送一条 JSON 载荷。
-        """
-        text = json.dumps(payload, ensure_ascii=False)
-        async with self._lock:
-            targets = list(self._connections)
-        for websocket in targets:
-            try:
-                await websocket.send_text(text)
-            except Exception:
-                # Drop broken clients instead of failing the capture request.
-                # 丢弃断开的客户端，避免拖垮抓拍请求。
-                await self.disconnect(websocket)
-
-
 def create_app(settings: Settings | None = None, backend_factory=None, ota_state_factory=None) -> FastAPI:
     """Create the gateway application with injectable settings and backend.
     使用可注入的配置与后端创建网关应用。
@@ -83,7 +42,7 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
     history = CaptureHistory(resolved.history_file, resolved.max_history)
     factory = backend_factory or build_backend
     capture_backend = factory(resolved, history)
-    manager = ConnectionManager()
+    manager = WebSocketBroadcast()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -219,18 +178,10 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
         """Push snapshots on connect and alerts after every capture.
         连接时推送快照，每次抓拍后推送告警。
         """
-        await manager.connect(websocket)
-        try:
+        async def snapshot() -> dict:
             items = await run_in_threadpool(history.recent, 1)
-            await websocket.send_json({'t': 'inspection_snapshot', 'items': items})
-            while True:
-                try:
-                    await asyncio.wait_for(websocket.receive_text(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({'t': 'ping'})
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await manager.disconnect(websocket)
+            return {'t': 'inspection_snapshot', 'items': items}
+
+        await manager.serve(websocket, snapshot)
 
     return app

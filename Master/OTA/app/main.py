@@ -9,10 +9,8 @@ must not be ``PartOf=iir.target``. Production uses real machine state and backen
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
-import json
 import logging
 import shutil
 
@@ -21,10 +19,11 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 
 from iir_common.auth import verify_admin_bearer
+from iir_common.websocket import WebSocketBroadcast
 
 from .runtime import build_backends, build_version_verifier, VersionVerificationError
 from .telemetry import GatewayStateReader, TelemetryError
@@ -49,44 +48,6 @@ class OtaState:
         self.stage = 'IDLE'
 
 
-class ConnectionManager:
-    """Fan out OTA progress messages to connected management clients.
-    向已连接管理客户端广播 OTA 进度消息。
-    """
-
-    def __init__(self):
-        self._clients: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register one WebSocket client.
-        接受并登记一个 WebSocket 客户端。
-        """
-        await websocket.accept()
-        async with self._lock:
-            self._clients.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        """Remove one WebSocket client.
-        移除一个 WebSocket 客户端。
-        """
-        async with self._lock:
-            self._clients.discard(websocket)
-
-    async def broadcast(self, payload: dict) -> None:
-        """Send a JSON payload to all connected clients.
-        向所有已连接客户端发送 JSON 载荷。
-        """
-        text = json.dumps(payload, ensure_ascii=False)
-        async with self._lock:
-            targets = list(self._clients)
-        for websocket in targets:
-            try:
-                await websocket.send_text(text)
-            except Exception:
-                await self.disconnect(websocket)
-
-
 def create_app(settings: Settings | None = None, *,
                flasher=None, host_updater=None, model_updater=None,
                interlock_provider=None, version_verifier=None) -> FastAPI:
@@ -106,7 +67,7 @@ def create_app(settings: Settings | None = None, *,
     provider = interlock_provider if interlock_provider is not None else reader
     verify_version = version_verifier if version_verifier is not None else build_version_verifier(settings, reader)
     state = OtaState()
-    manager = ConnectionManager()
+    manager = WebSocketBroadcast()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -329,19 +290,11 @@ def create_app(settings: Settings | None = None, *,
         except HTTPException:
             await websocket.close(code=4401)
             return
-        await manager.connect(websocket)
-        try:
-            await websocket.send_json({'t': 'ota_status', 'stage': state.stage,
-                                       'percent': state.progress, 'busy': state.busy})
-            while True:
-                try:
-                    await asyncio.wait_for(websocket.receive_text(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({'t': 'ping'})
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await manager.disconnect(websocket)
+
+        async def snapshot() -> dict:
+            return {'t': 'ota_status', 'stage': state.stage, 'percent': state.progress, 'busy': state.busy}
+
+        await manager.serve(websocket, snapshot)
 
     return app
 
