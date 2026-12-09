@@ -35,7 +35,7 @@ flowchart LR
 | BLE 配网 | `run-ble-prov.sh` → `Master/BLE/app`，BlueZ D-Bus 适配器和 NetworkManager | `protocol.py` 与 Android `ble/BleUuids.kt`、`ble/ChunkProcessor.kt` 对应 GATT 和分片契约。独立配网进程只依赖共享 Python 包及系统工具。 |
 | Android | `IirApplication` → `AppContainer` → HTTP/WS、BLE、OTA 客户端 | Compose 界面使用各页面 ViewModel。后端 HTTP 外观由 Caddy 暴露；BLE 为现场首次配网通道。 |
 | 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。`ros-environment.sh` 按顺序加载已构建的 ROS 环境。装机与 fleet staging 由 `build-ros-workspace.sh` 确定部署工作区的包和路径。 |
-| 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 业务入口依赖共享代码，各服务通过 HTTP、WebSocket 与 GATT 契约对外协作。R4 阻止三个服务之间的静态 Python 导入和共享代码对服务的反向依赖。 |
+| 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 业务入口依赖共享代码，各服务通过 HTTP、WebSocket 与 GATT 契约对外协作。R4 阻止跨服务静态导入、共享代码对服务的反向依赖，以及生产代码中的顶层 `app` 导入。 |
 
 ## 状态与持久化所有权
 
@@ -71,6 +71,6 @@ flowchart LR
 | Web | Cargo fmt、clippy、测试、aarch64 musl 构建，浏览器端 `node --test` 加 JS 语法检查。 |
 | Android 与部署 | Android Gradle 构建工作流；Caddy 容器配置和路由验证；部署脚本、设备资产选择、升级与现场守护有 Python 测试。 |
 
-UART 的 C/Python 帧互操作和 BLE 的 Python/Kotlin 分片共享样例均可离线验证。ROS shim HTTP 消息已有独立的双端测试，共享样例仍在任务池。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
+UART 的 C/Python 帧互操作和 BLE 的 Python/Kotlin 分片共享样例均可离线验证。ROS shim 与 Web-Next 共用地图、雷达、相机和位姿桥接帧样例。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
 
 治理批次与待确认边界见 [进度与任务池](progress.md)，已采纳方案见 [架构决策](decisions.md)。

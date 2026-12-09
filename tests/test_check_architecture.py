@@ -312,16 +312,33 @@ def test_r4_service_cannot_import_another_service(
     assert f'cross-service dependency on {service}' in result.stdout
 
 
+@pytest.mark.parametrize(('file', 'statement'), [
+    ('Gateway/app/client.py', 'from app import settings'),
+    ('OTA/app/client.py', 'from app.settings import Settings'),
+    ('BLE/app/client.py', 'import logging, app.main as daemon'),
+])
+def test_r4_service_cannot_import_unqualified_app(
+    tmp_path: Path, file: str, statement: str,
+) -> None:
+    root = make_repo(tmp_path)
+    inject(root, f'Master/{file}', '\n' + statement + '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R4')
+    assert f'Master/{file}:2' in result.stdout
+    assert 'unqualified service import app' in result.stdout
+
+
 def test_r4_service_allows_its_own_imports_and_shared_modules(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'Master/Gateway/app/client.py',
            'from . import settings\n'
            'from Gateway.app import settings\n'
            'from Master.Gateway.app import settings\n'
-           'from app import settings\n'
            'from Master import iir_common\n'
            'from ...iir_common import auth\n')
-    inject(root, 'Master/Gateway/tests/test_services.py', 'from OTA.app import settings\n')
+    inject(root, 'Master/Gateway/tests/test_services.py',
+           'from OTA.app import settings\n'
+           'from app import settings\n')
     _assert_clean(run_gate(root))
 
 

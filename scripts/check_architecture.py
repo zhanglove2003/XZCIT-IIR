@@ -15,7 +15,7 @@ Rules / 规则:
       calls in Gateway, OTA, BLE, ROS packages or iir_common. The opi_robot CLI
       scripts and the interaction ASR adapter keep their output contracts.
   R4  Module boundary + size ratchet: production Python services are independent;
-      iir_common must not import Gateway/OTA/BLE;
+      iir_common must not import Gateway/OTA/BLE; no unqualified app imports;
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
@@ -530,9 +530,14 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
             continue
         package = tuple(parts[:-1])
         for lineno, service in sorted(set(_service_imports(tree, package))):
-            if shared:
+            if service == "app":
+                res.violations.append(Violation(
+                    "R4", rel, lineno,
+                    "unqualified service import app (use a relative or service-qualified import)",
+                ))
+            elif shared:
                 res.violations.append(Violation("R4", rel, lineno, f"reverse dependency on {service}"))
-            elif service not in {owner, "app"}:
+            elif service != owner:
                 res.violations.append(Violation("R4", rel, lineno, f"cross-service dependency on {service}"))
     # Size ratchet: ros/*.rs (exclude tests.rs) and web/js/*.js.
     for rel in ctx.files:
