@@ -143,6 +143,7 @@
 | Web-Next 构建锁文件 | CI、发行、装机、Fleet 打包和 shim 测试均使用 `--locked`。独立复审、162 项仓库及 OTA 部署契约测试与 5 个子用例通过。香橙派通过格式检查、Clippy、120 项 Rust 测试、原生和 AArch64 musl 发布构建。有效锁文件和过期锁文件的 SHA-256 均保持一致，过期锁文件触发构建失败。日志位于 `~/iir-build/web-locked.gbmvvG/`。 |
 | 仓库级 pytest 入口 | `encoding-check` 统一收集仓库级测试，删除 Gateway 作业中的单文件入口。独立复审通过，香橙派在隔离 Git 索引上按工作流命令通过 153 项测试。既有固件宿主产物的 7 项 CTest 复跑通过，覆盖跨语言互操作。日志位于 `~/iir-build/ci-repository-tests.lSBSm7/`。 |
 | 服务与部署 pytest 入口 | 三组手工文件清单归并为目录收集，Caddy、Fleet MCP 和 ROS 相关专用入口保持独立。香橙派对比新旧命令，606 个 pytest 用例 ID 完全一致。候选在隔离网络中通过 606 项及 78 个子用例，独立复审与 15 项工作流契约测试通过。日志位于 `~/iir-build/ci-deploy-tests.ifxeGC/`。 |
+| Gateway 与 OTA 进程配置默认值 | 直接构造和环境加载共享各服务的默认值。香橙派先在旧实现上通过 12 项部署契约，再验证候选的 608 项服务和部署测试及 78 个子用例。独立复审对照 91 组 Gateway 和 181 组 OTA 输入，并补核组合配置错误的报告顺序。日志位于 `~/iir-build/service-settings.o8bjv6/`。 |
 
 ## 治理任务池
 

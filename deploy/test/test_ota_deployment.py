@@ -135,6 +135,69 @@ class OtaDeploymentContractTest(unittest.TestCase):
                 self.assertEqual([settings.from_env().admin_token for settings in settings_types],
                                  [expected, expected])
 
+    def test_gateway_settings_keep_path_resolution_and_empty_overrides(self):
+        with patch.dict(os.environ, {'HOME': '/import-home', 'USERPROFILE': '/import-home'}, clear=True):
+            settings_type = _load_settings('Gateway')
+
+        env = {'HOME': '/runtime-home', 'USERPROFILE': '/runtime-home'}
+        with patch.dict(os.environ, env, clear=True):
+            defaults = settings_type()
+            loaded = settings_type.from_env()
+            self.assertEqual(defaults.media_dir, Path('/import-home/.cache/iir/captures'))
+            self.assertEqual(loaded, settings_type(media_dir=Path('/runtime-home/.cache/iir/captures')))
+
+            os.environ.update({
+                'OPI_GATEWAY_MEDIA_DIR': '~/media',
+                'OPI_GATEWAY_HISTORY_FILE': '  ~/history.jsonl  ',
+                'OPI_GATEWAY_ALLOW_ORIGINS': ' https://one.example, ,https://two.example ',
+                'OPI_GATEWAY_BACKEND': ' FAKE ',
+                'OPI_GATEWAY_CAPTURE_TIMEOUT_S': '4.5',
+                'OPI_GATEWAY_PORT': '9090',
+                'OPI_GATEWAY_MAX_HISTORY': '20',
+            })
+            self.assertEqual(settings_type.from_env(), settings_type(
+                backend='fake', media_dir=Path('/runtime-home/media'),
+                history_file=Path('/runtime-home/history.jsonl'),
+                allow_origins=('https://one.example', 'https://two.example'),
+                capture_timeout_s=4.5, port=9090, max_history=20,
+            ))
+
+            os.environ.update({
+                'OPI_GATEWAY_MEDIA_DIR': '', 'OPI_GATEWAY_HISTORY_FILE': ' ',
+                'OPI_GATEWAY_ALLOW_ORIGINS': ' , ', 'OPI_GATEWAY_HOST': '',
+            })
+            loaded = settings_type.from_env()
+            self.assertEqual(loaded.media_dir, Path('.'))
+            self.assertEqual(loaded.history_file, Path('history.jsonl'))
+            self.assertEqual(loaded.allow_origins, defaults.allow_origins)
+            self.assertEqual(loaded.host, '')
+            os.environ['OPI_GATEWAY_PORT'] = ''
+            with self.assertRaises(ValueError):
+                settings_type.from_env()
+
+    def test_ota_settings_keep_path_resolution_and_empty_overrides(self):
+        settings_type = _load_settings('OTA')
+        env = {'HOME': '/runtime-home', 'USERPROFILE': '/runtime-home'}
+        with patch.dict(os.environ, env, clear=True):
+            defaults = settings_type()
+            self.assertEqual(settings_type.from_env(), defaults)
+
+            os.environ.update({
+                'IIR_OTA_PACKAGE_DIR': '~/packages', 'IIR_OTA_WORK_DIR': '',
+                'IIR_OTA_ROOT': '~/install', 'IIR_OTA_CHASSIS_DEVICE': ' /dev/chassis ',
+                'STM32FLASH_DEVICE': ' ', 'STM32FLASH_INIT_SEQ': '',
+                'IIR_OTA_CHASSIS_SERVICE': ' ', 'IIR_OTA_CHASSIS_SCOPE': 'INVALID',
+                'IIR_OTA_HOST_RESTART_UNIT': ' ', 'IIR_OTA_HOST': '',
+            })
+            self.assertEqual(settings_type.from_env(), settings_type(
+                host='', package_dir=Path('/runtime-home/packages'), work_dir=Path('.'),
+                root=Path('~/install'), flash_cmd_device='/dev/chassis', flash_device='/dev/chassis',
+                flash_init_seq='',
+            ))
+            os.environ['IIR_OTA_PORT'] = 'invalid'
+            with self.assertRaises(ValueError):
+                settings_type.from_env()
+
 
 if __name__ == '__main__':
     unittest.main()

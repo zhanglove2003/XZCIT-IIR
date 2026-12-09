@@ -439,3 +439,7 @@ CI 的 Clippy、测试和交叉构建，以及发布、装机、Fleet 打包和 
 ## 110 · 服务与离线部署测试按目录收集
 
 `gateway-and-deploy-test` 用一个 UTF-8 pytest 进程收集 Gateway、OTA、BLE 和 `deploy/test` 中的离线测试。`test_caddy_dual.py` 由提供 Caddy 二进制和 TLS 材料的专用作业执行。Fleet MCP 使用独立虚拟环境，电量与 Nav2 心跳用例继续使用原有 Python 模块路径。测试以实际工作流为准，验证目录收集和 Caddy 入口。
+
+## 111 · Gateway 与 OTA 的进程默认值由各自 Settings 声明
+
+直接构造与环境变量加载复用同一组默认值，各服务继续显式解析自己的环境变量。Gateway 默认媒体路径在直接构造时沿用模块导入时的家目录，环境配置按调用时的家目录展开，历史路径仍可随媒体目录派生。OTA 的烧录设备未配置时沿用命令设备，双串口覆盖和各路径原有的展开规则由部署契约测试覆盖。

@@ -57,6 +57,7 @@ flowchart LR
 | 契约 | 写入端 | 读取端 |
 |---|---|---|
 | `wp5.env` 实例与变量登记 | `provision-robot.sh` 基于站点配置写实例，Web 的 `netcfg.rs` 更新 Caddy 相关值。`wp5.env.example` 是模板，`ENV_SCHEMA.md` 登记受支持变量。 | systemd 与各服务的运行时设置。端口映射由 Caddy 路由和服务监听端点共同决定。 |
+| Gateway 与 OTA 进程默认值 | 各自的 `app/settings.py` 持有默认值与环境变量解析规则。 | 两个服务的应用工厂和命令行入口调用各自的 `Settings.from_env()`。 |
 | OTA 上传包内的 `manifest.json` | `scripts/build_ota_package.py` 记录目标平台、工件路径、版本、尺寸和哈希。 | `Master/OTA/app/manifest.py` 与 `models.py` 解包并校验，安装后端接收已解析的工件。 |
 | GitHub Release 的 `latest.json` 与 `SHA256SUMS` | GitHub Release 工作流调用 `scripts/write_release_metadata.py` 生成下载元数据及发布文件的摘要。 | Android `LatestManifest.kt` 读取 `latest.json`，兼容扁平和嵌套格式。`bootstrap-github.sh` 依据 `SHA256SUMS` 验证下载。 |
 | USB 部署包根目录的 `manifest.json` | 单文件 `bootstrap-github.sh` 与离线 `export-usb-bundle.sh` 分别记录发布树和运行时位置。 | `provision-robot.sh` 定义版本 1 接受规则。CI 将实际引导和导出产物交给该入口验证。 |
