@@ -13,37 +13,43 @@ class WebSocketBroadcast:
     """Track live clients and fan out service-owned JSON payloads."""
 
     def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
+        # Membership changes have no suspension points on the owning event loop.
+        self._clients: dict[WebSocket, asyncio.Lock] = {}
 
     async def serve(self, websocket: WebSocket, snapshot: Callable[[], Awaitable[dict]]) -> None:
-        """Register the client before computing its snapshot, then keep it alive."""
+        """Register for live events and send the snapshot before releasing them."""
         await websocket.accept()
-        async with self._lock:
-            self._clients.add(websocket)
+        send_lock = asyncio.Lock()
         try:
-            await websocket.send_json(await snapshot())
+            async with send_lock:
+                self._clients[websocket] = send_lock
+                await websocket.send_json(await snapshot())
             while True:
                 try:
                     await asyncio.wait_for(websocket.receive_text(), timeout=20.0)
                 except asyncio.TimeoutError:
-                    await websocket.send_json({'t': 'ping'})
+                    async with send_lock:
+                        if self._clients.get(websocket) is not send_lock:
+                            return
+                        await websocket.send_json({'t': 'ping'})
         except WebSocketDisconnect:
             pass
         finally:
-            await self._discard(websocket)
+            self._clients.pop(websocket, None)
 
     async def broadcast(self, payload: dict) -> None:
         """Send the same serialized payload to each client and discard broken ones."""
         text = json.dumps(payload, ensure_ascii=False)
-        async with self._lock:
-            targets = list(self._clients)
-        for websocket in targets:
+        await asyncio.gather(*(
+            self._send(websocket, send_lock, text)
+            for websocket, send_lock in self._clients.items()
+        ))
+
+    async def _send(self, websocket: WebSocket, send_lock: asyncio.Lock, text: str) -> None:
+        async with send_lock:
+            if self._clients.get(websocket) is not send_lock:
+                return
             try:
                 await websocket.send_text(text)
             except Exception:
-                await self._discard(websocket)
-
-    async def _discard(self, websocket: WebSocket) -> None:
-        async with self._lock:
-            self._clients.discard(websocket)
+                self._clients.pop(websocket, None)

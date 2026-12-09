@@ -141,6 +141,20 @@ def test_progress_socket_requires_admin(tmp_path, headers, code):
         assert failure.value.code == code
 
 
+def test_progress_socket_sends_initial_state_and_job_events(tmp_path):
+    with client_for(tmp_path) as client:
+        with client.websocket_connect('/ws/ota/progress', headers=HEADERS) as ws:
+            assert ws.receive_json() == {'t': 'ota_status', 'stage': 'IDLE', 'percent': 0, 'busy': False}
+            package = client.post('/api/ota/upload', headers=HEADERS,
+                                  files={'file': ('test.tar.gz', _package_bytes(tmp_path))}).json()
+            response = client.post('/api/ota/apply', headers=HEADERS,
+                                   json={'package_id': package['package_id'], 'scope': 'firmware'})
+            assert response.status_code == 200, response.text
+            assert ws.receive_json() == {'t': 'ota_progress', 'stage': 'PRECHECK', 'percent': 0}
+            assert ws.receive_json() == {'t': 'ota_progress', 'stage': 'DONE', 'percent': 100,
+                                         'job': response.json()}
+
+
 def test_settings_prefers_iir_admin_token_with_ota_fallback(monkeypatch):
     """Settings read IIR_ADMIN_TOKEN first and fall back to IIR_OTA_ADMIN_TOKEN.
     配置优先读取 IIR_ADMIN_TOKEN，未设置时回退读取 IIR_OTA_ADMIN_TOKEN。
