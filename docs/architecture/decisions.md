@@ -271,3 +271,7 @@ R4 拒绝 Gateway、OTA、BLE 和 `iir_common` 生产模块中的顶层 `app` �
 ## 068 · Caddy 双入口测试验证实际代理目标
 
 CI 运行实际 Caddy，为 Web-Next、Gateway、OTA 和 MediaMTX 配置独立测试上游。双入口测试核对服务归属、原始 HTTP 方法和转发路径，接管两项静态路由检查，保留部署文档与服务端口的对照检查。
+
+## 069 · BLE 网络探测由 NetworkManager 适配层持有
+
+`wifi.py` 统一执行 `nmcli`，持有扫描、连接、当前 SSID 与 IPv4 查询。GATT 在状态读取时组合这些结果，配网状态机在连接成功后取得 IPv4。SSID 状态和扫描分别解析自己的输出列，保留状态查询对旧转义与空白的处理。IPv4 先查询 `nmcli`，再使用原有的套接字路由探测。

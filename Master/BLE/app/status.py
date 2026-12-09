@@ -9,16 +9,9 @@ source must never crash the daemon.
 from __future__ import annotations
 
 import glob
-import ipaddress
-import logging
 import os
-import socket
-import subprocess
 
 from .protocol import BLE_PROTO_VER
-from .wifi import run_nmcli
-
-_LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_WEB_PORT = 8443
 _DEFAULT_FORCE_HTTPS = True
@@ -73,52 +66,6 @@ def read_battery() -> tuple[float | None, int | None]:
         if voltage is not None and capacity is not None:
             break
     return voltage, capacity
-
-
-def _ipv4_from_nmcli() -> str | None:
-    try:
-        result = run_nmcli(['-t', '-f', 'IP4.ADDRESS', 'dev', 'show'], timeout=5.0)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if result.returncode != 0:
-        return None
-    for line in str(result.stdout or '').splitlines():
-        _, separator, value = line.partition(':')
-        if not separator:
-            continue
-        address = value.strip().split('/')[0].strip()
-        if not address:
-            continue
-        try:
-            ipaddress.IPv4Address(address)
-        except ValueError:
-            continue
-        if address != '127.0.0.1':
-            return address
-    return None
-
-
-def _ipv4_from_socket() -> str | None:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.settimeout(0.5)
-        sock.connect(('8.8.8.8', 80))
-        address = sock.getsockname()[0]
-        return address if address != '127.0.0.1' else None
-    except OSError:
-        return None
-    finally:
-        sock.close()
-
-
-def read_ipv4() -> str | None:
-    """Return the current non-loopback IPv4 address, if any.
-    返回当前非回环 IPv4 地址（若存在）。
-    """
-    address = _ipv4_from_nmcli()
-    if address:
-        return address
-    return _ipv4_from_socket()
 
 
 def _str_or_none(value) -> str | None:

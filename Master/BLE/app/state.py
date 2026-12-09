@@ -13,8 +13,8 @@ import threading
 
 from iir_common.robot_preferences import load_prefs
 
-from .status import read_ipv4, web_endpoint_fields
-from .wifi import connect_wifi, validate_config
+from .status import web_endpoint_fields
+from .wifi import connect_wifi, read_ipv4, validate_config
 
 _LOGGER = logging.getLogger(__name__)
 

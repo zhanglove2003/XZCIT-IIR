@@ -386,36 +386,13 @@ def test_gatt_notify_unknown_characteristic_is_noop(tmp_path):
     emit()
 
 
-def test_current_ssid_reads_active_network(tmp_path):
-    server, _, _ = _make_server(tmp_path)
-    completed = subprocess.CompletedProcess(
-        args=['nmcli'], returncode=0, stdout='no:Other\nyes:Home\\:Net\n', stderr=''
-    )
-    with patch('BLE.app.gatt.run_nmcli', return_value=completed) as run:
-        assert server._current_ssid() == 'Home:Net'
-    run.assert_called_once_with(['-t', '-f', 'ACTIVE,SSID', 'dev', 'wifi', 'list'], timeout=5.0)
-
-
-def test_current_ssid_none_on_failure(tmp_path):
-    server, _, _ = _make_server(tmp_path)
-    completed = subprocess.CompletedProcess(args=['nmcli'], returncode=1, stdout='', stderr='')
-    with patch('BLE.app.gatt.run_nmcli', return_value=completed):
-        assert server._current_ssid() is None
-    with patch('BLE.app.gatt.run_nmcli', side_effect=OSError('no nmcli')):
-        assert server._current_ssid() is None
-
-
-def test_current_ssid_skips_blank_ssid(tmp_path):
-    server, _, _ = _make_server(tmp_path)
-    completed = subprocess.CompletedProcess(args=['nmcli'], returncode=0, stdout='yes:\n', stderr='')
-    with patch('BLE.app.gatt.run_nmcli', return_value=completed):
-        assert server._current_ssid() is None
-
-
 def test_read_status_returns_encoded_summary(tmp_path):
     server, _, settings = _make_server(tmp_path)
+    completed = subprocess.CompletedProcess(
+        args=['nmcli'], returncode=0, stdout='no:Other\nyes:IIR\\:AP\n', stderr=''
+    )
     with patch('BLE.app.gatt.socket.gethostname', return_value='orangepi'), \
-         patch.object(server, '_current_ssid', return_value='IIR-AP'), \
+         patch('BLE.app.wifi.run_nmcli', return_value=completed), \
          patch('BLE.app.gatt.read_ipv4', return_value='192.168.1.42'), \
          patch('BLE.app.gatt.load_prefs', return_value={'web_port': 9443, 'force_https': False}), \
          patch('BLE.app.gatt.read_battery', return_value=(12.4, 87)):
@@ -423,7 +400,7 @@ def test_read_status_returns_encoded_summary(tmp_path):
 
     assert json.loads(payload) == {
         'hostname': 'orangepi',
-        'wifi_ssid': 'IIR-AP',
+        'wifi_ssid': 'IIR:AP',
         'ipv4': '192.168.1.42',
         'web_port': 9443,
         'force_https': False,
