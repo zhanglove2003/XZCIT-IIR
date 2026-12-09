@@ -151,6 +151,7 @@
         Store.emit('patrol_reply', m);
         break;
       case 'nav_status':
+        Store.applyNavReply(m);
         Store.emit('nav_reply', m);
         break;
       default:

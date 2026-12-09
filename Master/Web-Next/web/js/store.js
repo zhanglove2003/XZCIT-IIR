@@ -215,6 +215,13 @@
       }
     },
 
+    /** {t:"nav_status"} 更新已有快照，保留控制面板和地图的重绘信号。 */
+    applyNavReply: function (m) {
+      if (!state.status) return;
+      state.status.nav = m;
+      dirty |= F.CTRL | F.ROUTE;
+    },
+
     applyScan: function (f) {
       state.scan = { p: f.p, n: f.n, all: f.all, hz: f.hz, t: performance.now() };
       dirty |= F.RADAR;

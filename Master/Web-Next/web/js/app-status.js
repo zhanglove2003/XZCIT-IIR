@@ -192,9 +192,6 @@
 
   /* ================= DOM 渲染器（rAF 里按脏位批量执行） ================= */
 
-  var NAV_TEXT = { idle: '待命', active: '导航中', succeeded: '已到达', failed: '失败', canceling: '取消中', canceled: '已取消' };
-  function navStateText(s) { return NAV_TEXT[s] || s || '—'; }
-
   var PATROL_TEXT = { idle: '空闲', running: '巡逻中', paused: '暂停', stopped: '已停止', error: '异常' };
 
   var ULTRASONIC_DISPLAY = {
@@ -534,15 +531,6 @@
     });
     A.Audio.render(st.audio);
 
-    var nav = st.nav || {};
-    T($('nav-state'), navStateText(nav.state));
-    setB($('nav-state'), $('nav-state').textContent,
-      nav.state === 'succeeded' ? true : nav.state === 'failed' ? false
-        : nav.state === 'active' ? 'warn' : null);
-    T($('nav-goal'), nav.goal
-      ? nav.goal.x.toFixed(2) + ', ' + nav.goal.y.toFixed(2)
-      : '—');
-
     var patrol = st.patrol || {};
     if (patrol.locked && ui.gear !== 0) setGear(0);
     syncPadHint();
@@ -600,16 +588,6 @@
     C.MapView.invalidate();
   }
 
-  function renderRoute() {
-    T($('wp-count'), String(ui.draft.length));
-    var html = '';
-    for (var i = 0; i < ui.draft.length; i++) {
-      html += '<li><span>#' + (i + 1) + '</span><span>' + ui.draft[i].x.toFixed(2) + ', ' + ui.draft[i].y.toFixed(2) + '</span></li>';
-    }
-    var list = $('wp-list');
-    if (list._lastHtml !== html) { list._lastHtml = html; list.innerHTML = html; }
-  }
-
   A.Status = {
     bind: bindLogs,
     fetchLogs: fetchLogs,
@@ -617,10 +595,8 @@
     renderCtrl: renderCtrl,
     renderConn: renderConn,
     renderPose: renderPose,
-    renderRoute: renderRoute,
     renderLogs: renderLogs,
     watchPose: watchPose,
     overviewSkeleton: overviewSkeleton,
-    navStateText: navStateText,
   };
 })();

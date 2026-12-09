@@ -446,9 +446,10 @@
 
     Scheduler.task(F.STATUS, A.Status.renderOverview);
     Scheduler.task(F.CTRL, A.Status.renderCtrl);
+    Scheduler.task(F.CTRL, A.NavMap.renderNavigation);
     Scheduler.task(F.POSE, A.Status.renderPose);
     Scheduler.task(F.CONN, A.Status.renderConn);
-    Scheduler.task(F.ROUTE, A.Status.renderRoute);
+    Scheduler.task(F.ROUTE, A.NavMap.renderRoute);
     Scheduler.task(F.LOGS, A.Status.renderLogs);
     Scheduler.task(F.IMG, A.Camera.receive);
 

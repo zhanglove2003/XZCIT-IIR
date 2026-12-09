@@ -15,10 +15,34 @@
   var mapStaleWas = null;
   var mapAgeShown = -1;
 
-  var { $, T, toast, ui_confirm } = C.Ui;
+  var { $, T, setB, toast, ui_confirm } = C.Ui;
   /* Cross-domain calls are resolved when handled. */
   function isManualLocked() { return A.Teleop.isManualLocked(); }
-  function navStateText(s) { return A.Status.navStateText(s); }
+
+  var NAV_TEXT = { idle: '待命', active: '导航中', succeeded: '已到达', failed: '失败', canceling: '取消中', canceled: '已取消' };
+  function navStateText(s) { return NAV_TEXT[s] || s || '—'; }
+
+  function renderNavigation() {
+    var st = Store.state.status;
+    if (!st) return;
+    var nav = st.nav || {};
+    setB($('nav-state'), navStateText(nav.state),
+      nav.state === 'succeeded' ? true : nav.state === 'failed' ? false
+        : nav.state === 'active' ? 'warn' : null);
+    T($('nav-goal'), nav.goal
+      ? nav.goal.x.toFixed(2) + ', ' + nav.goal.y.toFixed(2)
+      : '—');
+  }
+
+  function renderRoute() {
+    T($('wp-count'), String(ui.draft.length));
+    var html = '';
+    for (var i = 0; i < ui.draft.length; i++) {
+      html += '<li><span>#' + (i + 1) + '</span><span>' + ui.draft[i].x.toFixed(2) + ', ' + ui.draft[i].y.toFixed(2) + '</span></li>';
+    }
+    var list = $('wp-list');
+    if (list._lastHtml !== html) { list._lastHtml = html; list.innerHTML = html; }
+  }
 
   /* ================= 地图页控件 ================= */
 
@@ -236,10 +260,6 @@
       }
     });
     Store.on('nav_reply', function (m) {
-      if (Store.state.status && m && typeof m === 'object') {
-        Store.state.status.nav = m;
-        Store.mark(F.CTRL | F.ROUTE);
-      }
       if (m.error) { toast('导航：' + m.error, 'bad'); return; }
       var st = m.state || '';
       if (st === 'sending') {
@@ -255,6 +275,8 @@
 
   A.NavMap = {
     bind: bindMap,
+    renderNavigation: renderNavigation,
+    renderRoute: renderRoute,
     watchMap: watchMap,
     setMapMode: setMapMode,
   };

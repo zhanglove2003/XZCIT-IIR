@@ -9,6 +9,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
   const unauthorized = [];
   const actions = [];
   const requests = [];
+  const renderTasks = [];
   const documentListeners = {};
   const noop = () => {};
   function element(id) {
@@ -61,7 +62,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
   function bootWithSavedToken() {
     C.Store.state.ui.authed = false;
     Object.assign(C, {
-      Scheduler: { frame: noop, task: noop, start: noop },
+      Scheduler: { frame: noop, task: (flag, render) => renderTasks.push({ flag, render }), start: noop },
       Spotlight: { init: noop, refresh: noop },
       WS: { boot: noop, setPage: noop, send: noop },
       Radar: { create: () => ({ frame: noop }) },
@@ -70,7 +71,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
     Object.assign(C.App, {
       Audio: { bind: noop, bindDevices: noop, stopAll: noop },
       Teleop: { bind: noop, releaseAll: noop, syncPadHint: noop },
-      NavMap: { bind: noop, watchMap: noop },
+      NavMap: { bind: noop, watchMap: noop, renderNavigation() {}, renderRoute() {} },
       Status: { bind: noop, watchPose: noop, overviewSkeleton: noop },
       Camera: { bind: noop, frame: noop, receive: noop },
     });
@@ -82,10 +83,22 @@ function fixture({ search = '', savedGateway = '', respond }) {
     document.readyState = 'interactive';
     documentListeners.DOMContentLoaded?.();
   }
-  return { C, load, element, requests, unauthorized, actions, bootWithSavedToken };
+  return { C, load, element, requests, renderTasks, unauthorized, actions, bootWithSavedToken };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('the shell schedules navigation status and waypoint draft rendering by their dirty flags', () => {
+  const f = fixture({ respond: () => new Response(null, { status: 401 }) });
+  f.C.Store.setToken('');
+  f.bootWithSavedToken();
+  const { App, Store } = f.C;
+  assert.deepEqual(f.renderTasks.filter(task =>
+    task.render === App.NavMap.renderNavigation || task.render === App.NavMap.renderRoute), [
+    { flag: Store.FLAGS.CTRL, render: App.NavMap.renderNavigation },
+    { flag: Store.FLAGS.ROUTE, render: App.NavMap.renderRoute },
+  ]);
+});
 
 for (const status of [200, 401]) {
   test(`shell loads preferences only after a saved token is accepted (${status})`, async () => {
