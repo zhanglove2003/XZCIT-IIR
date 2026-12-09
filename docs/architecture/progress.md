@@ -141,6 +141,7 @@
 | Web 音频设备渲染 | `App.Audio` 直接消费已有 `CTRL` 调度，移除状态面板的音频调用。旧版 14 项音频基线、独立复审、103 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-audio-status.6HxUSB/`。 |
 | 汇总门禁的跳过语义 | 旧版复现三种必需作业被跳过仍获通过的情形。现在仅允许非 PR 事件跳过 `branch-policy`。独立复审、11 项门禁契约及全部 150 项仓库测试通过。托管 CI 验收仍待执行。 |
 | Web-Next 构建锁文件 | CI、发行、装机、Fleet 打包和 shim 测试均使用 `--locked`。独立复审、162 项仓库及 OTA 部署契约测试与 5 个子用例通过。香橙派通过格式检查、Clippy、120 项 Rust 测试、原生和 AArch64 musl 发布构建。有效锁文件和过期锁文件的 SHA-256 均保持一致，过期锁文件触发构建失败。日志位于 `~/iir-build/web-locked.gbmvvG/`。 |
+| 仓库级 pytest 入口 | `encoding-check` 统一收集仓库级测试，删除 Gateway 作业中的单文件入口。独立复审通过，香橙派在隔离 Git 索引上按工作流命令通过 153 项测试。既有固件宿主产物的 7 项 CTest 复跑通过，覆盖跨语言互操作。日志位于 `~/iir-build/ci-repository-tests.lSBSm7/`。 |
 
 ## 治理任务池
 

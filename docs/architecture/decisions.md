@@ -431,3 +431,7 @@ R3 在遮罩注释和字面量后定位内联 `#[cfg(test)]` 模块的确切闭�
 ## 108 · Web-Next 构建使用已提交的 Cargo.lock
 
 CI 的 Clippy、测试和交叉构建，以及发布、装机、Fleet 打包和 shim 测试的构建入口都传入 `--locked`。依赖版本由 `Master/Web-Next/Cargo.lock` 决定。若清单和锁文件不一致，Cargo 报错并保留锁文件。工作流契约测试检查 `--locked` 位于 Cargo 自身的参数范围内。
+
+## 109 · 仓库级 pytest 由一个 CI 作业收集
+
+`encoding-check` 安装 pytest 和 PyYAML，从 `tests` 目录收集仓库级测试。新增测试随目录收集自动进入门禁。`tests/firmware_unit` 由固件作业通过 CTest 运行，其中跨语言用例需要 CMake 构建的 `proto_bridge_cli`。Gateway 与部署作业执行各自的应用和部署测试。

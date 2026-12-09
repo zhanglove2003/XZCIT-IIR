@@ -66,10 +66,11 @@ jobs:
             Master/ROS/ros2_ws/src/iir_vision_rknn deploy scripts tests
       - name: Run architecture gate (R1-R6)
         run: python3 scripts/check_architecture.py
-      - name: Install pytest for repository gate tests
-        run: python -m pip install --quiet pytest
-      - name: Verify repository checks and release metadata
-        run: python -m pytest tests/test_check_architecture.py tests/test_checkout_encoding.py tests/test_ros2_test_reports.py tests/test_release_metadata.py -q
+      - name: Install repository test dependencies
+        run: python -m pip install --quiet pytest pyyaml
+      - name: Run repository tests
+        # Firmware interoperability needs the CTest-built proto_bridge_cli.
+        run: python -m pytest tests --ignore=tests/firmware_unit -q
 
   # 2) STM32 cross-compilation and size report.
   # 2）STM32 交叉编译与体积报告。
@@ -192,7 +193,7 @@ jobs:
             deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
             deploy/test/test_mapping_runtime.py \
             deploy/test/test_nav_mapping_perception.py \
-            deploy/test/test_nav2_asset_priority.py tests/test_ci_gate.py -q
+            deploy/test/test_nav2_asset_priority.py -q
       - name: Run offline fleet, camera and boot contract tests
         run: |
           python -X utf8 -m pytest -q \

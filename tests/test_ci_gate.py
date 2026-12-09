@@ -68,6 +68,16 @@ def test_gate_fails_when_no_job_results_are_available():
     assert 'no required job results' in actual.stderr
 
 
+def test_repository_checks_discover_repository_tests_in_a_single_job():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))['jobs']
+    repository_steps = {step.get('name'): step for step in jobs['encoding-check']['steps']}
+    run = shlex.split(repository_steps['Run repository tests']['run'])
+    assert run[:4] == ['python', '-m', 'pytest', 'tests']
+    assert '--ignore=tests/firmware_unit' in run
+    for step in jobs['gateway-and-deploy-test']['steps']:
+        assert 'tests/test_ci_gate.py' not in step.get('run', '')
+
+
 @pytest.mark.parametrize('workflow_name,job,steps', [
     ('ci.yml', 'web-next-test', {
         'Rust format and lint': 'clippy',
