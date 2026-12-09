@@ -7,6 +7,8 @@
   var C = (window.C50C = window.C50C || {});
   var Store = C.Store;
   var state = { active: false, timer: 0, packageId: '', busy: false };
+  var statusSequence = 0;
+  var lastStatusUpdate = 0;
 
   function $(id) { return document.getElementById(id); }
   function esc(value) {
@@ -61,7 +63,10 @@
   }
 
   function refresh() {
-    if (!Store.getToken()) {
+    var token = Store.getToken();
+    var sequence = ++statusSequence;
+    if (!token) {
+      lastStatusUpdate = sequence;
       syncAuthUi(false);
       setText('ota-auth-status', '请先登录以查看升级状态并执行系统升级');
       var list = $('ota-interlocks');
@@ -73,14 +78,24 @@
     syncAuthUi(true);
     request('/api/ota/status').then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      setText('ota-auth-status', '已认证');
       return r.json();
-    })
-      .then(renderStatus).catch(function (error) {
-        var apply = $('ota-apply-btn'); if (apply) apply.disabled = true;
-        setText('ota-auth-status', '状态请求失败：' + error.message);
-        setText('ota-busy', 'OTA 状态不可用');
-      });
+    }).then(function (data) {
+      if (!acceptStatus(sequence, token)) return;
+      setText('ota-auth-status', '已认证');
+      renderStatus(data);
+    }).catch(function (error) {
+      if (!acceptStatus(sequence, token)) return;
+      var apply = $('ota-apply-btn'); if (apply) apply.disabled = true;
+      setText('ota-auth-status', '状态请求失败：' + error.message);
+      setText('ota-busy', 'OTA 状态不可用');
+    });
+  }
+
+  // A pending poll can finish while another is running, but results only move forward.
+  function acceptStatus(sequence, token) {
+    if (sequence < lastStatusUpdate || token !== Store.getToken()) return false;
+    lastStatusUpdate = sequence;
+    return true;
   }
 
   function upload(file) {
@@ -143,7 +158,11 @@
     if (on === state.active) return;
     state.active = on;
     if (on) { refresh(); state.timer = setInterval(refresh, 5000); }
-    else { clearInterval(state.timer); state.timer = 0; }
+    else {
+      lastStatusUpdate = ++statusSequence;
+      clearInterval(state.timer);
+      state.timer = 0;
+    }
   }
 
   function setPage(page) {
