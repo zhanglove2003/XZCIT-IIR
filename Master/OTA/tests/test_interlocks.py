@@ -1,5 +1,5 @@
-"""Tests for the five OTA pre-flight interlocks.
-OTA 五重预检互锁测试。
+"""Tests for the OTA pre-flight interlocks.
+OTA 预检互锁测试。
 """
 
 from OTA.app.interlocks import InterlockInputs, all_passed, evaluate_interlocks
@@ -17,8 +17,8 @@ def _inputs(**overrides):
 
 
 def test_all_interlocks_green_for_safe_stationary_robot():
-    """A safe stationary robot passes all five pre-flight checks.
-    安全静止机器人通过全部五项预检。
+    """A safe stationary robot with a matching package passes pre-flight.
+    安全静止且升级包目标匹配时通过预检。
     """
     statuses = evaluate_interlocks(_inputs())
     assert all_passed(statuses)
@@ -46,11 +46,3 @@ def test_charging_allows_low_battery_update():
     """
     statuses = evaluate_interlocks(_inputs(battery_pct=20.0, charging=True))
     assert all_passed(statuses)
-
-
-def test_version_echo_lock_is_post_flash_only():
-    """LOCK-5 is enforced only when post_flash is requested.
-    仅在 post_flash=True 时强制 LOCK-5。
-    """
-    assert all_passed(evaluate_interlocks(_inputs(), post_flash=False))
-    assert not all_passed(evaluate_interlocks(_inputs(version_match=False), post_flash=True))

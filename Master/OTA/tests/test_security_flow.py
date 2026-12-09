@@ -90,6 +90,9 @@ def test_version_mismatch_has_distinct_failure(tmp_path):
         response = client.post('/api/ota/apply', headers=HEADERS, json={'package_id': package['package_id'], 'scope': 'firmware'})
         assert response.status_code == 500
         assert response.json()['detail']['status'] == 'FAILED_VERSION_VERIFY'
+        status = client.get('/api/ota/status', headers=HEADERS)
+        assert status.status_code == 200, status.text
+        assert status.json()['last_job'] == response.json()['detail']
 
 
 def test_unavailable_telemetry_blocks_apply(tmp_path):

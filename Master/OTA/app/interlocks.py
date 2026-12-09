@@ -1,5 +1,5 @@
-"""Five hard OTA pre-flight interlocks.
-五重 OTA 预检硬互锁。
+"""OTA pre-flight checks and the public version verification entry.
+OTA 预检与对外展示的版本验证条目。
 
 The checker is deliberately pure and injectable; ROS/Gateway adapters only
 supply the current values.
@@ -31,7 +31,6 @@ class InterlockInputs:
     chassis_type: str = ''
     host_arch: str = ''
     manifest_target: dict | None = None
-    version_match: bool | None = None
 
 
 def evaluate_vehicle_interlocks(inputs: InterlockInputs) -> list[InterlockStatus]:
@@ -58,9 +57,9 @@ def evaluate_vehicle_interlocks(inputs: InterlockInputs) -> list[InterlockStatus
     ]
 
 
-def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) -> list[InterlockStatus]:
-    """Evaluate LOCK-1..LOCK-5 and return structured statuses.
-    评估 LOCK-1..LOCK-5 并返回结构化状态。
+def evaluate_interlocks(inputs: InterlockInputs) -> list[InterlockStatus]:
+    """Evaluate pre-flight checks and show that version echo is checked after flashing.
+    执行预检，并标注版本回显在刷写后校验。
     """
     target = inputs.manifest_target or {}
     expected = {
@@ -71,8 +70,6 @@ def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) ->
     manifest_match = all(
         target.get(key) == value for key, value in expected.items()
     ) and all(expected.values())
-    lock5 = bool(inputs.version_match) if post_flash else True
-
     return [
         *evaluate_vehicle_interlocks(inputs),
         InterlockStatus(
@@ -81,8 +78,8 @@ def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) ->
             detail='manifest target mismatch' if not manifest_match else 'manifest target matches'),
         InterlockStatus(
             lock_id='LOCK-5', name='version_echo',
-            passed=lock5,
-            detail=('version echo verified' if lock5 else 'version echo timeout') if post_flash else 'checked after flashing'),
+            passed=True,
+            detail='checked after flashing'),
     ]
 
 

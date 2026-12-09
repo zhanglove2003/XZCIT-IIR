@@ -57,7 +57,12 @@ def test_status_upload_and_firmware_apply(tmp_path):
     with TestClient(app, headers=ADMIN_HEADERS) as client:
         status = client.get('/api/ota/status')
         assert status.status_code == 200
-        assert len(status.json()['interlocks']) == 5
+        interlocks = status.json()['interlocks']
+        assert [item['lock_id'] for item in interlocks] == [f'LOCK-{number}' for number in range(1, 6)]
+        assert interlocks[-1] == {
+            'lock_id': 'LOCK-5', 'name': 'version_echo', 'passed': True,
+            'detail': 'checked after flashing',
+        }
         upload = client.post('/api/ota/upload', files={
             'file': ('release.tar.gz', _package_bytes(tmp_path), 'application/gzip'),
         })
