@@ -217,10 +217,16 @@ def _gate(body):
         return False, "invalid status json"
     if payload.get("busy") is not False:
         return False, "agent busy"
+    interlocks = payload.get("interlocks")
+    if not isinstance(interlocks, list):
+        return False, "invalid interlocks"
     passed = {}
-    for item in payload.get("interlocks") or []:
-        if isinstance(item, dict):
-            passed[item.get("lock_id")] = item.get("passed")
+    for item in interlocks:
+        if not isinstance(item, dict):
+            continue
+        lock_id = item.get("lock_id")
+        if isinstance(lock_id, str):
+            passed[lock_id] = item.get("passed")
     for lock_id in GATE_LOCK_IDS:
         if passed.get(lock_id) is not True:
             return False, "%s not passed" % lock_id
