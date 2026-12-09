@@ -468,7 +468,8 @@ class DeploymentTest(unittest.TestCase):
                             'printf "%s\\n" "${PYTHONPATH#*:}"\n')
             fake.chmod(0o755)
             ros_setup = base / 'ros_setup.sh'
-            ros_setup.write_text('export PYTHONPATH=ros-packages\n')
+            ros_setup.write_text('[[ ${PWD##*/} == Gateway ]] || return 44\n'
+                                 'export PYTHONPATH=ros-packages\n')
             ws_setup = base / 'ws_setup.sh'
             ws_setup.write_text('export PYTHONPATH="$PYTHONPATH:ros-workspace"\n')
             env = os.environ | {
@@ -478,13 +479,14 @@ class DeploymentTest(unittest.TestCase):
                 'IIR_ROS_WS_SETUP': str(ws_setup),
                 'PYTHONPATH': 'external-packages',
             }
-            for script, service, pythonpath_suffix in (
-                ('run-gateway.sh', 'Gateway', 'ros-packages:ros-workspace'),
-                ('run-ota-agent.sh', 'OTA', 'external-packages'),
-                ('run-ble-prov.sh', 'BLE', 'external-packages'),
+            for launcher, service, pythonpath_suffix in (
+                (str(DEPLOY / 'run-gateway.sh'), 'Gateway', 'ros-packages:ros-workspace'),
+                ('deploy/run-gateway.sh', 'Gateway', 'ros-packages:ros-workspace'),
+                (str(DEPLOY / 'run-ota-agent.sh'), 'OTA', 'external-packages'),
+                (str(DEPLOY / 'run-ble-prov.sh'), 'BLE', 'external-packages'),
             ):
-                with self.subTest(service=service):
-                    result = subprocess.run(['bash', str(DEPLOY / script)], env=env,
+                with self.subTest(service=service, launcher=launcher):
+                    result = subprocess.run(['bash', launcher], env=env, cwd=DEPLOY.parent,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     cwd, command, master, suffix = result.stdout.splitlines()

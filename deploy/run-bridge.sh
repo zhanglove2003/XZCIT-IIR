@@ -12,8 +12,5 @@ if [ -z "${IIR_WEB_BRIDGE:-}" ]; then
     exit 0
 fi
 : "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 exec python3 "$IIR_WEB_BRIDGE" --server http://127.0.0.1:8088

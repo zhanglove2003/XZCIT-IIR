@@ -58,10 +58,7 @@ for cfg in "$ekf_params" "$loc_params" "$nav2_params" "$map_yaml" \
     fi
 done
 
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 
 cd "$root"
 

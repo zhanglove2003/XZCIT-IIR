@@ -34,7 +34,7 @@ flowchart LR
 | OTA Agent | `run-ota-agent.sh` → `Master/OTA/app`，独立 systemd 单元 | `/api/ota/*`、`/ws/ota/*` 管理升级。通过本机 HTTP 获取遥测，分别由板卡、主机和模型后端应用更新。`scripts/build_ota_package.py` 生成清单和载荷，OTA 按清单和部署约束校验。 |
 | BLE 配网 | `run-ble-prov.sh` → `Master/BLE/app`，BlueZ D-Bus 适配器和 NetworkManager | `protocol.py` 与 Android `ble/BleUuids.kt`、`ble/ChunkProcessor.kt` 对应 GATT 和分片契约。独立配网进程只依赖共享 Python 包及系统工具。 |
 | Android | `IirApplication` → `AppContainer` → HTTP/WS、BLE、OTA 客户端 | Compose 界面使用各页面 ViewModel。后端 HTTP 外观由 Caddy 暴露；BLE 为现场首次配网通道。 |
-| 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。装机与 fleet staging 由 `build-ros-workspace.sh` 确定部署工作区的包和路径。 |
+| 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。`ros-environment.sh` 按顺序加载已构建的 ROS 环境。装机与 fleet staging 由 `build-ros-workspace.sh` 确定部署工作区的包和路径。 |
 | 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 业务入口依赖共享代码，各服务通过 HTTP、WebSocket 与 GATT 契约对外协作。R4 阻止三个服务之间的静态 Python 导入和共享代码对服务的反向依赖。 |
 
 ## 状态与持久化所有权

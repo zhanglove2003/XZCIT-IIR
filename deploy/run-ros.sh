@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 exec ros2 run iir_interaction interaction_node

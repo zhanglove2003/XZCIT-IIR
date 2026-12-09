@@ -12,10 +12,7 @@ if [[ ! -c "$lidar_port" ]]; then
     printf '未找到雷达串口：%s\n' "$lidar_port" >&2
     exit 1
 fi
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 
 pids=()
 cleanup() {

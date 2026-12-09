@@ -4,16 +4,15 @@ set -euo pipefail
 release=${1:?release directory required}
 tree="$release/tree"
 workspace="$tree/Master/ROS/ros2_ws"
-test -f /opt/ros/humble/setup.bash
-test -f /opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
+IIR_ROS_SETUP=/opt/ros/humble/setup.bash
+IIR_ROS_WS_SETUP=/opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
+test -f "$IIR_ROS_SETUP"
+test -f "$IIR_ROS_WS_SETUP"
 test -x "$tree/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
 test -x "$release/rockchip/bin/gst-launch-1.0"
 test -x /opt/iir/current/third_party/caddy/caddy
 
-set +u
-source /opt/ros/humble/setup.bash
-source /opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
-set -u
+source "$tree/deploy/ros-environment.sh"
 if [ "${2:-}" = "--precheck" ]; then
   missing=()
   for package in rclpy sensor_msgs diagnostic_msgs nav_msgs geometry_msgs tf2_ros std_msgs \
