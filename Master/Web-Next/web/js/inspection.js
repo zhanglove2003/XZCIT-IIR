@@ -8,7 +8,11 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
-  var state = { active: false, ws: null, wsRetry: null, timer: 0, busy: false, history: [] };
+  var state = { active: false, ws: null, wsRetry: null, timer: 0, busy: false };
+  var viewEpoch = 0;
+  var requestSequence = 0;
+  var displayed = { record: 0, history: 0, health: 0 };
+  var historySelection = 0;
 
   function $(id) { return document.getElementById(id); }
 
@@ -31,8 +35,6 @@
     return location.origin;
   }
 
-  function wsBase() { return gatewayBase().replace(/^http/, 'ws'); }
-
   function fmtTime(value) {
     if (!value) return '—';
     var moment = new Date(value);
@@ -49,14 +51,28 @@
 
   function setText(id, text) { var el = $(id); if (el) el.textContent = text; }
 
-  function renderRecord(record) {
-    if (!record || !record.capture_id) return;
+  // The image, history and health each advance independently while the view is open.
+  function viewUpdate(field) {
+    var epoch = viewEpoch;
+    var sequence = ++requestSequence;
+    return function (render) {
+      if (epoch !== viewEpoch || sequence < displayed[field]) return;
+      displayed[field] = sequence;
+      render();
+    };
+  }
+
+  function showRecord(update, record, base) {
+    if (record && record.capture_id) update(function () { renderRecord(record, base); });
+  }
+
+  function renderRecord(record, base) {
     var image = $('ins-image');
     var empty = $('ins-empty');
     var meta = $('ins-meta');
     var url = record.image_url;
     if (image && url) {
-      image.src = gatewayBase() + url;
+      image.src = base + url;
       image.hidden = false;
       if (empty) empty.hidden = true;
     }
@@ -68,45 +84,52 @@
   }
 
   function renderHistory(items) {
-    state.history = items || [];
     var list = $('ins-history');
     if (!list) return;
-    if (!state.history.length) {
+    if (!items.length) {
       list.innerHTML = '<li class="st">暂无记录</li>';
       return;
     }
-    list.innerHTML = state.history.map(function (item) {
+    list.innerHTML = items.map(function (item) {
       return '<li data-id="' + esc(item.capture_id) + '">'
         + '<b class="mono">' + esc(fmtTime(item.created_at)) + '</b>'
         + '<span>' + esc(item.inspection_point || '未指定点位') + '</span></li>';
     }).join('');
   }
 
-  function refreshHistory() {
-    return fetch(gatewayBase() + '/api/inspection/history?limit=20')
+  function refreshHistory(base) {
+    var update = viewUpdate('history');
+    return fetch(base + '/api/inspection/history?limit=20')
       .then(function (response) { return response.ok ? response.json() : { items: [] }; })
-      .then(function (data) { renderHistory((data && data.items) || []); })
+      .then(function (data) {
+        update(function () { renderHistory((data && data.items) || []); });
+      })
       .catch(function () { /* keep the previous history on transient errors */ });
   }
 
-  function refreshHealth() {
-    return fetch(gatewayBase() + '/healthz')
+  function refreshHealth(base) {
+    var update = viewUpdate('health');
+    return fetch(base + '/healthz')
       .then(function (response) { return response.ok ? response.json() : {}; })
       .then(function (data) {
         var backend = (data && data.backend) || {};
-        setText('ins-health', '网关 ' + (backend.ready ? '在线' : '离线')
-          + ' · ' + (backend.backend || '—'));
+        update(function () {
+          setText('ins-health', '网关 ' + (backend.ready ? '在线' : '离线')
+            + ' · ' + (backend.backend || '—'));
+        });
       })
-      .catch(function () { setText('ins-health', '网关离线'); });
+      .catch(function () { update(function () { setText('ins-health', '网关离线'); }); });
   }
 
   function refresh() {
-    fetch(gatewayBase() + '/api/inspection/latest')
+    var base = gatewayBase();
+    var update = viewUpdate('record');
+    fetch(base + '/api/inspection/latest')
       .then(function (response) { return response.ok ? response.json() : {}; })
-      .then(function (data) { if (data && data.capture_id) renderRecord(data); })
+      .then(function (data) { showRecord(update, data, base); })
       .catch(function () { /* keep the last card while offline */ });
-    refreshHistory();
-    refreshHealth();
+    refreshHistory(base);
+    refreshHealth(base);
   }
 
   function capture() {
@@ -124,12 +147,14 @@
     }
     var button = $('ins-capture-btn');
     var point = $('ins-point');
+    var base = gatewayBase();
+    var epoch = viewEpoch;
     state.busy = true;
     if (button) button.disabled = true;
     setStatus('抓拍中…', 'warn');
     // An explicit Gateway override can use a different origin for authenticated writes.
     // 显式指定 Gateway 时，带鉴权的抓拍写请求可以发往不同来源。
-    store.fetchWithAdminToken(gatewayBase() + '/api/inspection/capture', {
+    store.fetchWithAdminToken(base + '/api/inspection/capture', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -146,9 +171,10 @@
         return body;
       });
     }).then(function (record) {
-      renderRecord(record);
       setStatus('抓拍完成', 'ok');
-      refreshHistory();
+      if (epoch !== viewEpoch) return;
+      showRecord(viewUpdate('record'), record, base);
+      refreshHistory(base);
     }).catch(function (error) {
       setStatus('抓拍失败：' + error.message, 'bad');
     }).then(function () {
@@ -159,18 +185,20 @@
 
   function connectWs() {
     if (!state.active || state.ws) return;
+    var base = gatewayBase();
+    var snapshot = viewUpdate('record');
     var socket;
-    try { socket = new WebSocket(wsBase() + '/ws/inspection'); } catch (e) { return; }
+    try { socket = new WebSocket(base.replace(/^http/, 'ws') + '/ws/inspection'); } catch (e) { return; }
     state.ws = socket;
     socket.onmessage = function (event) {
       if (state.ws !== socket) return;
       var message;
       try { message = JSON.parse(event.data); } catch (e) { return; }
       if (message.t === 'inspection_snapshot') {
-        if (message.items && message.items[0]) renderRecord(message.items[0]);
+        if (message.items) showRecord(snapshot, message.items[0], base);
       } else if (message.t === 'inspection_alert') {
-        renderRecord(message.record);
-        refreshHistory();
+        showRecord(viewUpdate('record'), message.record, base);
+        refreshHistory(base);
       }
     };
     socket.onclose = function () {
@@ -208,6 +236,7 @@
       connectWs();
       state.timer = setInterval(refresh, 5000);
     } else {
+      viewEpoch++;
       clearInterval(state.timer);
       state.timer = 0;
       closeWs();
@@ -230,9 +259,15 @@
       var target = event.target.closest('li[data-id]');
       if (!target) return;
       var id = target.getAttribute('data-id');
-      fetch(gatewayBase() + '/api/inspection/' + encodeURIComponent(id))
+      var base = gatewayBase();
+      var epoch = viewEpoch;
+      var selection = ++historySelection;
+      fetch(base + '/api/inspection/' + encodeURIComponent(id))
         .then(function (response) { return response.ok ? response.json() : null; })
-        .then(function (record) { if (record) renderRecord(record); })
+        .then(function (record) {
+          if (epoch !== viewEpoch || selection !== historySelection) return;
+          showRecord(viewUpdate('record'), record, base);
+        })
         .catch(function () { /* ignore one failed detail request */ });
     });
   }
