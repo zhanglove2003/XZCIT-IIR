@@ -11,6 +11,8 @@
 
 use std::path::Path;
 
+const ALSA_CARDS: &str = "/proc/asound/cards";
+
 /// 当前选定的录音采集设备（声卡号 + ALSA 设备串 + 简洁来源标签）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureTarget {
@@ -33,58 +35,55 @@ const PREFERRED_MIC_KEYWORDS: &[&str] = &[
     "usb-audio",
 ];
 
-/// 在 /proc/asound/cards 里按编解码器名找声卡号（如 "es8388" → 2）。
-/// 行格式：`  2 [rockchipes8388  ]: rockchip_es8388 - rockchip,es8388`。
-fn card_of(codec: &str) -> Option<u32> {
-    card_of_in("/proc/asound/cards", codec)
+struct AlsaCard {
+    index: u32,
+    id: String,
+    description: String,
 }
 
 /// es8388 声卡号（车体喇叭所在卡）；找不到返回 None，由调用方决定回退。
 /// speaker.rs 靠它定位 aplay/amixer 的 `-c` 参数。
 pub fn es8388_card() -> Option<u32> {
-    card_of("es8388")
+    es8388_index(&read_cards(ALSA_CARDS))
 }
 
-fn card_of_in(path: &str, codec: &str) -> Option<u32> {
-    let text = std::fs::read_to_string(path).ok()?;
-    for line in text.lines() {
-        // 注意：cards 文件每张卡下面还有一行设备名续行（非数字开头），
-        // 必须跳过而不是退出——曾因 `?` 提前返回导致整卡探测恒 None。
-        let mut parts = line.split_whitespace();
-        let Some(idx_str) = parts.next() else {
-            continue;
-        };
-        let Ok(idx) = idx_str.parse::<u32>() else {
-            continue;
-        };
-        let Some(name_raw) = parts.next() else {
-            continue;
-        };
-        let name = name_raw.trim_matches(|c| c == '[' || c == ']');
-        if name.contains(codec) {
-            return Some(idx);
-        }
-    }
-    None
+fn es8388_index(cards: &[AlsaCard]) -> Option<u32> {
+    cards
+        .iter()
+        .find(|card| card.id.contains("es8388"))
+        .map(|card| card.index)
 }
 
-fn cards_in(path: &str) -> Vec<(u32, String)> {
+fn read_cards(path: impl AsRef<Path>) -> Vec<AlsaCard> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut out: Vec<(u32, String)> = Vec::new();
+    parse_cards(&text)
+}
+
+/// 声卡编号和 ID 位于首行，续行可能包含外置麦克风的完整设备描述。
+fn parse_cards(text: &str) -> Vec<AlsaCard> {
+    let mut cards: Vec<AlsaCard> = Vec::new();
     for line in text.lines() {
         let mut parts = line.split_whitespace();
         let Some(first) = parts.next() else { continue };
-        if let Ok(idx) = first.parse::<u32>() {
-            out.push((idx, line.to_ascii_lowercase()));
-        } else if let Some(last) = out.last_mut() {
-            // 把声卡续行（如 "Timesintelli USB Audio Device at ..."）拼入同卡描述
-            last.1.push(' ');
-            last.1.push_str(&line.to_ascii_lowercase());
+        if let Ok(index) = first.parse::<u32>() {
+            let id = parts
+                .next()
+                .unwrap_or_default()
+                .trim_matches(['[', ']'])
+                .to_owned();
+            cards.push(AlsaCard {
+                index,
+                id,
+                description: line.to_ascii_lowercase(),
+            });
+        } else if let Some(last) = cards.last_mut() {
+            last.description.push(' ');
+            last.description.push_str(&line.to_ascii_lowercase());
         }
     }
-    out
+    cards
 }
 
 /// 解析 `pcmC<card>D<dev>p|c` 设备名 → (声卡号, 设备号, 是否播放设备)。
@@ -111,12 +110,7 @@ fn classify_pcm(name: &str) -> Option<(u32, bool)> {
 }
 
 /// 判断指定声卡是否为外置 USB 麦克风/阵列麦（排除板载 es8388 与 USB 摄像头空音频节点）。
-fn is_usb_mic_card(
-    card: u32,
-    es_card: Option<u32>,
-    cards: &[(u32, String)],
-    sys_class: &Path,
-) -> bool {
+fn is_usb_mic_card(card: u32, es_card: Option<u32>, cards: &[AlsaCard], sys_class: &Path) -> bool {
     let sound_device =
         std::fs::canonicalize(sys_class.join(format!("sound/card{card}/device"))).ok();
     let camera_audio = sound_device
@@ -135,17 +129,19 @@ fn is_usb_mic_card(
         });
     Some(card) != es_card
         && !camera_audio
-        && cards.iter().any(|(c, line)| {
-            *c == card
-                && !line.contains("webcam")
-                && !line.contains("camera")
-                && PREFERRED_MIC_KEYWORDS.iter().any(|kw| line.contains(kw))
+        && cards.iter().any(|candidate| {
+            candidate.index == card
+                && !candidate.description.contains("webcam")
+                && !candidate.description.contains("camera")
+                && PREFERRED_MIC_KEYWORDS
+                    .iter()
+                    .any(|kw| candidate.description.contains(kw))
         })
 }
 
 /// 择优选择外置 USB 矩阵麦克风录音设备（排除板载 es8388 与无麦摄像头）。
 fn select_capture_device(
-    cards: &[(u32, String)],
+    cards: &[AlsaCard],
     capture_pcms: &[(u32, u32)],
     es_card: Option<u32>,
 ) -> Option<CaptureTarget> {
@@ -176,8 +172,8 @@ pub fn capture_device() -> Option<CaptureTarget> {
             capture_pcms.push((card, dev));
         }
     }
-    let cards = cards_in("/proc/asound/cards");
-    select_capture_device(&cards, &capture_pcms, es8388_card())
+    let cards = read_cards(ALSA_CARDS);
+    select_capture_device(&cards, &capture_pcms, es8388_index(&cards))
 }
 
 #[derive(Clone, Copy)]
@@ -189,8 +185,8 @@ pub(crate) struct DevicePresence {
 
 /// 喇叭挂 es8388，外置矩阵麦克风通过 `is_usb_mic_card` 排除 USB 摄像头。
 pub(crate) fn probe_devices() -> Option<DevicePresence> {
-    let es = es8388_card();
-    let cards = cards_in("/proc/asound/cards");
+    let cards = read_cards(ALSA_CARDS);
+    let es = es8388_index(&cards);
     let (mut speaker, mut mic_board, mut mic_usb) = (false, false, false);
     let entries = std::fs::read_dir("/dev/snd").ok()?;
     for entry in entries.flatten() {
@@ -228,15 +224,26 @@ mod tests {
         let cards = dir.join("cards");
         std::fs::write(
             &cards,
-            "  0 [rockchiphdmi0  ]: rockchip-hdmi0 - rockchip-hdmi0\n  \
-             rockchip-hdmi0\n  \
-             2 [rockchipes8388  ]: rockchip_es8388 - rockchip,es8388\n",
+            concat!(
+                "  0 [rockchiphdmi0  ]: rockchip-hdmi0 - es8388 reference only\n",
+                "                      HDMI driver continuation\n",
+                "  2 [rockchipes8388  ]: rockchip_es8388 - rockchip,es8388\n",
+                "  4 [device  ]: USB-Audio - External device\n",
+                "                Timesintelli USB Audio Device\n",
+            ),
         )
         .unwrap();
-        // 续行（非数字开头）必须跳过，不能中断解析
-        assert_eq!(card_of_in(cards.to_str().unwrap(), "es8388"), Some(2));
-        assert_eq!(card_of_in(cards.to_str().unwrap(), "repeaker"), None);
-        assert_eq!(card_of_in("/nonexistent/cards", "es8388"), None);
+        let parsed = read_cards(&cards);
+        let onboard = es8388_index(&parsed);
+        assert_eq!(onboard, Some(2));
+        assert_eq!(es8388_index(&read_cards(dir.join("missing-cards"))), None);
+        assert!(parsed[0].description.ends_with("hdmi driver continuation"));
+        assert!(
+            parsed[2]
+                .description
+                .ends_with("timesintelli usb audio device")
+        );
+        assert!(is_usb_mic_card(4, onboard, &parsed, &dir));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -261,17 +268,11 @@ mod tests {
 
     #[test]
     fn select_capture_device_priority_order() {
-        let cards = vec![
-            (
-                2,
-                "2 [rockchipes8388 ]: rockchip_es8388 - rockchip,es8388".into(),
-            ),
-            (3, "3 [webcam ]: usb-audio - hd 720p webcam".into()),
-            (
-                4,
-                "4 [device ]: usb-audio - usb audio device timesintelli usb audio device".into(),
-            ),
-        ];
+        let cards = parse_cards(concat!(
+            "2 [rockchipes8388 ]: rockchip_es8388 - rockchip,es8388\n",
+            "3 [webcam ]: usb-audio - hd 720p webcam\n",
+            "4 [device ]: usb-audio - usb audio device timesintelli usb audio device\n",
+        ));
         // Timesintelli 矩阵麦 + Webcam + es8388 -> 选中 Timesintelli (card 4)
         assert_eq!(
             select_capture_device(&cards, &[(2, 0), (3, 0), (4, 0)], Some(2)),
@@ -317,7 +318,7 @@ mod tests {
         std::fs::create_dir_all(usb.join("5-1:1.0")).unwrap();
         symlink(usb.join("5-1:1.2"), sound.join("device")).unwrap();
         symlink(usb.join("5-1:1.0"), video.join("device")).unwrap();
-        let cards = vec![(3, "3 [DH1080P]: USB-Audio - DH-1080P".to_ascii_lowercase())];
+        let cards = parse_cards("3 [DH1080P]: USB-Audio - DH-1080P");
         assert!(!is_usb_mic_card(3, None, &cards, &root.join("class")));
         std::fs::remove_file(video.join("device")).unwrap();
         assert!(is_usb_mic_card(3, None, &cards, &root.join("class")));
