@@ -13,10 +13,10 @@ import hashlib
 import hmac
 import logging
 import shutil
-
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
@@ -33,14 +33,23 @@ from .models import ApplyRequest, InterlockStatus, OtaStatus, UploadPreview
 from .settings import Settings
 
 
+@dataclass(frozen=True)
+class VerifiedUpload:
+    """An upload ID bound to the package that passed precheck.
+    绑定上传编号与通过预检的升级包。
+    """
+
+    package_id: str
+    package: LoadedPackage
+
+
 class OtaState:
     """In-memory state for the single active OTA job.
     单个活跃 OTA 任务的进程内状态。
     """
 
     def __init__(self):
-        self.package: LoadedPackage | None = None
-        self.package_id = ''
+        self.upload: VerifiedUpload | None = None
         self.busy = False
         self.last_job: dict | None = None
         self.history: list[dict] = []
@@ -135,10 +144,9 @@ def create_app(settings: Settings | None = None, *,
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             state.busy = False
-        if state.package is not None:
-            remove_tree(state.package.package_dir)
-        state.package = loaded
-        state.package_id = package_id
+        if state.upload is not None:
+            remove_tree(state.upload.package.package_dir)
+        state.upload = VerifiedUpload(package_id, loaded)
         artifacts = {
             name: {'path': str(path), 'version': loaded.manifest.artifacts[name].version}
             for name, path in loaded.artifact_paths.items()
@@ -160,14 +168,16 @@ def create_app(settings: Settings | None = None, *,
             raise HTTPException(status_code=400, detail='invalid scope')
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        if state.package is None or state.package_id != request.package_id:
+        selected = state.upload
+        if selected is None or selected.package_id != request.package_id:
             raise HTTPException(status_code=404, detail='package not found; upload first')
         inputs = await current_inputs()
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        if state.package_id != request.package_id:
+        if state.upload is not selected:
             raise HTTPException(status_code=409, detail='package changed during precheck; upload again')
-        inputs.manifest_target = state.package.manifest.target.model_dump()
+        package = selected.package
+        inputs.manifest_target = package.manifest.target.model_dump()
         interlocks = evaluate_interlocks(inputs)
         if not all_passed(interlocks):
             raise HTTPException(status_code=409, detail={'code': 'OTA_INTERLOCK_BLOCKED', 'interlocks': [item.model_dump() for item in interlocks]})
@@ -178,10 +188,10 @@ def create_app(settings: Settings | None = None, *,
         job = {'job_id': uuid.uuid4().hex[:12], 'scope': scope, 'status': 'running'}
         try:
             if scope in ('all', 'firmware'):
-                firmware = state.package.artifact_paths.get('firmware')
+                firmware = package.artifact_paths.get('firmware')
                 if firmware is None:
                     raise HTTPException(status_code=400, detail='firmware artifact missing')
-                expected = state.package.manifest.artifacts['firmware'].version
+                expected = package.manifest.artifacts['firmware'].version
                 if not expected:
                     raise ValueError('firmware artifact target version missing')
                 result = await run_in_threadpool(
@@ -201,26 +211,26 @@ def create_app(settings: Settings | None = None, *,
                     raise VersionVerificationError(f'FAILED_VERSION_VERIFY: {exc}') from exc
                 job['firmware']['version'] = actual
             if scope in ('all', 'master'):
-                master = state.package.artifact_paths.get('master_bundle')
+                master = package.artifact_paths.get('master_bundle')
                 if master is None:
                     raise HTTPException(status_code=400, detail='master_bundle artifact missing')
-                entry = state.package.manifest.artifacts['master_bundle']
+                entry = package.manifest.artifacts['master_bundle']
                 result = await run_in_threadpool(
                     host_updater.apply, master,
-                    version=entry.version or state.package.manifest.release_version,
+                    version=entry.version or package.manifest.release_version,
                     expected_sha256=entry.sha256)
                 job['master'] = result
                 _require_success(result, job, 'OTA_HOST_UPDATE_FAILED')
             if scope in ('all', 'model'):
-                model = state.package.artifact_paths.get('rknn_model')
+                model = package.artifact_paths.get('rknn_model')
                 if model is None:
                     raise HTTPException(status_code=400, detail='rknn_model artifact missing')
-                entry = state.package.manifest.artifacts['rknn_model']
+                entry = package.manifest.artifacts['rknn_model']
                 model_kwargs = {
-                    'version': entry.version or state.package.manifest.release_version,
+                    'version': entry.version or package.manifest.release_version,
                     'expected_sha256': entry.sha256,
                 }
-                labels = (state.package.label_paths or {}).get('rknn_model')
+                labels = (package.label_paths or {}).get('rknn_model')
                 if labels is not None:
                     model_kwargs['labels_file'] = labels
                 result = await run_in_threadpool(

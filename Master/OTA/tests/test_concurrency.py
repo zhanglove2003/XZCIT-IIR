@@ -2,12 +2,56 @@
 验证并发请求期间 OTA 升级包的变化。
 """
 
+import io
+import tarfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 
 import OTA.app.main as ota_main
 from .test_api import _package_bytes
 from .test_security_flow import Backend, HEADERS, client_for, safe_inputs
+
+
+def test_only_verified_upload_replaces_the_active_package(tmp_path):
+    data = _package_bytes(tmp_path)
+    empty = io.BytesIO()
+    with tarfile.open(fileobj=empty, mode='w:gz'):
+        pass
+
+    backend = Backend()
+    with client_for(tmp_path, flasher=backend) as client:
+        initial = client.post('/api/ota/upload', headers=HEADERS,
+                              files={'file': ('initial.tar.gz', data)})
+        assert initial.status_code == 200, initial.text
+        initial_id = initial.json()['package_id']
+        initial_file = Path(initial.json()['artifacts']['firmware']['path'])
+
+        failed = client.post('/api/ota/upload', headers=HEADERS,
+                             files={'file': ('invalid.tar.gz', empty.getvalue())})
+        assert failed.status_code == 400
+        assert failed.json()['detail'] == 'manifest.json is missing at package root'
+        assert initial_file.read_bytes() == b'firmware-image'
+        still_active = client.post('/api/ota/apply', headers=HEADERS,
+                                   json={'package_id': initial_id, 'scope': 'firmware'})
+        assert still_active.status_code == 200, still_active.text
+
+        replacement = client.post('/api/ota/upload', headers=HEADERS,
+                                  files={'file': ('replacement.tar.gz', data)})
+        assert replacement.status_code == 200, replacement.text
+        replacement_id = replacement.json()['package_id']
+        assert replacement_id != initial_id
+        assert not initial_file.parent.exists()
+        replacement_file = Path(replacement.json()['artifacts']['firmware']['path'])
+        assert replacement_file.read_bytes() == b'firmware-image'
+
+        obsolete = client.post('/api/ota/apply', headers=HEADERS,
+                                json={'package_id': initial_id, 'scope': 'firmware'})
+        assert obsolete.status_code == 404
+        applied = client.post('/api/ota/apply', headers=HEADERS,
+                               json={'package_id': replacement_id, 'scope': 'firmware'})
+        assert applied.status_code == 200, applied.text
+        assert backend.calls == ['flash', 'flash']
 
 
 def test_upload_precheck_blocks_other_mutations(tmp_path, monkeypatch):
@@ -75,4 +119,5 @@ def test_package_replacement_during_telemetry_blocks_apply(tmp_path):
                 release.set()
             response = pending.result(timeout=5)
             assert response.status_code == 409
+            assert response.json()['detail'] == 'package changed during precheck; upload again'
             assert backend.calls == []
