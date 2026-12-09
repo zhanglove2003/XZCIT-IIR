@@ -319,3 +319,7 @@ Gateway 在同一工作线程持锁调用抓拍后端并写入历史，持久化
 ## 080 · R6 持有 systemd 仓库单元的生命周期约束
 
 CI 的 R6 读取 `iir.target` 和 OTA 单元内 `[Unit]` 的字面依赖，拒绝直接启动或停止耦合、OTA 的 `PartOf=` 成员关系，以及目标对底盘的强依赖，要求保留底盘的 `Wants=`。解析按区段读取，处理续行与整行注释。依赖列表累加，空赋值不能清除已有依赖。部署测试继续检查独立启用、用户会话、监听端口和必需服务。现场 drop-in 和间接依赖需要在部署环境核对。[systemd v252 依赖解析](https://github.com/systemd/systemd/blob/v252/src/core/load-fragment.c#L259-L314)
+
+## 081 · 部署脚本共用 Python 服务启动流程
+
+Gateway、OTA 和 BLE 保留各自的 systemd 启动入口。入口指定 Python 包与环境，由 `deploy/launch-python-service.sh` 切换到对应源码目录、配置 Python 搜索路径，并用 `exec` 交给模块入口。Gateway 在自己的服务目录运行 ROS 初始化，再将发布树的 `Master` 路径放在搜索路径首位，ROS 初始化脚本仍看到原来的启动参数。OTA 与 BLE 只需要 Python 环境。整机发行将共享脚本与三个启动入口一起打包。

@@ -469,6 +469,7 @@ class DeploymentTest(unittest.TestCase):
             fake.chmod(0o755)
             ros_setup = base / 'ros_setup.sh'
             ros_setup.write_text('[[ ${PWD##*/} == Gateway ]] || return 44\n'
+                                 '[[ $* == "caller arg" ]] || return 45\n'
                                  'export PYTHONPATH=ros-packages\n')
             ws_setup = base / 'ws_setup.sh'
             ws_setup.write_text('export PYTHONPATH="$PYTHONPATH:ros-workspace"\n')
@@ -479,14 +480,19 @@ class DeploymentTest(unittest.TestCase):
                 'IIR_ROS_WS_SETUP': str(ws_setup),
                 'PYTHONPATH': 'external-packages',
             }
-            for launcher, service, pythonpath_suffix in (
-                (str(DEPLOY / 'run-gateway.sh'), 'Gateway', 'ros-packages:ros-workspace'),
-                ('deploy/run-gateway.sh', 'Gateway', 'ros-packages:ros-workspace'),
-                (str(DEPLOY / 'run-ota-agent.sh'), 'OTA', 'external-packages'),
-                (str(DEPLOY / 'run-ble-prov.sh'), 'BLE', 'external-packages'),
+            for launcher, cwd, service, pythonpath_suffix in (
+                (str(DEPLOY / 'run-gateway.sh'), base, 'Gateway', 'ros-packages:ros-workspace'),
+                ('deploy/run-gateway.sh', DEPLOY.parent, 'Gateway', 'ros-packages:ros-workspace'),
+                (str(DEPLOY / 'run-ota-agent.sh'), base, 'OTA', 'external-packages'),
+                (str(DEPLOY / 'run-ble-prov.sh'), base, 'BLE', ''),
             ):
                 with self.subTest(service=service, launcher=launcher):
-                    result = subprocess.run(['bash', launcher], env=env, cwd=DEPLOY.parent,
+                    launch_env = env.copy()
+                    if service != 'Gateway':
+                        del launch_env['IIR_ROS_SETUP'], launch_env['IIR_ROS_WS_SETUP']
+                    if service == 'BLE':
+                        del launch_env['PYTHONPATH']
+                    result = subprocess.run(['bash', launcher, 'caller arg'], env=launch_env, cwd=cwd,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     cwd, command, master, suffix = result.stdout.splitlines()
