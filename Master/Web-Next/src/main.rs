@@ -332,10 +332,10 @@ async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     let before = prefs::global().snapshot();
     let updated = match prefs::global().update(patch) {
         Ok(p) => p,
+        Err(code) if code == prefs::INVALID_WEB_PORT => return invalid_web_port_response(),
         Err(code) => {
             let message = match code.as_str() {
                 "invalid_rotation" => "摄像头旋转角度必须为 0/90/180/270",
-                "invalid_web_port" => "Web 端口必须在 1024-65535 之间",
                 "invalid_rtsp_url" => "RTSP 推流地址非法",
                 _ => "参数非法",
             };
@@ -455,6 +455,19 @@ struct WebSettingsBody {
     force_https: bool,
 }
 
+fn invalid_web_port_response() -> (StatusCode, [(header::HeaderName, &'static str); 2], String) {
+    (
+        StatusCode::BAD_REQUEST,
+        JSON_HEADERS,
+        serde_json::json!({
+            "ok": false,
+            "error": prefs::INVALID_WEB_PORT,
+            "message": format!("Web 端口必须在 {}-{} 之间", prefs::MIN_WEB_PORT, u16::MAX),
+        })
+        .to_string(),
+    )
+}
+
 /// `PUT /api/settings/web`: validate, persist prefs + Caddy env, validate Caddy,
 /// and on success schedule an async delayed reload; on failure roll back both.
 /// Web-Next still listens on 127.0.0.1:8088; only Caddy's public port changes.
@@ -487,12 +500,7 @@ async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoRespo
             .to_string();
             (StatusCode::OK, JSON_HEADERS, body)
         }
-        Err(netcfg::WebApplyError::InvalidPort) => (
-            StatusCode::BAD_REQUEST,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"invalid_web_port","message":"Web 端口必须在 1024-65535 之间"}"#
-                .to_string(),
-        ),
+        Err(netcfg::WebApplyError::InvalidPort) => invalid_web_port_response(),
         Err(netcfg::WebApplyError::CaddyValidate(message)) => {
             let body = serde_json::json!({
                 "ok": false, "error": "caddy_validate_failed", "message": message,
@@ -612,6 +620,22 @@ mod tests {
             Some("body-456".to_string())
         );
         assert_eq!(extract_verify_token(&empty, br#"{"token":"  "}"#), None);
+    }
+
+    #[test]
+    fn invalid_port_response_preserves_the_public_error() {
+        let (status, headers, body) = invalid_web_port_response();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(headers.contains(&(header::CONTENT_TYPE, "application/json")));
+        assert!(headers.contains(&(header::CACHE_CONTROL, "no-store")));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({
+                "ok": false,
+                "error": "invalid_web_port",
+                "message": "Web 端口必须在 1024-65535 之间",
+            })
+        );
     }
 
     // The global test lock is a std Mutex intentionally held across `.await`;

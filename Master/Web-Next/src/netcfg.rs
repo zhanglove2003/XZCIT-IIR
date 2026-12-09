@@ -357,16 +357,6 @@ pub fn connect_wifi(p: &ConnectParams) -> Result<(), String> {
 // Web port / HTTPS settings
 // ---------------------------------------------------------------------------
 
-/// Validate the externally-facing Caddy port range.
-/// 校验 Caddy 对外端口范围。
-pub fn validate_web_port(port: u16) -> Result<(), String> {
-    if (1024..=65535).contains(&port) {
-        Ok(())
-    } else {
-        Err("invalid_web_port".to_string())
-    }
-}
-
 /// Truncate and flatten stderr into a single safe line.
 /// 将 stderr 截断并压平为单行安全文本。
 fn sanitize_stderr(stderr: &[u8]) -> String {
@@ -560,7 +550,7 @@ fn restore_prefs(old: &crate::prefs::Prefs) {
 /// 校验、持久化偏好与 Caddy 环境、校验 Caddy，并调度延迟重载；失败时回滚偏好与
 /// 环境，保证二者一致。
 pub async fn apply_web_settings(web_port: u16, force_https: bool) -> Result<(), WebApplyError> {
-    if validate_web_port(web_port).is_err() {
+    if crate::prefs::validate_web_port(web_port).is_err() {
         return Err(WebApplyError::InvalidPort);
     }
     let old = crate::prefs::global().snapshot();
@@ -876,15 +866,6 @@ IP4.GATEWAY:10.0.0.1\n";
             build_connect_args(&cp("H", "p", Some(""), Some(""), Some(""))),
             empty_opts
         );
-    }
-
-    #[test]
-    fn validate_web_port_range() {
-        assert!(validate_web_port(1024).is_ok());
-        assert!(validate_web_port(8443).is_ok());
-        assert!(validate_web_port(65535).is_ok());
-        assert_eq!(validate_web_port(1023).unwrap_err(), "invalid_web_port");
-        assert_eq!(validate_web_port(0).unwrap_err(), "invalid_web_port");
     }
 
     #[test]

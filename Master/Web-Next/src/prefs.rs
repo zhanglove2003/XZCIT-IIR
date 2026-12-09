@@ -20,6 +20,8 @@ pub const DEFAULT_ROTATION_DEG: u16 = 180;
 /// Default externally-facing Caddy web port; Web-Next itself listens on 8088.
 /// 默认 Caddy 对外服务端口；Web-Next 自身固定监听 8088。
 pub const DEFAULT_WEB_PORT: u16 = 8443;
+pub(crate) const MIN_WEB_PORT: u16 = 1024;
+pub(crate) const INVALID_WEB_PORT: &str = "invalid_web_port";
 /// Default preference file path, overridable via `IIR_PREFS_FILE`.
 /// 默认偏好文件路径，可用 `IIR_PREFS_FILE` 覆盖。
 const DEFAULT_PREFS_FILE: &str = "/opt/iir/shared/state/robot_prefs.json";
@@ -158,12 +160,19 @@ fn validate(prefs: &Prefs) -> Result<(), String> {
     if !matches!(prefs.camera_rotation_deg, 0 | 90 | 180 | 270) {
         return Err("invalid_rotation".to_string());
     }
-    if !(1024..=65535).contains(&prefs.web_port) {
-        return Err("invalid_web_port".to_string());
-    }
+    validate_web_port(prefs.web_port).map_err(str::to_owned)?;
     let url = &prefs.rtsp_publish_url;
     if !url.is_empty() && !url.starts_with("rtsp://") && !url.starts_with("rtsps://") {
         return Err("invalid_rtsp_url".to_string());
+    }
+    Ok(())
+}
+
+/// Validate the externally-facing Caddy port.
+/// 校验 Caddy 对外端口。
+pub(crate) fn validate_web_port(port: u16) -> Result<(), &'static str> {
+    if port < MIN_WEB_PORT {
+        return Err(INVALID_WEB_PORT);
     }
     Ok(())
 }
