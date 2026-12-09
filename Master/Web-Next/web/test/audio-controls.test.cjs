@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
+function fixture({ micFailure, micStatus } = {}) {
   const elements = {};
   const events = {};
   const calls = [];
@@ -45,7 +45,7 @@ function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
       on(name, fn) { (events[name] ||= []).push(fn); } },
     WS: { send(command) { commands.push({ ...command }); return sendOk; } },
     Auth: { require(action) { actions.push(action); return authorized; } },
-    Ui: util, App: { Teleop: { syncPadHint() {} } },
+    Ui: util, App: {},
     Interaction: { create() { return interaction; } },
   } };
   const document = { hidden: false, addEventListener() {} };
@@ -58,17 +58,16 @@ function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
   load('app-audio.js');
   app.Audio.bind();
   app.Audio.bindDevices();
-  if (withStatusRenderer) {
-    load('html.js');
-    load('app-status.js');
-  }
   return {
     element, calls, events, app, ui: window.C50C.Store.state.ui, commands, messages, actions,
     emit(name, frame) { for (const listener of events[name] || []) listener(frame); },
     render(overrides) {
       Object.assign(status.audio, overrides);
-      if (withStatusRenderer) app.Status.renderCtrl();
-      else app.Audio.render(status.audio);
+      app.Audio.renderDevices();
+    },
+    renderSnapshot(snapshot) {
+      window.C50C.Store.state.status = snapshot;
+      app.Audio.renderDevices();
     },
     failSend() { sendOk = false; },
     revokeAuthorization() { authorized = false; },
@@ -182,11 +181,33 @@ test('recording and playback reconcile stale snapshots with matching transitions
 });
 
 test('playback device status follows the detected audio device', () => {
-  const f = fixture({ withStatusRenderer: true });
+  const f = fixture();
   f.render({ speaker: true, mic_usb: false, volume: 79 });
   assert.equal(f.element('sn-spk-st').textContent, '在线');
   f.render({ speaker: false });
   assert.equal(f.element('sn-spk-st').textContent, '未检测到');
+});
+
+test('audio readouts wait for the first status snapshot and handle absent audio telemetry', () => {
+  const f = fixture();
+  const speaker = f.element('sn-spk-st');
+  const mic = f.element('sn-mic-st');
+  const volume = f.element('spk-vol');
+  f.renderSnapshot(null);
+  assert.equal(speaker.textContent, '');
+  assert.equal(mic.textContent, '');
+
+  f.renderSnapshot({ audio: { speaker: true, mic_usb: true, volume: 53 } });
+  assert.equal(speaker.textContent, '在线');
+  assert.equal(mic.textContent, '在线');
+  assert.equal(volume.value, 53);
+  assert.equal(volume.disabled, false);
+
+  f.renderSnapshot({});
+  assert.equal(speaker.textContent, '无数据');
+  assert.equal(mic.textContent, '无数据');
+  assert.equal(f.element('spk-vol-v').textContent, '—');
+  assert.equal(volume.disabled, true);
 });
 
 test('failed recording and playback sends restore controls and report the failure', () => {

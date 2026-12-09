@@ -29,7 +29,7 @@ function fixture() {
     setB: (el, text, tone) => { if (el) { el.textContent = text; el.tone = tone; } },
     led() {}, midEllide: (el, text) => { el.textContent = text; },
   };
-  const App = { Audio: { render() {} }, Teleop: { syncPadHint() {} } };
+  const App = { Teleop: { syncPadHint() {} } };
   const window = { C50C: { Store, Ui: util, App } };
   const document = { querySelector: () => null, querySelectorAll: () => [] };
   const scripts = path.resolve(__dirname, '..', 'js');

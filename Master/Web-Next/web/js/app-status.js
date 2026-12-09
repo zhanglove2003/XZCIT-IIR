@@ -338,9 +338,7 @@
     // 只读与已登录模式下均显示实时相机帧率。
     T($('cam-fps'), st.image_fps > 0 ? num(st.image_fps, 1, ' fps') : '');
 
-    // 传感器设置卡（全部按「状态」行同格式：可重启的看健康/在线性，
-    // 喇叭/矩阵麦克风按 status.audio 看设备在位性，无后台服务不提供重启；
-    // 超声波不再显示米数，距离只在安全门内部生效）
+    // 传感器设置卡：显示各节点在线性及底盘提供的超声波状态与读数。
     var usd = ds.ultrasonic;
     var ultrasonic = ultrasonicDisplay(st.chassis, usd);
     setB($('sn-us-st'), ultrasonic.text, ultrasonic.tone);
@@ -354,7 +352,6 @@
       var v = (st.nodes || {})[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    A.Audio.render(st.audio);
 
     var patrol = st.patrol || {};
     if (patrol.locked && ui.gear !== 0) setGear(0);

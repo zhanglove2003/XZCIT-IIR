@@ -103,7 +103,10 @@
     }
   }
 
-  function render(audio) {
+  function renderDevices() {
+    var status = Store.state.status;
+    if (!status) return;
+    var audio = status.audio;
     var hasAudio = audio && typeof audio === 'object';
     var spkOn = !!(hasAudio && audio.speaker);
     if (hasAudio) {
@@ -324,7 +327,7 @@
 
   A.Audio = {
     bindDevices: bindDevices,
-    render: render,
+    renderDevices: renderDevices,
     startListening: startListening,
     stopAll: stopAll,
     bind: bindInteraction,

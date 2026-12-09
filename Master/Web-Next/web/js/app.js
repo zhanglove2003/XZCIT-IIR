@@ -447,6 +447,7 @@
 
     Scheduler.task(F.STATUS, A.Status.renderOverview);
     Scheduler.task(F.CTRL, A.Status.renderCtrl);
+    Scheduler.task(F.CTRL, A.Audio.renderDevices);
     Scheduler.task(F.CTRL, A.NavMap.renderNavigation);
     Scheduler.task(F.POSE, A.Status.renderPose);
     Scheduler.task(F.CONN, A.Status.renderConn);

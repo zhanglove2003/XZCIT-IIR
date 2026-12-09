@@ -70,7 +70,7 @@ function fixture({ hash = '', search = '', savedGateway = '', respond }) {
       MapView: { init: noop, frame: noop },
     });
     Object.assign(C.App, {
-      Audio: { bind: noop, bindDevices: noop, stopAll: noop, startListening: noop },
+      Audio: { bind: noop, bindDevices: noop, stopAll: noop, startListening: noop, renderDevices() {} },
       Teleop: { bind: noop, releaseAll: noop, syncPadHint: noop },
       NavMap: { bind: noop, watchMap: noop, renderNavigation() {}, renderRoute() {} },
       Status: { watchPose: noop, overviewSkeleton: noop },
@@ -100,6 +100,16 @@ test('the shell schedules navigation status and waypoint draft rendering by thei
     task.render === App.NavMap.renderNavigation || task.render === App.NavMap.renderRoute), [
     { flag: Store.FLAGS.CTRL, render: App.NavMap.renderNavigation },
     { flag: Store.FLAGS.ROUTE, render: App.NavMap.renderRoute },
+  ]);
+});
+
+test('the shell schedules audio readouts directly on the control dirty flag', () => {
+  const f = fixture({ respond: () => new Response(null, { status: 401 }) });
+  f.C.Store.setToken('');
+  f.bootWithSavedToken();
+  const { App, Store } = f.C;
+  assert.deepEqual(f.renderTasks.filter(task => task.render === App.Audio.renderDevices), [
+    { flag: Store.FLAGS.CTRL, render: App.Audio.renderDevices },
   ]);
 });
 
