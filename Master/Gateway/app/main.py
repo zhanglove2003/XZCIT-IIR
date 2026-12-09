@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import threading
 
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -41,8 +42,17 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
     resolved.media_dir.mkdir(parents=True, exist_ok=True)
     history = CaptureHistory(resolved.history_file, resolved.max_history)
     factory = backend_factory or build_backend
-    capture_backend = factory(resolved, history)
+    capture_backend = factory(resolved)
+    capture_lock = threading.Lock()
     manager = WebSocketBroadcast()
+
+    def capture_and_archive(request: CaptureRequest) -> CaptureRecord:
+        # Keep capture and history in the same order, and serialize ROS client use.
+        # 串行使用 ROS 客户端，使抓拍与历史写入顺序一致。
+        with capture_lock:
+            record = capture_backend.capture(request)
+            history.append(record)
+            return record
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -116,7 +126,7 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
         触发一次巡检抓拍并广播产生的告警。
         """
         try:
-            record = await run_in_threadpool(capture_backend.capture, request)
+            record = await run_in_threadpool(capture_and_archive, request)
         except Exception as exc:
             logging.getLogger(__name__).error('Inspection capture failed: %s', exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc

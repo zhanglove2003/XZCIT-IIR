@@ -7,13 +7,11 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-import threading
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from typing import Protocol
 
-from .history import CaptureHistory
 from .models import CaptureRecord, CaptureRequest, DefectView
 from .settings import Settings
 
@@ -26,8 +24,8 @@ class CaptureBackend(Protocol):
     name: str
 
     def capture(self, request: CaptureRequest) -> CaptureRecord:
-        """Execute one capture and return the archived record.
-        执行一次抓拍并返回归档记录。
+        """Execute one capture and return its record.
+        执行一次抓拍并返回记录。
         """
 
     def health(self) -> dict:
@@ -65,9 +63,8 @@ class FakeCaptureBackend:
 
     name = 'fake'
 
-    def __init__(self, settings: Settings, history: CaptureHistory):
+    def __init__(self, settings: Settings):
         self._settings = settings
-        self._history = history
 
     def _write_svg(self, path: Path, annotated: bool, defects: list[DefectView]) -> None:
         """Write a deterministic SVG preview so no imaging dependency is required.
@@ -100,8 +97,8 @@ class FakeCaptureBackend:
         path.write_text(svg, encoding='utf-8')
 
     def capture(self, request: CaptureRequest) -> CaptureRecord:
-        """Generate one synthetic capture and persist its metadata.
-        生成一次合成抓拍并持久化其元数据。
+        """Generate one synthetic capture and its media.
+        生成一次合成抓拍及其媒体。
         """
         capture_id = (
             'mock-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -141,7 +138,6 @@ class FakeCaptureBackend:
             image_path=str(image_path.resolve()),
             annotated_path=str(annotated_path.resolve()),
         )
-        self._history.append(record)
         return record
 
     def health(self) -> dict:
@@ -167,10 +163,8 @@ class RosCaptureBackend:
 
     name = 'ros'
 
-    def __init__(self, settings: Settings, history: CaptureHistory):
+    def __init__(self, settings: Settings):
         self._settings = settings
-        self._history = history
-        self._lock = threading.Lock()
         self._node = None
         self._client = None
         self._service_type = None
@@ -202,53 +196,51 @@ class RosCaptureBackend:
         """Call /inspection/capture and map the response into a record.
         调用 /inspection/capture 并将响应映射为记录。
         """
-        with self._lock:
-            if not self._client.wait_for_service(
-                    timeout_sec=float(self._settings.capture_timeout_s)):
-                raise TimeoutError(
-                    f'ROS capture service unavailable: {self._settings.capture_service}')
-            service_request = self._service_type.Request()
-            service_request.inspection_point = request.inspection_point
-            service_request.source = request.source or 'manual'
-            service_request.archive = bool(request.archive)
-            future = self._client.call_async(service_request)
-            self._rclpy.spin_until_future_complete(
-                self._node, future, timeout_sec=float(self._settings.capture_timeout_s))
-            if not future.done():
-                raise TimeoutError('ROS capture service timed out')
-            response = future.result()
-            if response is None:
-                raise RuntimeError('ROS capture service returned no response')
-            if not response.success:
-                raise RuntimeError(response.message or 'ROS capture failed')
+        if not self._client.wait_for_service(
+                timeout_sec=float(self._settings.capture_timeout_s)):
+            raise TimeoutError(
+                f'ROS capture service unavailable: {self._settings.capture_service}')
+        service_request = self._service_type.Request()
+        service_request.inspection_point = request.inspection_point
+        service_request.source = request.source or 'manual'
+        service_request.archive = bool(request.archive)
+        future = self._client.call_async(service_request)
+        self._rclpy.spin_until_future_complete(
+            self._node, future, timeout_sec=float(self._settings.capture_timeout_s))
+        if not future.done():
+            raise TimeoutError('ROS capture service timed out')
+        response = future.result()
+        if response is None:
+            raise RuntimeError('ROS capture service returned no response')
+        if not response.success:
+            raise RuntimeError(response.message or 'ROS capture failed')
 
-            result = {}
-            try:
-                result = json.loads(response.result_json or '{}')
-            except json.JSONDecodeError:
-                logging.getLogger(__name__).warning(
-                    'Invalid result_json from inspection service; using typed fields')
-            defects = [DefectView(**item) for item in result.get('defects', [])]
-            summary = dict(result.get('summary', {}))
-            record = CaptureRecord(
-                capture_id=str(response.capture_id),
-                created_at=str(result.get('created_at', _utc_now_iso())),
-                inspection_point=str(result.get(
-                    'inspection_point', request.inspection_point)),
-                source=str(result.get('source', request.source or 'manual')),
-                backend=str(result.get('backend', 'rknn')),
-                image_url=_media_url(response.image_path),
-                annotated_url=_media_url(response.annotated_path),
-                defects=defects,
-                defect_count=int(summary.get('defect_count', len(defects))),
-                severity=str(summary.get('severity', 'none')),
-                summary=summary,
-                inference_ms=float(result.get('inference_ms', 0.0)),
-                image_path=str(response.image_path),
-                annotated_path=str(response.annotated_path),
-            )
-            self._history.append(record)
-            return record
+        result = {}
+        try:
+            result = json.loads(response.result_json or '{}')
+        except json.JSONDecodeError:
+            logging.getLogger(__name__).warning(
+                'Invalid result_json from inspection service; using typed fields')
+        defects = [DefectView(**item) for item in result.get('defects', [])]
+        summary = dict(result.get('summary', {}))
+        record = CaptureRecord(
+            capture_id=str(response.capture_id),
+            created_at=str(result.get('created_at', _utc_now_iso())),
+            inspection_point=str(result.get(
+                'inspection_point', request.inspection_point)),
+            source=str(result.get('source', request.source or 'manual')),
+            backend=str(result.get('backend', 'rknn')),
+            image_url=_media_url(response.image_path),
+            annotated_url=_media_url(response.annotated_path),
+            defects=defects,
+            defect_count=int(summary.get('defect_count', len(defects))),
+            severity=str(summary.get('severity', 'none')),
+            summary=summary,
+            inference_ms=float(result.get('inference_ms', 0.0)),
+            image_path=str(response.image_path),
+            annotated_path=str(response.annotated_path),
+        )
+        return record
 
     def health(self) -> dict:
         """Report whether the ROS capture service is currently discoverable.
@@ -275,21 +267,21 @@ class RosCaptureBackend:
             self._rclpy.shutdown()
 
 
-def build_backend(settings: Settings, history: CaptureHistory) -> CaptureBackend:
+def build_backend(settings: Settings) -> CaptureBackend:
     """Build the configured backend, falling back to synthetic data in auto mode.
     构建配置指定的后端；auto 模式下回退到合成数据。
     """
     kind = (settings.backend or 'auto').strip().lower()
     if kind == 'fake':
-        return FakeCaptureBackend(settings, history)
+        return FakeCaptureBackend(settings)
     if kind == 'ros':
-        return RosCaptureBackend(settings, history)
+        return RosCaptureBackend(settings)
     if kind != 'auto':
         raise ValueError(f'Unsupported gateway backend: {settings.backend!r}')
     try:
-        return RosCaptureBackend(settings, history)
+        return RosCaptureBackend(settings)
     except Exception as exc:  # Keep the demo chain alive when ROS is absent.
         # ROS 缺失时保持演示链路可用。
         logging.getLogger(__name__).warning(
             'ROS capture backend unavailable (%s); using synthetic captures', exc)
-        return FakeCaptureBackend(settings, history)
+        return FakeCaptureBackend(settings)

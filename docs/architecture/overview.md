@@ -43,7 +43,7 @@ flowchart LR
 |---|---|---|
 | 底盘会话、安全门控、执行输出与采样 | 固件 `App/protocol/`、`App/safety/`、`App/tasks/` 与对应 BSP | UART 帧经 `c50c_uart3` 解码发布。上位机运动仲裁/避障与 MCU 最终执行门控属于不同故障域。 |
 | 串口命令仲裁、里程计、导航和电量 | `c50c_uart3` 持有会话与命令来路，`c50c_odom` 提供里程计模型，Nav2/EKF 提供导航定位，`nav_relay.py` 发布导航心跳 | Gateway 与 Web Bridge 是订阅者。OTA 消费 Gateway 的设备与版本快照，生产与消费两端共用 `iir_common/ota_telemetry.py` 的时效规则。 |
-| 巡检记录与文件 | Gateway `history.py` 管理 JSONL 与有界内存集合，抓拍后端和视觉服务写媒体 | 浏览器和 Android 通过接口读取。 |
+| 巡检记录与文件 | Gateway `main.py` 编排抓拍并提交记录，`history.py` 管理 JSONL 与有界内存集合，抓拍后端和视觉服务写媒体 | 归档成功后广播告警。浏览器和 Android 通过接口读取。 |
 | OTA 应用任务与已激活版本 | OTA `main.py` 的 `OtaState` 管理进程内作业，`backends.py` 管理主机和模型的版本目录、`current`/`previous` 链接与回滚 | Web 和 Android 显示远端进度，Android `OtaCoordinator` 另持有手机中转任务。 |
 | Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。`media.rs` 接收两种模式发布的图像、扫描、栅格和位姿，读方获取独立快照。浏览器 `store.js` 持显示层快照，`ws.js` 持媒体连接与重试，`app-status.js` 持相机预览、状态展示和日志筛选。遥控与地图各自持有按键、心跳和地图显示缓存。 |
 | Web 音频状态 | `audio.rs` 判断 ALSA 设备在位性，`speaker.rs` 持音量缓存，`mic.rs` 持录音与播放状态 | `ros/status.rs` 持最后一次成功的设备与音量样本，叠加实时麦克风状态并输出 `status.audio`。 |

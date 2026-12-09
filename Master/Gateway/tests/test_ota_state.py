@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from Gateway.app.ota_state import StateCollector
 from Gateway.app.main import create_app
 from Gateway.app.settings import Settings
-from Gateway.app.backends import FakeCaptureBackend
 
 
 def test_collector_rejects_missing_and_stale_sources():
@@ -31,7 +30,7 @@ def test_complete_state_and_loopback_only(tmp_path):
     collector.update('nav_heartbeat', {'nav_heartbeat_active': False}, now)
     assert collector.snapshot()['fw_version_timestamp'] == now
     settings = Settings(backend='fake', media_dir=tmp_path / 'media', history_file=tmp_path / 'history')
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h), ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         assert client.get('/internal/ota/state').status_code == 200
     with TestClient(app, client=('192.0.2.1', 1234)) as client:
@@ -152,8 +151,7 @@ def test_stale_battery_source_returns_503_from_state_endpoint(tmp_path):
     collector.update('nav_heartbeat', {'nav_heartbeat_active': False}, now)
     settings = Settings(backend='fake', media_dir=tmp_path / 'media',
                         history_file=tmp_path / 'history')
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h),
-                     ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         assert client.get('/internal/ota/state').status_code == 503
 
@@ -168,8 +166,7 @@ def test_missing_battery_source_returns_503_from_state_endpoint(tmp_path):
     collector.update('nav_heartbeat', {'nav_heartbeat_active': False}, now)
     settings = Settings(backend='fake', media_dir=tmp_path / 'media',
                         history_file=tmp_path / 'history')
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h),
-                     ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         assert client.get('/internal/ota/state').status_code == 503
 
@@ -269,8 +266,7 @@ def test_default_requires_charging_status_returns_503_when_missing(tmp_path):
     assert collector.snapshot() is None
     settings = Settings(backend='fake', media_dir=tmp_path / 'media',
                         history_file=tmp_path / 'history')
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h),
-                     ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         assert client.get('/internal/ota/state').status_code == 503
 
@@ -290,8 +286,7 @@ def test_optional_charging_mode_uses_firmware_allow_recharge(tmp_path, allow_val
     settings = Settings(backend='fake', media_dir=tmp_path / 'media',
                         history_file=tmp_path / 'history',
                         require_charging_status=False)
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h),
-                     ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         resp = client.get('/internal/ota/state')
         assert resp.status_code == 200
@@ -318,8 +313,7 @@ def test_optional_charging_mode_requires_valid_allow_recharge(tmp_path):
     settings = Settings(backend='fake', media_dir=tmp_path / 'media',
                         history_file=tmp_path / 'history',
                         require_charging_status=False)
-    app = create_app(settings, backend_factory=lambda s, h: FakeCaptureBackend(s, h),
-                     ota_state_factory=lambda: collector)
+    app = create_app(settings, ota_state_factory=lambda: collector)
     with TestClient(app, client=('127.0.0.1', 1234)) as client:
         assert client.get('/internal/ota/state').status_code == 503
 
