@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -63,6 +66,17 @@ def _valid_cfg(**overrides):
     cfg = {'token': _GOOD_TOKEN, 'ssid': 'IIR-AP', 'password': _SECRET}
     cfg.update(overrides)
     return cfg
+
+
+def test_daemon_imports_without_http_dependencies():
+    service = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, '-I', '-S', '-B', '-c',
+         'import sys; sys.path[:0] = sys.argv[1:]; import app.__main__',
+         str(service), str(service.parent)],
+        cwd=service, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_verify_token_accepts_matching_token(monkeypatch):

@@ -22,7 +22,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 
-from iir_common.auth import verify_admin_bearer
+from iir_common.http_auth import verify_admin_bearer
 from iir_common.websocket import WebSocketBroadcast
 
 from .runtime import build_backends, build_version_verifier, VersionVerificationError

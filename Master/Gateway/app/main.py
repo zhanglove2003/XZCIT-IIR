@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from iir_common.auth import verify_admin_bearer
+from iir_common.http_auth import verify_admin_bearer
 from iir_common.websocket import WebSocketBroadcast
 
 from .backends import build_backend
