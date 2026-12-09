@@ -13,9 +13,7 @@
   var pressed = [];
   var hbTimer = 0;
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function toast(m, k) { return A.util.toast(m, k); }
+  var { $, T, toast } = C.Ui;
 
   /* 手动控制：WASD + 方向键 = 同一批机械方向键（键码拆一套，方向共用） */
   var DIR_BTN = { fwd: null, left: null, right: null, rev: null };

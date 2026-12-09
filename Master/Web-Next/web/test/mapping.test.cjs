@@ -20,9 +20,9 @@ function fixture(responses) {
   }
   const window = { C50C: { Auth: {
     require() { return true; }, onUnauthorized(message) { unauthorized.push(message); },
-  }, App: {
-    util: { $: element, T(el, text) { el.textContent = text; },
-      toast(text) { messages.push(text); } },
+  }, Ui: {
+    $: element, T(el, text) { el.textContent = text; },
+    toast(text) { messages.push(text); },
   } } };
   function fetch(url, opts) {
     requests.push({ url, method: opts.method, auth: new Headers(opts.headers).get('Authorization') });

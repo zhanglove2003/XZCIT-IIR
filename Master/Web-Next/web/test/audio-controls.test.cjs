@@ -45,7 +45,7 @@ function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
       on(name, fn) { (events[name] ||= []).push(fn); } },
     WS: { send(command) { commands.push({ ...command }); return sendOk; } },
     Auth: { require(action) { actions.push(action); return authorized; } },
-    App: { util, Teleop: { syncPadHint() {} } },
+    Ui: util, App: { Teleop: { syncPadHint() {} } },
     Interaction: { create() { return interaction; } },
   } };
   const document = { hidden: false, addEventListener() {} };

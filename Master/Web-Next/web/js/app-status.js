@@ -11,13 +11,7 @@
   var escapeHtml = C.escapeHtml;
   var ui = Store.state.ui;
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function num(v, d, u) { return A.util.num(v, d, u); }
-  function led(el, st) { return A.util.led(el, st); }
-  function setB(el, t, q) { return A.util.setB(el, t, q); }
-  function midEllide(el, t) { return A.util.midEllide(el, t); }
-  function toast(m, k) { return A.util.toast(m, k); }
+  var { $, T, num, led, setB, midEllide, toast } = C.Ui;
   /* cross-domain forwarders. */
   function setGear(v) { return A.Teleop.setGear(v); }
   function syncPadHint() { return A.Teleop.syncPadHint(); }

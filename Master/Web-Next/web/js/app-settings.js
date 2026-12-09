@@ -9,8 +9,7 @@
   var A = C.App = C.App || {};
   var Store = C.Store;
 
-  function $(id) { return A.util.$(id); }
-  function toast(m, k) { return A.util.toast(m, k); }
+  var { $, toast } = C.Ui;
 
   /* ================= 鉴权与请求 ================= */
 

@@ -45,10 +45,10 @@ function fixture({ loadNavFirst = false } = {}) {
       return { ok: true, json: async () => ({ prefs: { camera_rotation_deg: 90 } }) };
     },
   };
-  const App = { util: { $: element, T() {},
-    toast: (...args) => toasts.push(args) } };
+  const App = {};
+  const Ui = { $: element, toast: (...args) => toasts.push(args) };
   const context = vm.createContext({
-    window: { C50C: { Store, App, Auth: { require: () => true } }, addEventListener() {} },
+    window: { C50C: { Store, Ui, App, Auth: { require: () => true } }, addEventListener() {} },
     document: { getElementById: element, readyState: 'loading', querySelectorAll: () => [], addEventListener() {},
       createElement: () => ({ click() { downloads.push(this); } }) },
     Image: class { constructor() { image = this; } },

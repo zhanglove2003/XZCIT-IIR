@@ -17,10 +17,7 @@
   var interaction = null;
   var microphoneMuted = null;
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function setB(el, text, q) { return A.util.setB(el, text, q); }
-  function toast(m, k) { return A.util.toast(m, k); }
+  var { $, T, setB, toast } = C.Ui;
 
   /* ================= 音量条 ================= */
 

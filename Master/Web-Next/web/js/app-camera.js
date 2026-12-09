@@ -30,9 +30,9 @@
   }
 
   function captureSnapshot() {
-    if (!camImg.src || !camImg.complete || !camImg.naturalWidth) { A.util.toast('暂无相机帧', 'bad'); return; }
+    if (!camImg.src || !camImg.complete || !camImg.naturalWidth) { C.Ui.toast('暂无相机帧', 'bad'); return; }
     document.getElementById('cam').toBlob(function (blob) {
-      if (!blob) { A.util.toast('截图失败', 'bad'); return; }
+      if (!blob) { C.Ui.toast('截图失败', 'bad'); return; }
       var a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'c50c-' + Date.now() + '.png';

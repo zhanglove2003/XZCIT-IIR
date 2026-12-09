@@ -15,11 +15,8 @@
   var mapStaleWas = null;
   var mapAgeShown = -1;
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function toast(m, k) { return A.util.toast(m, k); }
-  function ui_confirm(el, t, ok) { return A.util.ui_confirm(el, t, ok); }
-  /* cross-domain forwarders (resolved at call time after app.js loads A.util). */
+  var { $, T, toast, ui_confirm } = C.Ui;
+  /* Cross-domain calls are resolved when handled. */
   function isManualLocked() { return A.Teleop.isManualLocked(); }
   function navStateText(s) { return A.Status.navStateText(s); }
 

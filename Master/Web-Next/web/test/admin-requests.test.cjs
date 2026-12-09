@@ -27,11 +27,12 @@ function fixture({ search = '', savedGateway = '', respond }) {
       require: action => { actions.push(action); return C.Store.state.ui.authed; },
       onUnauthorized: message => unauthorized.push(message),
     },
-    App: { util: {
+    App: {},
+    Ui: {
       $: element,
       T: (el, text) => { el.textContent = text; },
       toast() {},
-    } },
+    },
   };
   const document = {
     readyState: 'loading', body: element('body'), getElementById: element,
@@ -75,7 +76,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
     });
     const homepage = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
     const scripts = [...homepage.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
-    for (const script of scripts.filter(name => ['app-settings.js', 'app.js'].includes(name))) {
+    for (const script of scripts.filter(name => ['ui.js', 'app-settings.js', 'app.js'].includes(name))) {
       load(script);
     }
     document.readyState = 'interactive';

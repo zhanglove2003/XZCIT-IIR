@@ -117,7 +117,7 @@ function fixture({ saved, dark = false, storageBlocked = false, hidden = false }
   return {
     themeMeta, media, storage, paint, textures, decodes, pendingTransitions,
     boot() {
-      for (const script of ['canvas-radar.js', 'canvas-map.js', 'app.js']) {
+      for (const script of ['ui.js', 'canvas-radar.js', 'canvas-map.js', 'app.js']) {
         const filename = path.join(web, 'js', script);
         vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
       }
