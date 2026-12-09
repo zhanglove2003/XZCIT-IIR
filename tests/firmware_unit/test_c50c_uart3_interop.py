@@ -44,7 +44,7 @@ def run_cli(cli_path: str, *args: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def test_firmware_to_ros_session(cli_path: str) -> None:
+def _check_firmware_to_ros_session(cli_path: str) -> None:
     """Verify C-encoded session frames decode cleanly via c50c_uart3.parse_session_frame.
     验证 C 端编码的会话通告帧可被 c50c_uart3.parse_session_frame 精确解码。
     """
@@ -56,7 +56,7 @@ def test_firmware_to_ros_session(cli_path: str) -> None:
     assert parsed_id == session_id, f"expected {session_id:#x}, got {parsed_id!r}"
 
 
-def test_firmware_to_ros_status(cli_path: str) -> None:
+def _check_firmware_to_ros_status(cli_path: str) -> None:
     """Verify C-encoded 50-byte status frames decode cleanly via StatusFrameParser.
     验证 C 端编码的 50 字节遥测帧可被 StatusFrameParser 精确解码且各字段一致。
     """
@@ -107,7 +107,7 @@ def test_firmware_to_ros_status(cli_path: str) -> None:
     assert f2.ultrasonic_front_mm == 0xFFFF
 
 
-def test_ros_to_firmware_v3_and_baseline(cli_path: str) -> None:
+def _check_ros_to_firmware_v3_and_baseline(cli_path: str) -> None:
     """Verify c50c_uart3-encoded ack/speed frames decode and gate properly in C RxContext.
     验证 c50c_uart3 编码的会话确认帧、v3 速度帧与基线速度帧在 C 端解析与门控一致。
     """
@@ -142,7 +142,7 @@ def test_ros_to_firmware_v3_and_baseline(cli_path: str) -> None:
     assert base_events[0].startswith("SPEED_CMD seq=0 vx=1.200000 vy=0.000000 vz=-0.350000")
 
 
-def test_wp2_ext_status_and_control_interop(cli_path: str) -> None:
+def _check_wp2_ext_status_and_control_interop(cli_path: str) -> None:
     """Verify WP2 extended telemetry and service commands match byte-for-byte with C firmware.
     验证 WP2 扩展遥测帧（0x7C..0x7E）及回充/SOS/声光指令与 C 固件逐字节完全一致。
     """
@@ -184,10 +184,10 @@ def main() -> int:
         return 2
 
     cli_path = sys.argv[1]
-    test_firmware_to_ros_session(cli_path)
-    test_firmware_to_ros_status(cli_path)
-    test_ros_to_firmware_v3_and_baseline(cli_path)
-    test_wp2_ext_status_and_control_interop(cli_path)
+    _check_firmware_to_ros_session(cli_path)
+    _check_firmware_to_ros_status(cli_path)
+    _check_ros_to_firmware_v3_and_baseline(cli_path)
+    _check_wp2_ext_status_and_control_interop(cli_path)
     print("test_c50c_uart3_interop: ALL PASSED")
     return 0
 
