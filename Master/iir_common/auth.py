@@ -1,5 +1,5 @@
-"""Shared admin token configuration and Bearer matching.
-共享的管理员令牌配置与 Bearer 校验。
+"""Shared admin token configuration and matching.
+共享的管理员令牌配置与校验。
 """
 
 from __future__ import annotations
@@ -26,17 +26,22 @@ def admin_token_from_env() -> str:
     )
 
 
-def bearer_matches(authorization: str | None, expected: str) -> bool:
-    """Constant-time check that ``Authorization`` is a matching Bearer token.
-
-    Returns ``False`` (and therefore fails closed) when the expected token is
-    empty, the header is missing, or the scheme prefix is absent.
-    常量时间校验 ``Authorization`` 是否为匹配的 Bearer 令牌。当期望令牌为空、
-    头缺失或缺少方案前缀时返回 ``False``（即失败关闭）。
+def admin_token_matches(candidate: object, expected: str) -> bool:
+    """Compare nonempty admin tokens as UTF-8 bytes, failing closed on invalid inputs.
+    按 UTF-8 字节比较非空管理员令牌，输入无效时拒绝。
     """
-    if not expected or not authorization or not authorization.startswith(_BEARER_PREFIX):
+    if not expected or not isinstance(candidate, str) or not candidate:
         return False
-    return secrets.compare_digest(
-        authorization[len(_BEARER_PREFIX):].encode(),
-        expected.encode(),
-    )
+    try:
+        return secrets.compare_digest(candidate.encode('utf-8'), expected.encode('utf-8'))
+    except UnicodeEncodeError:
+        return False
+
+
+def bearer_matches(authorization: str | None, expected: str) -> bool:
+    """Extract an HTTP Bearer credential and apply the shared token check.
+    提取 HTTP Bearer 凭据并使用通用令牌校验。
+    """
+    if authorization is None or not authorization.startswith(_BEARER_PREFIX):
+        return False
+    return admin_token_matches(authorization[len(_BEARER_PREFIX):], expected)

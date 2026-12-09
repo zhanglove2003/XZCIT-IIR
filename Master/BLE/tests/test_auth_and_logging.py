@@ -84,6 +84,13 @@ def test_verify_token_accepts_matching_token(monkeypatch):
     assert verify_token(_GOOD_TOKEN) is True
 
 
+def test_verify_token_compares_utf8_bytes_without_normalizing(monkeypatch):
+    monkeypatch.setenv('IIR_ADMIN_TOKEN', '令牌é')
+    assert verify_token('令牌é') is True
+    assert verify_token('令牌e\u0301') is False
+    assert verify_token('令牌é ') is False
+
+
 def test_verify_token_rejects_mismatch(monkeypatch):
     monkeypatch.setenv('IIR_ADMIN_TOKEN', _GOOD_TOKEN)
     assert verify_token('wrong-token') is False

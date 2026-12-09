@@ -49,7 +49,7 @@ flowchart LR
 | Web 音频状态 | `audio.rs` 判断 ALSA 设备在位性，`speaker.rs` 持音量缓存，`mic.rs` 持录音与播放状态 | `ros/status.rs` 持最后一次成功的设备与音量样本，叠加实时麦克风状态并输出 `status.audio`。 |
 | 现场运行配置和用户设置 | systemd 读取 `wp5.env`；`prefs.rs` 写入 `robot_prefs.json`，`netcfg.rs` 协调 Web 设置与 Caddy 环境 | 相机桥与 BLE 通过 `iir_common/robot_preferences.py` 从磁盘读取偏好。有效记录由写入端、磁盘读取端和 HTTP 客户端共用[契约样例](../../Master/Web-Next/deploy/fixtures/robot-prefs/)。`ensure-site-env.sh` 补齐特定现场变量。浏览器主题与展示偏好在本机存储。 |
 | 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，`wifi.py` 处理配置、扫描和网络观测，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | GATT 与 `Provisioner` 使用同一个 IPv4 查询。Android Home、Settings、Control 的 ViewModel 持页面状态。 |
-| 鉴权和可观测性 | `iir_common/auth.py` 读取管理员令牌并校验 Bearer，`http_auth.py` 将失败映射为 HTTP 401。Web-Next 自行实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |
+| 鉴权和可观测性 | `iir_common/auth.py` 管理 Python 管理员令牌的配置来源和字节比较，`http_auth.py` 将 Bearer 失败映射为 HTTP 401。Web-Next 实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |
 
 ## 发布和部署的数据契约
 

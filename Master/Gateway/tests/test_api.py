@@ -76,6 +76,17 @@ def test_capture_requires_valid_admin_token(client):
     assert client.get('/api/inspection/history').status_code == 200
 
 
+def test_capture_rejects_unencodable_configured_admin_token(tmp_path):
+    settings = Settings(backend='fake', media_dir=tmp_path, admin_token='broken\udcff')
+    app = create_app(settings, ota_state_factory=StateCollector)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post('/api/inspection/capture', json={}, headers=AUTH_HEADERS)
+        assert response.status_code == 401
+        assert response.json() == {'detail': 'ADMIN_AUTH_REQUIRED'}
+        assert response.headers['WWW-Authenticate'] == 'Bearer'
+        assert client.get('/api/inspection/history').json() == {'items': [], 'count': 0}
+
+
 def test_capture_media_alias_serves_caddy_prefix(client):
     """Serve archived media through the Caddy /captures/* compatibility prefix.
     通过 Caddy /captures/* 兼容前缀提供归档媒体。

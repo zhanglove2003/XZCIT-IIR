@@ -327,3 +327,7 @@ Gateway、OTA 和 BLE 保留各自的 systemd 启动入口。入口指定 Python
 ## 082 · BLE 协议模块定义广播和分片默认值
 
 `Master/BLE/app/protocol.py` 定义协议版本、默认分片上限、广播名前缀和字节限制。`Settings` 读取仍受支持的上限与前缀覆盖，GATT 负责传入配置和发送状态。删除从未影响配网或 GATT 的 `IIR_BLE_PROTO_VER` 和 `IIR_BLE_BAND` 读取，以及相应模板和登记项。旧站点配置中的这两行可原样保留，整机热点仍由部署脚本独立配置。
+
+## 083 · Python 管理员令牌共用原始字节比较
+
+`iir_common.auth` 按 UTF-8 字节做常量时间令牌比较，拒绝空值和不可编码的输入。BLE 提供 GATT 中的原始令牌，HTTP 入口先剥除原有 `Bearer ` 前缀，均按原样比较候选值。`http_auth.py` 继续映射各 HTTP 接口的 401 响应。OTA 的 Web 口令哈希保留原来的独立凭据校验。
