@@ -342,6 +342,59 @@ def test_r4_service_allows_its_own_imports_and_shared_modules(tmp_path: Path) ->
     _assert_clean(run_gate(root))
 
 
+def test_r4_reports_static_import_cycle_with_files_and_lines(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/OTA/app/config.py', '\nfrom OTA.app.nested import worker\n')
+    inject(root, 'Master/OTA/app/nested/worker.py', 'from ..runner import run\n')
+    inject(root, 'Master/OTA/app/runner.py', 'import Master.OTA.app.config as config\n')
+
+    result = run_gate(root)
+    _assert_hit(result, 'R4')
+    assert 'static Python import cycle' in result.stdout
+    for location in ['config.py:2', 'nested/worker.py:1', 'runner.py:1']:
+        assert f'Master/OTA/app/{location}' in result.stdout
+
+
+def test_r4_reports_cycle_through_explicit_package_import(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/iir_common/__init__.py', 'from .auth import check\n')
+    inject(root, 'Master/iir_common/auth.py', 'from iir_common import auth_mode\n')
+
+    result = run_gate(root)
+    _assert_hit(result, 'R4')
+    assert 'static Python import cycle' in result.stdout
+    assert 'Master/iir_common/__init__.py:1' in result.stdout
+    assert 'Master/iir_common/auth.py:1' in result.stdout
+
+
+def test_r4_reports_cycle_through_intermediate_package_initializer(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/iir_common/__init__.py', '')
+    inject(root, 'Master/iir_common/bootstrap.py',
+           'from iir_common.plugins import worker\nDEFAULT = 1\n')
+    inject(root, 'Master/iir_common/plugins/__init__.py', 'from ..bootstrap import DEFAULT\n')
+    inject(root, 'Master/iir_common/plugins/worker.py', '')
+
+    result = run_gate(root)
+    _assert_hit(result, 'R4')
+    assert 'static Python import cycle' in result.stdout
+    assert 'Master/iir_common/bootstrap.py:1' in result.stdout
+    assert 'Master/iir_common/plugins/__init__.py:1' in result.stdout
+
+
+def test_r4_allows_acyclic_package_reexports_and_excludes_service_tests(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/Gateway/app/__init__.py', 'from . import history\n')
+    inject(root, 'Master/Gateway/app/history.py', 'from .models import CaptureRecord\n')
+    inject(root, 'Master/Gateway/app/models.py', 'from iir_common import auth\n')
+    inject(root, 'Master/iir_common/__init__.py', 'from .auth import verify\n')
+    inject(root, 'Master/iir_common/auth.py', '"""Example: import Gateway.app.history."""\n')
+    inject(root, 'Master/Gateway/tests/helpers.py', 'from . import fixtures\n')
+    inject(root, 'Master/Gateway/tests/fixtures.py', 'from . import helpers\n')
+
+    _assert_clean(run_gate(root))
+
+
 def test_r4_iir_common_reports_syntax_errors(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'Master/iir_common/a.py', '\nfrom Gateway import (\n')

@@ -16,6 +16,7 @@ Rules / 规则:
       scripts and the interaction ASR adapter keep their output contracts.
   R4  Module boundary + size ratchet: production Python services are independent;
       iir_common must not import Gateway/OTA/BLE; no unqualified app imports;
+      explicit static imports among these Python modules must be acyclic;
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
@@ -46,6 +47,7 @@ import subprocess
 import sys
 import tokenize
 from dataclasses import dataclass, field
+from graphlib import CycleError, TopologicalSorter
 from io import StringIO
 from pathlib import Path
 
@@ -484,25 +486,21 @@ def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
 _SERVICE_PACKAGES = frozenset({"Gateway", "OTA", "BLE"})
 
 
-def _service_imports(tree: ast.AST, package: tuple[str, ...]):
-    """Yield statically imported service modules and their statement lines.
-    返回静态导入的服务模块及其语句行号。
+def _python_imports(tree: ast.AST, package: tuple[str, ...]):
+    """Yield the line, module and optional member of each static import.
+    返回每个静态导入的行号、模块和可选成员。
     """
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            modules = [tuple(alias.name.split(".")) for alias in node.names]
+            for alias in node.names:
+                yield node.lineno, tuple(alias.name.split(".")), ""
         elif isinstance(node, ast.ImportFrom):
-            prefix = package[:len(package) - node.level + 1] if node.level else ()
             if node.level > len(package):
                 continue
+            prefix = package[:len(package) - node.level + 1] if node.level else ()
             module = prefix + (tuple(node.module.split(".")) if node.module else ())
-            modules = [module + (alias.name,) for alias in node.names]
-        else:
-            continue
-        for module in modules:
-            scope = module[1:] if module[0] == "Master" else module
-            if scope and (scope[0] in _SERVICE_PACKAGES or module[0] == "app"):
-                yield node.lineno, scope[0]
+            for alias in node.names:
+                yield node.lineno, module, alias.name
 
 
 def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
@@ -510,15 +508,21 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
     res.checked = 1
     # Services use shared code and communicate across their wire contracts.
     # 服务依赖共享代码，并通过对外协议互通。
+    sources: dict[tuple[str, ...], str] = {}
     for rel in ctx.files:
         parts = rel.split("/")
         if len(parts) < 3 or parts[0] != "Master" or not rel.endswith(".py"):
             continue
         owner = parts[1]
-        shared = owner == "iir_common"
-        service_source = owner in _SERVICE_PACKAGES and not _is_test_file(rel)
-        if not (shared or service_source):
-            continue
+        if owner == "iir_common" or (owner in _SERVICE_PACKAGES and not _is_test_file(rel)):
+            module = tuple(parts[1:-1])
+            if parts[-1] != "__init__.py":
+                module += (parts[-1].removesuffix(".py"),)
+            sources[module] = rel
+
+    dependencies: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
+    for module, rel in sources.items():
+        owner = module[0]
         text = ctx.read_text(rel)
         if text is None:
             res.errors.append(RuleError("R4", f"cannot read {rel}"))
@@ -528,17 +532,48 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
         except SyntaxError as exc:
             res.errors.append(RuleError("R4", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
             continue
-        package = tuple(parts[:-1])
-        for lineno, service in sorted(set(_service_imports(tree, package))):
+        imports: set[tuple[int, str]] = set()
+        edges: dict[tuple[str, ...], int] = {}
+        package = tuple(rel.split("/")[:-1])
+        for lineno, imported, member in _python_imports(tree, package):
+            base = imported[1:] if imported[:1] == ("Master",) else imported
+            candidate = base + (member,) if member else base
+            if candidate and (candidate[0] != "app" or imported[:1] != ("Master",)):
+                imports.add((lineno, candidate[0]))
+            # Prefer a known submodule in `from package import submodule`.
+            # 对 from package import submodule 优先解析已知子模块。
+            target = candidate if candidate in sources else base
+            if target in sources:
+                edges.setdefault(target, lineno)
+                for depth in range(1, len(target)):
+                    parent = target[:depth]
+                    # The importer's own package hierarchy is already entered.
+                    # 发起导入的模块所在包层级已经开始初始化。
+                    if parent != module[:depth] and sources.get(parent, "").endswith("/__init__.py"):
+                        edges.setdefault(parent, lineno)
+        dependencies[module] = edges
+        for lineno, service in sorted(imports):
             if service == "app":
                 res.violations.append(Violation(
                     "R4", rel, lineno,
                     "unqualified service import app (use a relative or service-qualified import)",
                 ))
-            elif shared:
+            elif owner == "iir_common" and service in _SERVICE_PACKAGES:
                 res.violations.append(Violation("R4", rel, lineno, f"reverse dependency on {service}"))
-            elif service != owner:
+            elif service in _SERVICE_PACKAGES and service != owner:
                 res.violations.append(Violation("R4", rel, lineno, f"cross-service dependency on {service}"))
+
+    try:
+        TopologicalSorter(dependencies).prepare()
+    except CycleError as exc:
+        # graphlib lists prerequisites first, so reverse the cycle to follow imports.
+        # graphlib 将前置依赖排在前面，反向后按照源码导入顺序呈现。
+        cycle = exc.args[1][::-1]
+        locations = [f"{sources[src]}:{dependencies[src][dst]}" for src, dst in zip(cycle, cycle[1:])]
+        res.violations.append(Violation(
+            "R4", sources[cycle[0]], dependencies[cycle[0]][cycle[1]],
+            "static Python import cycle: " + " -> ".join([*locations, sources[cycle[0]]]),
+        ))
     # Size ratchet: ros/*.rs (exclude tests.rs) and web/js/*.js.
     for rel in ctx.files:
         if re.match(r"^Master/Web-Next/src/ros/[^/]+\.rs$", rel):
