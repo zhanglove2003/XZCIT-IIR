@@ -435,3 +435,7 @@ CI 的 Clippy、测试和交叉构建，以及发布、装机、Fleet 打包和 
 ## 109 · 仓库级 pytest 由一个 CI 作业收集
 
 `encoding-check` 安装 pytest 和 PyYAML，从 `tests` 目录收集仓库级测试。新增测试随目录收集自动进入门禁。`tests/firmware_unit` 由固件作业通过 CTest 运行，其中跨语言用例需要 CMake 构建的 `proto_bridge_cli`。Gateway 与部署作业执行各自的应用和部署测试。
+
+## 110 · 服务与离线部署测试按目录收集
+
+`gateway-and-deploy-test` 用一个 UTF-8 pytest 进程收集 Gateway、OTA、BLE 和 `deploy/test` 中的离线测试。`test_caddy_dual.py` 由提供 Caddy 二进制和 TLS 材料的专用作业执行。Fleet MCP 使用独立虚拟环境，电量与 Nav2 心跳用例继续使用原有 Python 模块路径。测试以实际工作流为准，验证目录收集和 Caddy 入口。

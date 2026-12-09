@@ -78,6 +78,22 @@ def test_repository_checks_discover_repository_tests_in_a_single_job():
         assert 'tests/test_ci_gate.py' not in step.get('run', '')
 
 
+def test_deployment_job_discovers_offline_tests_and_keeps_caddy_in_its_own_job():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))['jobs']
+    steps = jobs['gateway-and-deploy-test']['steps']
+    run = next(step['run'] for step in steps if step.get('name') == 'Run Python service and deployment tests')
+    args = shlex.split(run.replace('\\\n', ' '))
+    assert args[:5] == ['python', '-X', 'utf8', '-m', 'pytest']
+    assert set(args[5:]) == {
+        'Master/Gateway/tests', 'Master/OTA/tests', 'Master/BLE/tests', 'deploy/test',
+        '--ignore=deploy/test/test_caddy_dual.py', '-q',
+    }
+    caddy = next(step['run'] for step in jobs['caddy-validate']['steps']
+                 if step.get('name') == 'Test HTTP and HTTPS routing')
+    assert 'CADDY_BIN=' in caddy
+    assert 'python3 deploy/test/test_caddy_dual.py' in caddy
+
+
 @pytest.mark.parametrize('workflow_name,job,steps', [
     ('ci.yml', 'web-next-test', {
         'Rust format and lint': 'clippy',
