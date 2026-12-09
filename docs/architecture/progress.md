@@ -91,6 +91,7 @@
 | Python 服务部署入口 | Gateway、OTA 和 BLE 的启动入口复用目录定位、环境装配和 `exec`。Git Bash 验证了源码树与归档展开后的生产入口，包括跨工作目录、ROS 初始化读取原始参数、OTA 和 BLE 独立启动，以及空 `PYTHONPATH`。独立复审核对 systemd、fleet 激活和主机 OTA 打包，16 项及 7 个子用例通过。 |
 | BLE 协议配置归属 | 协议模块统一 2048 字节分片上限、广播名前缀和 24 字节广播名限制的默认值。移除两个没有运行时消费者的设置及部署登记，旧站点的赋值继续被安全忽略。旧版通过 189 项 BLE 基线，包含带旧变量的 GATT 状态响应。迁移后 Windows 仓库、BLE、Gateway 与 OTA 部署联合回归 354 项及 5 个子用例通过。独立复审核对生产消费者与新旧配置兼容。 |
 | Python 管理员令牌比较 | BLE 与 HTTP Bearer 共用标准库比较函数。旧版先复现不可编码的 Gateway 配置令牌返回 HTTP 500，新版按现有契约返回 401，测试确认未抓拍。BLE 的 Unicode 与尾随空格按输入字节区分。独立复审核对 Gateway、OTA 和 BLE 生产入口。Windows 联合回归 382 项及 5 个子用例通过，OTA API 测试用空 `termios` 模块完成导入。 |
+| Python 架构分析 | R3、R4 共享一次 AST 解析，并保留各自的读取与语法诊断。旧版对正常与语法错误样本都重复解析，新增两案先失败后通过。独立复审核对 Unicode 行边界与报告契约，Windows 和香橙派各通过 103 项仓库测试。 |
 
 ## 当前验证基线
 
@@ -102,6 +103,7 @@
 - 香橙派以 `881b3ac` 复跑 STM32 交叉构建、7 项宿主 CTest、Web-Next AArch64 musl 构建、111 项 Rust 测试和浏览器套件。STM32 产出 ELF、HEX、BIN，Web-Next 产出 AArch64 静态二进制。
 - 香橙派以 `3abdedc` 从干净空间完成 Humble 全工作区构建。为测试进程加载隔离目录中的 `aiohttp`，仅隔离网络以保留串口测试所需的进程可见性。七份报告共 1508 项，0 错误、0 失败、4 跳过。
 - 带有偏好契约的 Web-Next 源码在香橙派通过 AArch64 musl 发布构建，产出静态链接的 ELF。编译器仍报告已有的 `on_manual_takeover` 未调用，相关现场决策见任务池。
+- 香橙派使用 `aba8588` 的隔离归档样本，在独立网络命名空间通过 Gateway、OTA、BLE、部署和仓库联合回归的 553 项及 29 个子用例。实际板载 systemd 249 验证 `iir.target`、OTA 单元和底盘单元通过。Web-Next 通过格式检查、AArch64 musl 发布构建及两种模式的 `/api/state` 回环冒烟，ROS 混音器使用替身。构建和退出日志留存于 `~/iir-build/governance-aba8588.2Wtt2T`。
 
 ## 治理任务池
 

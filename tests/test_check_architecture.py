@@ -11,6 +11,7 @@ scripts/check_architecture.py 的负向与反误报测试。每条规则须（a�
 
 from __future__ import annotations
 
+import ast
 import json
 import runpy
 import subprocess
@@ -401,7 +402,27 @@ def test_r4_iir_common_reports_syntax_errors(tmp_path: Path) -> None:
     inject(root, 'Master/iir_common/a.py', '\nfrom Gateway import (\n')
     result = run_gate(root)
     assert result.returncode == 2, result.stdout
+    assert '[R3] ERROR: cannot parse Master/iir_common/a.py:2:' in result.stdout
     assert '[R4] ERROR: cannot parse Master/iir_common/a.py:2:' in result.stdout
+
+
+@pytest.mark.parametrize('source', ['value = 1\n', 'from Gateway import (\n'])
+def test_r3_and_r4_parse_the_same_source_once(tmp_path: Path, monkeypatch, source: str) -> None:
+    root = make_repo(tmp_path)
+    rel = 'Master/iir_common/a.py'
+    inject(root, rel, source)
+    run_checks = runpy.run_path(str(SCRIPT))['run_checks']
+    actual_parse = ast.parse
+    inspected = []
+
+    def record_parse(text, filename, *args, **kwargs):
+        inspected.append(filename)
+        return actual_parse(text, filename, *args, **kwargs)
+
+    monkeypatch.setattr(ast, 'parse', record_parse)
+    run_checks(root)
+
+    assert inspected.count(rel) == 1
 
 
 def test_r4_rust_module_over_size(tmp_path: Path) -> None:

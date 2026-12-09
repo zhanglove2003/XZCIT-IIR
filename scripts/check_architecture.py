@@ -123,10 +123,6 @@ class Violation:
     line: int | None
     message: str
 
-    def key(self) -> tuple:
-        rank = int(self.rule[1:]) if self.rule[1:].isdigit() else 99
-        return (rank, self.path, self.line or 0, self.message)
-
 
 @dataclass
 class RuleError:
@@ -155,6 +151,7 @@ class ScanContext:
     source: str
     files: list[str]
     text_cache: dict[str, str | None] = field(default_factory=dict)
+    _python_cache: dict[str, ast.Module | str] = field(default_factory=dict)
 
     def read_text(self, rel: str) -> str | None:
         if rel not in self.text_cache:
@@ -167,6 +164,24 @@ class ScanContext:
     def read_lines(self, rel: str) -> list[str] | None:
         text = self.read_text(rel)
         return None if text is None else text.splitlines()
+
+    def parse_python(self, rel: str, result: RuleResult) -> ast.Module | None:
+        """Share the parsed source while reporting failures for each consuming rule."""
+        if rel not in self._python_cache:
+            # Preserve Python's source line boundaries in AST diagnostics.
+            text = self.read_text(rel)
+            if text is None:
+                self._python_cache[rel] = f"cannot read {rel}"
+            else:
+                try:
+                    self._python_cache[rel] = ast.parse(text, filename=rel)
+                except SyntaxError as exc:
+                    self._python_cache[rel] = f"cannot parse {rel}:{exc.lineno}: {exc.msg}"
+        parsed = self._python_cache[rel]
+        if isinstance(parsed, str):
+            result.errors.append(RuleError(result.rule, parsed))
+            return None
+        return parsed
 
 
 # ---------------------------------------------------------------------------
@@ -465,20 +480,13 @@ def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
                 continue
             if _EPRINTLN_RE.search(code):
                 res.violations.append(Violation("R3", rel, i + 1, "raw eprintln!/println! in production"))
-    # Parse source text without treating Unicode separators as Python newlines.
     for rel in ctx.files:
         if not rel.endswith(".py") or not rel.startswith(PYTHON_LOG_SCOPES):
             continue
         if _is_test_file(rel) or rel.startswith(ROS_CLI_SCRIPTS) or rel == ASR_STDOUT_ADAPTER:
             continue
-        text = ctx.read_text(rel)
-        if text is None:
-            res.errors.append(RuleError("R3", f"cannot read {rel}"))
-            continue
-        try:
-            tree = ast.parse(text, filename=rel)
-        except SyntaxError as exc:
-            res.errors.append(RuleError("R3", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
+        tree = ctx.parse_python(rel, res)
+        if tree is None:
             continue
         for lineno in sorted({node.lineno for node in ast.walk(tree) if _is_print_call(node)}):
             res.violations.append(Violation("R3", rel, lineno, "raw print call in production"))
@@ -525,14 +533,8 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
     dependencies: dict[tuple[str, ...], dict[tuple[str, ...], int]] = {}
     for module, rel in sources.items():
         owner = module[0]
-        text = ctx.read_text(rel)
-        if text is None:
-            res.errors.append(RuleError("R4", f"cannot read {rel}"))
-            continue
-        try:
-            tree = ast.parse(text, filename=rel)
-        except SyntaxError as exc:
-            res.errors.append(RuleError("R4", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
+        tree = ctx.parse_python(rel, res)
+        if tree is None:
             continue
         imports: set[tuple[int, str]] = set()
         edges: dict[tuple[str, ...], int] = {}
