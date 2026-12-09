@@ -139,6 +139,7 @@
 | Web 导航回执与航点展示 | Store 统一写入 `nav_status`，导航模块负责提示文案、目标坐标及航点草稿展示。删除系统状态面板的两个导航出口。旧版六项行为基线、独立复审、99 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-nav.XV06Id/`。 |
 | Web 控制帧日志面板 | 日志查询、轮询、筛选和失败重试迁入 `App.Logs`，删除 Store 中仅日志面板使用的字段和入口。旧版两项行为基线、独立复审、101 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-logs.IDChoV/`。 |
 | Web 音频设备渲染 | `App.Audio` 直接消费已有 `CTRL` 调度，移除状态面板的音频调用。旧版 14 项音频基线、独立复审、103 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-audio-status.6HxUSB/`。 |
+| 汇总门禁的跳过语义 | 旧版复现三种必需作业被跳过仍获通过的情形。现在仅允许非 PR 事件跳过 `branch-policy`。独立复审、11 项门禁契约及全部 150 项仓库测试通过。托管 CI 验收仍待执行。 |
 
 ## 治理任务池
 

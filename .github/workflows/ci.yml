@@ -329,10 +329,14 @@ jobs:
           if not jobs:
               raise SystemExit("ci-gate: no required job results")
 
+          event = os.environ["GITHUB_EVENT_NAME"]
           failed = False
           for job, outcome in jobs.items():
               result = outcome["result"]
-              if result in ("success", "skipped"):
+              expected_skip = (
+                  job == "branch-policy" and event != "pull_request" and result == "skipped"
+              )
+              if result == "success" or expected_skip:
                   print(f"Job [{job}]: {result} (ok)")
               else:
                   print(f"::error::Gate failed: job [{job}] finished with {result}")

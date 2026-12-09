@@ -13,28 +13,55 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/ci.yml'
 
 
-@pytest.mark.parametrize('result,expected', [
-    ('success', 0), ('skipped', 0), ('failure', 1), ('cancelled', 1),
-])
-def test_gate_checks_every_dependency(result, expected):
+def gate_step():
     workflow_jobs = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))['jobs']
     gate = workflow_jobs['ci-gate']
     assert set(gate['needs']) == workflow_jobs.keys() - {'ci-gate'}
     step = next(step for step in gate['steps'] if step['name'] == 'Aggregate required job results')
     assert gate['if'] == 'always()'
     assert step['env'] == {'REQUIRED_JOBS': '${{ toJSON(needs) }}'}
+    assert workflow_jobs['branch-policy']['if'] == "github.event_name == 'pull_request'"
+    assert all('if' not in workflow_jobs[job] for job in gate['needs'] if job != 'branch-policy')
+    return gate['needs'], step['run']
 
-    jobs = {job: {'result': 'success', 'outputs': {}} for job in gate['needs']}
-    jobs['branch-policy']['result'] = 'skipped'
-    jobs['additional-job'] = {'result': result, 'outputs': {'text': 'not printed'}}
-    script = step['run'].splitlines()
+
+def run_gate(source, jobs, event):
+    script = source.splitlines()
     assert script[0] == "python3 - <<'PY'" and script[-1] == 'PY'
-    actual = subprocess.run(
+    return subprocess.run(
         [sys.executable, '-'], input='\n'.join(script[1:-1]), capture_output=True, text=True,
-        env=os.environ | {'REQUIRED_JOBS': json.dumps(jobs)}, check=False,
+        env=os.environ | {'REQUIRED_JOBS': json.dumps(jobs), 'GITHUB_EVENT_NAME': event},
+        check=False,
     )
+
+
+@pytest.mark.parametrize('event,job,result,expected', [
+    ('pull_request', 'branch-policy', 'success', 0),
+    ('push', 'branch-policy', 'skipped', 0),
+    ('workflow_dispatch', 'branch-policy', 'skipped', 0),
+    ('pull_request', 'branch-policy', 'skipped', 1),
+    ('push', 'branch-policy', 'failure', 1),
+    ('push', 'web-next-test', 'skipped', 1),
+    ('pull_request', 'firmware-build', 'skipped', 1),
+    ('push', 'web-next-test', 'failure', 1),
+    ('push', 'web-next-test', 'cancelled', 1),
+    ('push', 'web-next-test', 'unknown', 1),
+])
+def test_gate_checks_required_results_for_the_event(event, job, result, expected):
+    needs, source = gate_step()
+    jobs = {name: {'result': 'success', 'outputs': {}} for name in needs}
+    if event != 'pull_request':
+        jobs['branch-policy']['result'] = 'skipped'
+    jobs[job] = {'result': result, 'outputs': {'text': 'not printed'}}
+    actual = run_gate(source, jobs, event)
     assert actual.returncode == expected, actual.stderr
-    assert 'Job [branch-policy]: skipped (ok)' in actual.stdout
-    assert '[additional-job]' in actual.stdout
+    assert all(f'[{name}]' in actual.stdout for name in jobs)
     assert 'not printed' not in actual.stdout
     assert f"ci-gate: {'FAILED' if expected else 'PASSED'}" in actual.stdout
+
+
+def test_gate_fails_when_no_job_results_are_available():
+    _, source = gate_step()
+    actual = run_gate(source, {}, 'pull_request')
+    assert actual.returncode == 1
+    assert 'no required job results' in actual.stderr
