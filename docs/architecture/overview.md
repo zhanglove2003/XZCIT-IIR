@@ -71,6 +71,6 @@ flowchart LR
 | Web | Cargo fmt、clippy、测试、aarch64 musl 构建，浏览器端 `node --test` 加 JS 语法检查。 |
 | Android 与部署 | Android Gradle 构建工作流；Caddy 容器配置和路由验证；部署脚本、设备资产选择、升级与现场守护有 Python 测试。 |
 
-跨运行时契约的本地验证以 UART 的 C/Python 帧互操作为基线。BLE GATT 分片和 ROS shim HTTP 消息已有单侧测试，跨消费者的共享样例仍在任务池。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
+UART 的 C/Python 帧互操作和 BLE 的 Python/Kotlin 分片共享样例均可离线验证。ROS shim HTTP 消息已有独立的双端测试，共享样例仍在任务池。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
 
 治理批次与待确认边界见 [进度与任务池](progress.md)，已采纳方案见 [架构决策](decisions.md)。

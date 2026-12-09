@@ -23,11 +23,16 @@
 | 浏览器渲染时钟 `24eae8f` | 回归先复现定时器接管时又排出动画帧的问题。当前迟到的动画帧退出前不消耗更新。48 项 Node 测试通过，独立复审比较了两条路径的时间和任务顺序。 |
 | 部署测试覆盖 `c551167` | 将 4 个既有测试文件接入 CI。Windows Git Bash 71 项通过，独立复审记录的车队模拟请求全部发往回环地址。GitHub Actions 尚未执行。 |
 | 发布元数据 `2ce7f4c` | 迁移发布工作流的内嵌 Python。独立复审用固定 UTC 时间对照空文件、较大预发布包和 UTF-8 标签，两个输出均逐字节相同。仓库门禁 61 项通过，未触发发布。 |
+| Python 日志门禁 `48285cf` | R3 使用 AST 检查 `print` 和 `builtins.print`，新增 BLE 与共享包范围。独立复审发现并验证 Unicode 分隔符和过宽豁免，修正后 R3/R4 共 24 项定向通过。 |
+| BLE 分片契约 `28f1adf` | Python 与 Kotlin 读取同一份字节样例。BLE 174 项、纯 JVM JUnit 9 项通过。独立复审核对真字节边界、Android CI 路径与整机打包布局。完整 APK 构建和现场 GATT 尚未运行。 |
+| Web 管理请求头 `22d3007` | 五入口共用 Store 的令牌头构造。独立复审确认候选令牌、公开读取、各页面 401 行为及 OTA multipart。54 项 Node 测试和 15 个 JS 文件语法检查通过。 |
+| Git 索引扫描 `4af08a6` | 原 3 秒上限在本机触发静默回退。简化为单次 Git 查询，超时报告门禁错误。独立复审验证了 `GIT_LITERAL_PATHSPECS` 和裸 pytest 入口，修正后仓库验证 71 项通过。 |
+| 巡检页面连接 `bb69054` | 两个回归先复现离页后重连和旧连接覆盖画面。独立复审核对正常告警和原重试节拍，56 项 Node 测试及 15 个 JS 文件语法检查通过。 |
 
 ## 当前验证基线
 
 - 导入点 `eef6402` 来自本地 T3 快照，原 `master` 无提交。相比原文件树，快照仅归一化了 40 个供应商文件的换行。
-- Gateway 47 项通过，ROS-free 电量与导航心跳等 33 项通过，Web Node 48 项通过。为 Gateway 测试临时补装 `httpx2` 后弃用提示消失。宿主固件通过 Clang 严格构建与 7 项 CTest。
+- Gateway 47 项通过，ROS-free 电量与导航心跳等 33 项通过，Web Node 56 项通过。为 Gateway 测试临时补装 `httpx2` 后弃用提示消失。宿主固件通过 Clang 严格构建与 7 项 CTest。
 - Windows 的 OTA 完整测试依赖 `termios`。部分 ROS 用例依赖 Linux `fcntl`，Wi-Fi 热点测试中 Git Bash 的临时 `hostname` 替换未生效。完整 Humble、Web-Next Rust、Android、ARM 固件和现场验证仍需对应环境。
 
 ## 治理任务池
@@ -40,6 +45,6 @@
 | 需 Linux 验证 | 三个 Python `app` 导入冲突 | 三组 `conftest.py` 和 CI 分进程掩盖冲突。三份服务启动器明示以 `python -m app` 启动，部署测试也固化该契约。先确定双入口迁移契约，再以同进程导入与 Linux 生产启动验证。 |
 | 需 ROS 验证 | ROS 包循环依赖 | 将共用的纯雷达几何移至中立包，保留 `opi_robot` 的原导出，迁移 motion guard 的直接依赖、包清单、安装和 fleet staging。现有离线基线 223 项。Humble 需验证落盘、依赖加载和 DDS 链路。`python -m opi_robot.chassis_status` 仍可直接调用，退役等外部消费者确认。 |
 | 需 Android 验证 | Android 重复扫描生命周期与 WS 状态解码 | `HomeViewModel` 和 `SettingsViewModel` 可共用扫描去重、取消与重扫，保留页面状态与 GATT 后续动作。`HomeViewModel` 和 `ControlViewModel` 可共用 `/ws` 的 `StatusFrame` 解码，保留订阅、状态投影与鉴权。重连授权归属单独核对。 |
-| 可实施 | Web 管理请求头 | 设置、地图、日志、OTA 与巡检抓拍五个入口都有令牌头拼接。共用请求构造前先锁定各自 401 行为、公开巡检读取和 multipart 契约。 |
-| 待核对 | BLE 和 Web Bridge 跨运行时契约样例 | BLE 的 GATT 分片由 Python 和 Kotlin 分别测试。ROS shim 与 Rust Web 服务已有各自测试。增加共享的常规载荷样例核对协议两端。 |
+| 待确认 | 巡检 Gateway 的来源覆盖 | 抓拍与公开读取均支持查询参数及本地储存指定来源，抓拍沿用当前管理员令牌。仓库无独立部署说明。调整此契约前需确认可接受的来源与既有安装。 |
+| 待核对 | Web Bridge 跨运行时契约样例 | ROS shim 与 Rust Web 服务已有各自测试。增加共享的常规载荷样例核对协议两端，需运行 Rust 的 Unix 测试。 |
 | 待确认 | 现场安全、外部健康与默认兼容 | 固件执行门限、OTA 互锁的观测来源和跨语言电量标定需要实车证据。浏览器默认同源请求 `/healthz`，Caddy 当前未路由到 Gateway，需明确健康检查的目标。遗留 env 名保留既有读取行为。 |
