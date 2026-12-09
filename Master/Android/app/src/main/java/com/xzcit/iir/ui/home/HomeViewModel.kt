@@ -16,11 +16,12 @@ import com.xzcit.iir.network.OtaStatusResponse
 import com.xzcit.iir.network.SelfTestReport
 import com.xzcit.iir.network.StatusFrame
 import com.xzcit.iir.network.stringField
-import com.xzcit.iir.ui.BleDeviceDiscovery
+import com.xzcit.iir.ota.ApkInstaller
 import com.xzcit.iir.ota.LatestManifest
 import com.xzcit.iir.ota.OtaCoordinator
 import com.xzcit.iir.ota.OtaState
 import com.xzcit.iir.ota.VersionCompare
+import com.xzcit.iir.ui.BleDeviceDiscovery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -320,7 +321,7 @@ class HomeViewModel(
             runCatching {
                 val file = ota.download(entry)
                 when (scope) {
-                    OtaScope.APP -> ota.installApk(context, file)
+                    OtaScope.APP -> ApkInstaller.install(context, file)
                     OtaScope.FIRMWARE -> ota.applyFirmware(file)
                     OtaScope.HOST -> ota.applyHost(file)
                 }

@@ -114,13 +114,14 @@
 - 带有偏好契约的 Web-Next 源码在香橙派通过 AArch64 musl 发布构建，产出静态链接的 ELF。编译器仍报告已有的 `on_manual_takeover` 未调用，相关现场决策见任务池。
 - 香橙派使用 `aba8588` 的隔离归档样本，在独立网络命名空间通过 Gateway、OTA、BLE、部署和仓库联合回归的 553 项及 29 个子用例。实际板载 systemd 249 验证 `iir.target`、OTA 单元和底盘单元通过。Web-Next 通过格式检查、119 项 Rust 测试、91 项浏览器逻辑测试、AArch64 musl 发布构建及两种模式的 `/api/state` 回环冒烟，ROS 混音器使用替身。构建和退出日志留存于 `~/iir-build/governance-aba8588.2Wtt2T`。
 - 香橙派复验 `47da189` 的业务源码和 `8cb8708` 的 Fleet MCP CI 步骤。仓库、Gateway、OTA、BLE、完整部署目录及 ROS 独立测试共通过 744 项及 100 个子用例，其中 Caddy 使用板上 2.8.4 二进制；Fleet MCP 在独立环境通过另 5 项。ROS 2 Humble 完成 8 个包构建、7 份测试报告，共 1,508 项、0 失败、4 跳过，另通过 4 项桥接契约。STM32 交叉构建产出 ELF、HEX、BIN，宿主 CTest 7 项通过，浏览器逻辑 91 项和 JS 语法检查通过。详细日志位于 `~/iir-build/ota-version-lock.Fx2LqS/`。
-- Android 候选 `b1845ca1` 将系统安装器调用移到已有 UI 动作入口，OTA 协调器只处理下载和设备升级。香橙派用 Kotlin 1.9.24 和 ARM64 JVM 编译平台无关的源码及六个 JUnit 类，35 项通过，日志位于 `~/iir-build/android-core.8aJcfi/junit.log`。待完成独立复审及 Android 构建入口验证。当前 Android Gradle 插件使用的 Google Maven Linux AAPT2 `8.6.1-11315950` 实查为 x86-64 ELF，构建板为 AArch64；本轮尚未验证完整 APK。
+- Android 候选 `b1845ca1` 将系统安装器调用移到已有 UI 动作入口，OTA 协调器只处理下载和设备升级。香橙派用 Kotlin 1.9.24 和 ARM64 JVM 编译平台无关的源码及六个 JUnit 类，35 项通过，日志位于 `~/iir-build/android-core.8aJcfi/junit.log`。独立复审确认旧转发层无其他调用方，行为和异常边界保持。已准备 Gradle 8.9、JDK 17、Android SDK 35 和 rootless QEMU AAPT2，Gradle 依赖解析两次分别因代理 TLS EOF 与 SSH 反向隧道断开，未生成 APK，完整构建待网络稳定后补跑。构建失败日志位于 `~/iir-build/android-apk.fVPHbX/gradle-build.log` 和 `gradle-build-retry.log`。
 
 ## 最近治理批次
 
 | 批次 | 结果 |
 |---|---|
 | R5 systemd 环境变量扫描 | 门禁此前只识别 `Environment=` 行首的第一个未加引号变量。现在按 systemd 单词规则读取同一指令的多个赋值、引号赋值和反斜杠续行，并排除变量值内部看似赋值的文本。新增回归后架构门禁测试 84 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
+| R6 systemd 安装关系 | 将 `[Unit]` 与 `[Install]` 解析分离，禁止 OTA 单元通过 `WantedBy=iir.target` 或 `RequiredBy=iir.target` 在启用后反向建立生命周期关系。新增回归后架构门禁测试 87 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
 
 ## 治理任务池
 
