@@ -13,6 +13,7 @@ import com.xzcit.iir.network.PrefsPatch
 import com.xzcit.iir.network.WifiScanEntry
 import com.xzcit.iir.network.WifiScanResponse
 import com.xzcit.iir.network.stringField
+import com.xzcit.iir.ui.BleDeviceDiscovery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,7 +74,7 @@ class SettingsViewModel(
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
-    private var bleScanJob: Job? = null
+    private val bleDiscovery = BleDeviceDiscovery(viewModelScope, ble::scan)
 
     init {
         attach()
@@ -121,29 +122,11 @@ class SettingsViewModel(
     fun setRotation(deg: Int) = _state.update { it.copy(rotationDeg = deg) }
 
     fun toggleBleScan() {
-        if (bleScanJob?.isActive == true) {
-            bleScanJob?.cancel()
-            bleScanJob = null
-            _state.update { it.copy(scanningBle = false) }
-            return
-        }
-        _state.update { it.copy(scanningBle = true, bleDevices = emptyList(), message = "") }
-        bleScanJob = viewModelScope.launch {
-            ble.scan()
-                .catch { error ->
-                    _state.update { it.copy(scanningBle = false, message = error.message ?: "BLE 扫描失败") }
-                }
-                .collect { device ->
-                    _state.update { current ->
-                        if (current.bleDevices.any { it.address == device.address }) {
-                            current
-                        } else {
-                            current.copy(bleDevices = current.bleDevices + device)
-                        }
-                    }
-                }
-            _state.update { it.copy(scanningBle = false) }
-        }
+        bleDiscovery.toggle(
+            onStart = { _state.update { it.copy(scanningBle = true, bleDevices = emptyList(), message = "") } },
+            onDevice = { device -> _state.update { it.copy(bleDevices = it.bleDevices + device) } },
+            onStop = { error -> _state.update { it.copy(scanningBle = false, message = error ?: it.message) } },
+        )
     }
 
     fun connectBle(device: BleDevice) {
