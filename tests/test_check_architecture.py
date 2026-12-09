@@ -610,18 +610,37 @@ def test_r6_uses_unit_section_and_ordering_is_allowed(tmp_path: Path) -> None:
     _assert_clean(run_gate(root))
 
 
-@pytest.mark.parametrize('directive', [
-    'WantedBy=iir.target',
-    'RequiredBy=default.target iir.target',
+@pytest.mark.parametrize(('unit', 'directive'), [
+    ('iir-ota-agent.service', 'WantedBy=iir.target'),
+    ('iir-ota-agent.service', 'WantedBy="iir.target"'),
+    ('iir-ota-agent.service', "RequiredBy=default.target 'iir.target'"),
+    ('iir-ota-agent.service', 'WantedBy=iir.target "unterminated'),
+    ('iir.target', 'RequiredBy="iir-ota-agent.service"'),
 ])
-def test_r6_rejects_ota_install_link_to_target(tmp_path: Path, directive: str) -> None:
+def test_r6_rejects_install_links_between_ota_and_target(tmp_path: Path, unit: str, directive: str) -> None:
     root = make_repo(tmp_path)
-    inject(root, 'deploy/systemd/iir-ota-agent.service',
-           '[Unit]\nDescription=OTA\n[Install]\n' + directive + '\n')
+    path = root / 'deploy/systemd' / unit
+    inject(root, f'deploy/systemd/{unit}',
+           path.read_text(encoding='utf-8') + '\n[Install]\n' + directive + '\n')
     result = run_gate(root)
     _assert_hit(result, 'R6')
-    assert 'iir-ota-agent.service' in result.stdout
+    assert f'deploy/systemd/{unit}' in result.stdout
     assert '[Install]' in result.stdout
+
+
+def test_r6_install_reset_clears_only_its_own_directive(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    path = 'deploy/systemd/iir-ota-agent.service'
+    content = ('[Service]\n[Install]\nWantedBy="iir.target"\nRequiredBy=iir.target\n'
+               'WantedBy= \t\nWantedBy=default.target iir\\.target\n')
+    inject(root, path, content)
+    result = run_gate(root)
+    _assert_hit(result, 'R6')
+    assert '[Install] RequiredBy=' in result.stdout
+    assert '[Install] WantedBy=' not in result.stdout
+
+    inject(root, path, content + '\n[Install]\nRequiredBy=\n')
+    _assert_clean(run_gate(root))
 
 
 def test_r6_only_reads_lifecycle_directives_in_their_own_sections(tmp_path: Path) -> None:

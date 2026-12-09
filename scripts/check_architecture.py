@@ -20,8 +20,8 @@ Rules / 规则:
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
-  R6  Independent-service boundary: no direct [Unit] lifecycle coupling between
-      iir.target and OTA; iir.target pulls in the chassis via Wants=.
+  R6  Independent-service boundary: no direct lifecycle coupling between
+      iir.target and OTA in [Unit] or [Install]; iir.target pulls in the chassis via Wants=.
 
 R1 uses a populated Git index as the inventory, excluding untracked leftovers.
 With an empty index or unavailable Git, the gate walks the filesystem and
@@ -111,6 +111,7 @@ UNIT_LIFECYCLE_DIRECTIVES = (
     "Conflicts", "PropagatesStopTo", "StopPropagatedFrom",
     "RequiresOverridable", "RequisiteOverridable",
 )
+INSTALL_LIFECYCLE_DIRECTIVES = ("WantedBy", "RequiredBy")
 
 # ---------------------------------------------------------------------------
 # Data model / 数据模型
@@ -385,7 +386,20 @@ def _systemd_directives(lines: list[str]) -> Iterator[tuple[str, str, str]]:
         elif section:
             key, separator, value = line.partition("=")
             if separator:
-                yield section, key.strip(), value
+                yield section, key.strip(), value.strip()
+
+
+def _systemd_install_words(value: str) -> Iterator[str]:
+    """Read [Install] list words with quotes removed and backslashes retained."""
+    lexer = shlex.shlex(value, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""
+    try:
+        yield from lexer
+    except ValueError:
+        # systemd keeps words already consumed before an unterminated quote.
+        return
 
 
 # ---------------------------------------------------------------------------
@@ -737,23 +751,25 @@ def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
         unit_directives: dict[str, set[str]] = {}
         install_directives: dict[str, set[str]] = {}
         for section, key, value in _systemd_directives(lines):
-            # Keep observed dependencies when a later assignment is empty.
             if section == "Unit":
+                # Unit dependencies accumulate even when an assignment is empty.
                 unit_directives.setdefault(key, set()).update(value.split())
-            elif section == "Install":
-                install_directives.setdefault(key, set()).update(value.split())
+            elif section == "Install" and key in INSTALL_LIFECYCLE_DIRECTIVES:
+                if value:
+                    install_directives.setdefault(key, set()).update(_systemd_install_words(value))
+                else:
+                    install_directives.pop(key, None)
         for key in UNIT_LIFECYCLE_DIRECTIVES:
             dependencies = unit_directives.get(key, ())
             if unit == OTA_AGENT_UNIT and key == "PartOf" and dependencies:
                 res.violations.append(Violation("R6", path, None, "OTA must not use PartOf="))
             elif independent_unit in dependencies:
                 res.violations.append(Violation("R6", path, None, f"{key}= must not include {independent_unit}"))
-        if unit == OTA_AGENT_UNIT:
-            for key in ("WantedBy", "RequiredBy"):
-                if IIR_TARGET in install_directives.get(key, ()):
-                    res.violations.append(
-                        Violation("R6", path, None, f"[Install] {key}= must not include {IIR_TARGET}")
-                    )
+        for key in INSTALL_LIFECYCLE_DIRECTIVES:
+            if independent_unit in install_directives.get(key, ()):
+                res.violations.append(
+                    Violation("R6", path, None, f"[Install] {key}= must not include {independent_unit}")
+                )
         if unit == IIR_TARGET:
             if CHASSIS_UNIT not in unit_directives.get("Wants", ()):
                 res.violations.append(Violation("R6", path, None, f"Wants= must include {CHASSIS_UNIT}"))
