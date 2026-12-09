@@ -16,6 +16,8 @@ import math
 import threading
 import time
 
+from iir_common.ota_telemetry import is_fresh_age
+
 
 def stamp_seconds(stamp):
     """Convert a ROS timestamp to seconds. 将 ROS 时间戳转换为秒。"""
@@ -53,8 +55,7 @@ class StateCollector:
             return None
         now = time.time()
         required_samples = {name: sources[name] for name in required}
-        if any(not math.isfinite(stamp) or not 0 <= now - stamp <= 2
-               for stamp, _ in required_samples.values()):
+        if any(not is_fresh_age(now - stamp) for stamp, _ in required_samples.values()):
             return None
         result = {'timestamp': min(stamp for stamp, _ in required_samples.values()),
                   'fw_version_timestamp': sources['version'][0]}
@@ -76,8 +77,7 @@ class StateCollector:
         # 动作状态是可选证据：只有新鲜且活动中的目标才参与拦截。
         for source in ('nav_to', 'nav_through'):
             stamp, values = sources.get(source, (None, {}))
-            if (stamp is not None and math.isfinite(stamp)
-                    and 0 <= now - stamp <= 2):
+            if stamp is not None and is_fresh_age(now - stamp):
                 nav_active = nav_active or bool(values.get(source + '_active'))
         result['nav_active'] = result['nav_active'] or nav_active
         result['nav_updated_at'] = sources['nav_heartbeat'][0]

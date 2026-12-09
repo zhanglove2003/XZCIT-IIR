@@ -9,6 +9,8 @@ import math
 import subprocess
 import time
 
+from iir_common.ota_telemetry import is_fresh_age
+
 from .backends import FlashError, HostUpdater, ModelUpdater
 from .stm32_flasher import Stm32Flasher
 from .telemetry import TelemetryError
@@ -133,7 +135,7 @@ def build_version_verifier(settings, state_reader, *, start=None, clock=time.tim
                     raise ValueError('invalid firmware timestamp')
                 version = snapshot['fw_version']
                 now = clock()
-                if after < timestamp <= now and now - timestamp <= 2.0:
+                if after < timestamp and is_fresh_age(now - timestamp):
                     if version != expected:
                         raise VersionVerificationError(f'firmware version mismatch: expected {expected}, got {version}')
                     return version

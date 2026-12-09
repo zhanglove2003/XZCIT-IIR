@@ -88,6 +88,23 @@ def _complete_collector(now):
     return collector
 
 
+@pytest.mark.parametrize('age,fresh', [(0, True), (2, True), (2.001, False), (-0.001, False)])
+def test_required_and_optional_ota_sources_use_the_same_age_window(monkeypatch, age, fresh):
+    now = 100.0
+    monkeypatch.setattr('Gateway.app.ota_state.time.time', lambda: now)
+    collector = _complete_collector(now)
+    collector.update('nav_heartbeat', {'nav_heartbeat_active': False}, now)
+    collector.update('nav_to', {'nav_to_active': True}, now - age)
+    assert collector.snapshot()['nav_active'] is fresh
+
+    collector.update('battery', {'battery_pct': 75.0}, now - age)
+    snapshot = collector.snapshot()
+    if fresh:
+        assert snapshot['timestamp'] == now - age
+    else:
+        assert snapshot is None
+
+
 def test_idle_nav_heartbeat_renews_state_without_action_status():
     now = time.time()
     collector = _complete_collector(now)

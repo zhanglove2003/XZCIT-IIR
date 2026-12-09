@@ -33,6 +33,22 @@ def test_version_timeout_fails():
         verify('1.2.3', 100.0)
 
 
+@pytest.mark.parametrize('now,after,fresh', [
+    (101.0, 100.0, True), (103.0, 100.0, True), (103.001, 100.0, False),
+    (100.999, 100.0, False), (101.0, 101.0, False),
+])
+def test_firmware_report_must_be_fresh_and_strictly_after_flash(now, after, fresh):
+    times = iter([0, 1, 1, 16])
+    reader = SimpleNamespace(raw_snapshot=lambda: {'fw_version': '1.2.3', 'fw_version_timestamp': 101.0})
+    verify = build_version_verifier(SimpleNamespace(), reader, start=lambda: None,
+                                    clock=lambda: now, monotonic=lambda: next(times), sleep=lambda _: None)
+    if fresh:
+        assert verify('1.2.3', after) == '1.2.3'
+    else:
+        with pytest.raises(VersionVerificationError, match='timeout'):
+            verify('1.2.3', after)
+
+
 def test_flash_is_blocked_when_chassis_stop_fails(tmp_path):
     settings = SimpleNamespace(root=tmp_path, flash_device='/dev/iir_chassis_isp',
                                flash_init_seq='rts,-dtr,dtr,,', flash_exit_seq='')

@@ -45,14 +45,15 @@ def test_missing_fields_fail_closed(field):
         reader(data)()
 
 
-@pytest.mark.parametrize('now', [102.001, 99.999])
+@pytest.mark.parametrize('now', [102.001, 99.999, float('nan')])
 def test_stale_or_future_snapshot_fails_closed(now):
     with pytest.raises(TelemetryError, match='stale or future'):
         reader(snapshot(), now=now)()
 
 
-def test_exactly_two_seconds_is_fresh():
-    assert reader(snapshot(), now=102.0)().battery_pct == 80.0
+@pytest.mark.parametrize('now', [100.0, 102.0])
+def test_both_age_window_boundaries_are_fresh(now):
+    assert reader(snapshot(), now=now)().battery_pct == 80.0
 
 
 @pytest.mark.parametrize('field', ['timestamp', 'vx_mps', 'vz_rad_s', 'battery_pct'])
