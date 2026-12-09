@@ -11,7 +11,7 @@ test('the console loads shared UI before its consumers', () => {
   const scripts = [...html.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
   const ui = scripts.indexOf('ui.js');
   assert.ok(ui >= 0);
-  for (const consumer of ['app.js', 'app-audio.js', 'app-camera.js', 'app-nav-map.js',
+  for (const consumer of ['app.js', 'app-audio.js', 'app-camera.js', 'app-logs.js', 'app-nav-map.js',
     'app-settings.js', 'app-status.js', 'app-teleop.js']) {
     assert.ok(scripts.indexOf(consumer) > ui, `${consumer} must load after ui.js`);
   }

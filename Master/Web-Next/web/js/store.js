@@ -107,12 +107,9 @@
       duration: 2,          // timed 模式时长 s
       draft: [],            // 待保存航点 [{x,y}]（世界坐标）
       mapMode: 'pan',       // pan | nav | way
-      autoLog: true,        // 日志页自动刷新
       lockSeen: false,      // status.patrol.locked（全局锁停展示）
       guide: false,         // 相机画面辅助线（九宫格/十字细线）开关，默认关
     },
-    /** /api/wslog：{items, lastFrameAge, t} */
-    logs: { items: [], lastFrameAge: null, t: 0 },
   };
 
   var TOKEN_KEY = 'iir-admin-token';
@@ -251,13 +248,5 @@
       dirty |= F.IMG;
     },
 
-    applyLogs: function (data) {
-      state.logs = {
-        items: (data && data.items) || [],
-        lastFrameAge: data ? data.last_frame_age : null,
-        t: performance.now(),
-      };
-      dirty |= F.LOGS;
-    },
   };
 })();

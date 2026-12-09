@@ -4,12 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function fixture({ search = '', savedGateway = '', respond }) {
+function fixture({ hash = '', search = '', savedGateway = '', respond }) {
   const elements = new Map();
   const unauthorized = [];
   const actions = [];
   const requests = [];
   const renderTasks = [];
+  let logRefreshes = 0;
   const documentListeners = {};
   const noop = () => {};
   function element(id) {
@@ -43,7 +44,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
   const context = vm.createContext({
     window: { C50C: C, matchMedia: () => ({ matches: false }), addEventListener: noop },
     document,
-    location: { origin: 'https://robot.test', search, hash: '' },
+    location: { origin: 'https://robot.test', search, hash },
     localStorage: { getItem: () => savedGateway },
     URLSearchParams, Headers,
     fetch: async (url, options) => {
@@ -69,10 +70,11 @@ function fixture({ search = '', savedGateway = '', respond }) {
       MapView: { init: noop, frame: noop },
     });
     Object.assign(C.App, {
-      Audio: { bind: noop, bindDevices: noop, stopAll: noop },
+      Audio: { bind: noop, bindDevices: noop, stopAll: noop, startListening: noop },
       Teleop: { bind: noop, releaseAll: noop, syncPadHint: noop },
       NavMap: { bind: noop, watchMap: noop, renderNavigation() {}, renderRoute() {} },
-      Status: { bind: noop, watchPose: noop, overviewSkeleton: noop },
+      Status: { watchPose: noop, overviewSkeleton: noop },
+      Logs: { bind: noop, render() {}, refresh() { logRefreshes++; } },
       Camera: { bind: noop, frame: noop, receive: noop },
     });
     const homepage = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
@@ -83,7 +85,8 @@ function fixture({ search = '', savedGateway = '', respond }) {
     document.readyState = 'interactive';
     documentListeners.DOMContentLoaded?.();
   }
-  return { C, load, element, requests, renderTasks, unauthorized, actions, bootWithSavedToken };
+  return { C, load, element, requests, renderTasks, unauthorized, actions, bootWithSavedToken,
+    get logRefreshes() { return logRefreshes; } };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -98,6 +101,19 @@ test('the shell schedules navigation status and waypoint draft rendering by thei
     { flag: Store.FLAGS.CTRL, render: App.NavMap.renderNavigation },
     { flag: Store.FLAGS.ROUTE, render: App.NavMap.renderRoute },
   ]);
+});
+
+test('the shell refreshes logs after login on the legacy logs route and schedules rendering', async () => {
+  const f = fixture({ hash: '#/logs', respond: url => url === '/api/auth/verify'
+    ? new Response(null, { status: 200 })
+    : Response.json({ prefs: {} }) });
+  f.bootWithSavedToken();
+  const { App, Store } = f.C;
+  assert.equal(f.logRefreshes, 0);
+  assert.ok(f.renderTasks.some(task => task.flag === Store.FLAGS.LOGS && task.render === App.Logs.render));
+  await flush();
+  assert.equal(Store.state.ui.ctlTab, 'logs');
+  assert.ok(f.logRefreshes > 0);
 });
 
 for (const status of [200, 401]) {
@@ -195,8 +211,8 @@ test('Wi-Fi settings send an authenticated JSON request and invalidate login for
 
 test('log refresh sends the session token and invalidates login for a 401', async () => {
   const f = fixture({ respond: () => new Response(null, { status: 401 }) });
-  f.load('app-status.js');
-  f.C.App.Status.fetchLogs();
+  f.load('app-logs.js');
+  f.C.App.Logs.refresh();
   await flush();
 
   assert.equal(f.requests[0].url, '/api/wslog');

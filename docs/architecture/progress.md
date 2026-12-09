@@ -137,6 +137,7 @@
 | Web 相机预览模块 | 从系统状态面板迁移图像解码、旋转缓存、绘制与截图，并通过首页加载独立资源。复审发现的 DOM 测试桩缺失已修复。香橙派通过 92 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建。实际路由测试验证了首页引用的相机脚本。日志位于 `~/iir-build/web-camera.rggZHi/`。 |
 | Web 共享 UI 归属 | 外壳与六个功能模块直接依赖 `ui.js`，删除 `App.util` 及相关转发。新测试验证加载顺序、文本去重和二次确认行为。独立复审通过，香橙派通过 95 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建。日志位于 `~/iir-build/web-camera.rggZHi/`。 |
 | Web 导航回执与航点展示 | Store 统一写入 `nav_status`，导航模块负责提示文案、目标坐标及航点草稿展示。删除系统状态面板的两个导航出口。旧版六项行为基线、独立复审、99 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-nav.XV06Id/`。 |
+| Web 控制帧日志面板 | 日志查询、轮询、筛选和失败重试迁入 `App.Logs`，删除 Store 中仅日志面板使用的字段和入口。旧版两项行为基线、独立复审、101 项 Node 测试、JS 语法检查、120 项 Rust 测试和 AArch64 musl 发布构建均通过。日志位于 `~/iir-build/web-logs.IDChoV/`。 |
 
 ## 治理任务池
 

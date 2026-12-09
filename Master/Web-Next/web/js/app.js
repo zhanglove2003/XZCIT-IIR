@@ -9,11 +9,12 @@
  *    先比对 el._lastText 再写 textContent（§5.2.4）。
  *
  * 功能域经 window.C50C.App 命名空间装配（零构建原生 IIFE，单向状态流
- * store.js → scheduler.js(rAF) → app-status.js）：
+ * store.js → scheduler.js(rAF) → 各功能模块）：
  *   C50C.App.Teleop  = app-teleop.js  （遥控与接管）
  *   C50C.App.NavMap  = app-nav-map.js （导航/地图控制）
  *   C50C.App.Audio   = app-audio.js   （音频/对讲）
  *   C50C.App.Status = app-status.js  （系统状态）
+ *   C50C.App.Logs   = app-logs.js    （控制帧日志）
  *   C50C.App.Camera = app-camera.js  （相机预览与截图）
  * 本文件负责鉴权、路由和启动。
  * ===================================================================== */
@@ -42,7 +43,7 @@
       C.OTA.setActive(onControl && ui.ctlTab === 'ota');
     }
     if (onControl && ui.ctlTab === 'logs') {
-      A.Status.fetchLogs();
+      A.Logs.refresh();
     }
   }
 
@@ -433,7 +434,7 @@
     A.Teleop.bind();
     A.NavMap.bind();
     A.Audio.bindDevices();
-    A.Status.bind();
+    A.Logs.bind();
     A.Camera.bind();
     A.Settings.bind();
 
@@ -450,7 +451,7 @@
     Scheduler.task(F.POSE, A.Status.renderPose);
     Scheduler.task(F.CONN, A.Status.renderConn);
     Scheduler.task(F.ROUTE, A.NavMap.renderRoute);
-    Scheduler.task(F.LOGS, A.Status.renderLogs);
+    Scheduler.task(F.LOGS, A.Logs.render);
     Scheduler.task(F.IMG, A.Camera.receive);
 
     Store.on('toast', function (d) { toast(d.message, d.kind); });

@@ -70,7 +70,7 @@ function fixture({ saved, dark = false, storageBlocked = false, hidden = false }
       App: {
         Audio: { bind: noop, bindDevices: noop, stopAll: noop },
         Teleop: { bind: noop, releaseAll: noop }, NavMap: { bind: noop, watchMap: noop },
-        Status: { bind: noop, overviewSkeleton: noop, watchPose: noop },
+        Status: { overviewSkeleton: noop, watchPose: noop }, Logs: { bind: noop },
         Camera: { bind: noop, frame: noop, receive: noop },
         Settings: { bind: noop },
       },

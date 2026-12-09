@@ -43,6 +43,7 @@ const SCRIPTS: &[(&str, &[u8])] = assets!("js";
     "app-audio.js",
     "app-camera.js",
     "app-status.js",
+    "app-logs.js",
     "app-settings.js",
 );
 

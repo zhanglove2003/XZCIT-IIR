@@ -15,7 +15,7 @@ test('the console loads HTML encoding before its rendering modules', () => {
   const scripts = [...html.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
   const encoder = scripts.indexOf('html.js');
   assert.notEqual(encoder, -1);
-  for (const name of ['inspection.js', 'ota.js', 'app-status.js']) {
+  for (const name of ['inspection.js', 'ota.js', 'app-logs.js']) {
     assert.ok(scripts.indexOf(name) > encoder, `${name} must load after html.js`);
   }
 });
