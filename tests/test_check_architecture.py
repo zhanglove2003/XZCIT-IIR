@@ -293,6 +293,38 @@ def test_r4_iir_common_allows_shared_imports_and_example_text(tmp_path: Path) ->
     _assert_clean(run_gate(root))
 
 
+@pytest.mark.parametrize(('file', 'statement', 'service'), [
+    ('Gateway/app/client.py', 'import OTA.app as ota', 'OTA'),
+    ('OTA/app/client.py', 'from Master import Gateway', 'Gateway'),
+    ('BLE/app/nested/client.py', 'from ....Gateway.app import settings', 'Gateway'),
+    ('BLE/__init__.py', 'from .. import OTA', 'OTA'),
+    ('Gateway/adapter.py', 'from OTA import app', 'OTA'),
+    ('OTA/worker/adapter.py', 'import Gateway.app', 'Gateway'),
+])
+def test_r4_service_cannot_import_another_service(
+    tmp_path: Path, file: str, statement: str, service: str,
+) -> None:
+    root = make_repo(tmp_path)
+    inject(root, f'Master/{file}', '\n' + statement + '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R4')
+    assert f'Master/{file}:2' in result.stdout
+    assert f'cross-service dependency on {service}' in result.stdout
+
+
+def test_r4_service_allows_its_own_imports_and_shared_modules(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/Gateway/app/client.py',
+           'from . import settings\n'
+           'from Gateway.app import settings\n'
+           'from Master.Gateway.app import settings\n'
+           'from app import settings\n'
+           'from Master import iir_common\n'
+           'from ...iir_common import auth\n')
+    inject(root, 'Master/Gateway/tests/test_services.py', 'from OTA.app import settings\n')
+    _assert_clean(run_gate(root))
+
+
 def test_r4_iir_common_reports_syntax_errors(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'Master/iir_common/a.py', '\nfrom Gateway import (\n')

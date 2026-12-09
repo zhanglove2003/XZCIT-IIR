@@ -14,7 +14,8 @@ Rules / 规则:
       (excluding #[cfg(test)] and logging.rs); no direct print or builtins.print
       calls in Gateway, OTA, BLE, ROS packages or iir_common. The opi_robot CLI
       scripts and the interaction ASR adapter keep their output contracts.
-  R4  Module boundary + size ratchet: iir_common must not import Gateway/OTA/BLE;
+  R4  Module boundary + size ratchet: production Python services are independent;
+      iir_common must not import Gateway/OTA/BLE;
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
@@ -507,10 +508,16 @@ def _service_imports(tree: ast.AST, package: tuple[str, ...]):
 def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
     res = RuleResult("R4", "module boundary + size ratchet")
     res.checked = 1
-    # Shared code is below the service packages in the dependency graph.
-    # 共享代码位于服务包的依赖下层。
+    # Services use shared code and communicate across their wire contracts.
+    # 服务依赖共享代码，并通过对外协议互通。
     for rel in ctx.files:
-        if not (rel.startswith("Master/iir_common/") and rel.endswith(".py")):
+        parts = rel.split("/")
+        if len(parts) < 3 or parts[0] != "Master" or not rel.endswith(".py"):
+            continue
+        owner = parts[1]
+        shared = owner == "iir_common"
+        service_source = owner in _SERVICE_PACKAGES and not _is_test_file(rel)
+        if not (shared or service_source):
             continue
         text = ctx.read_text(rel)
         if text is None:
@@ -521,9 +528,12 @@ def rule_r4_boundaries_and_size(ctx: ScanContext) -> RuleResult:
         except SyntaxError as exc:
             res.errors.append(RuleError("R4", f"cannot parse {rel}:{exc.lineno}: {exc.msg}"))
             continue
-        package = tuple(rel.split("/")[:-1])
+        package = tuple(parts[:-1])
         for lineno, service in sorted(set(_service_imports(tree, package))):
-            res.violations.append(Violation("R4", rel, lineno, f"reverse dependency on {service}"))
+            if shared:
+                res.violations.append(Violation("R4", rel, lineno, f"reverse dependency on {service}"))
+            elif service not in {owner, "app"}:
+                res.violations.append(Violation("R4", rel, lineno, f"cross-service dependency on {service}"))
     # Size ratchet: ros/*.rs (exclude tests.rs) and web/js/*.js.
     for rel in ctx.files:
         if re.match(r"^Master/Web-Next/src/ros/[^/]+\.rs$", rel):
