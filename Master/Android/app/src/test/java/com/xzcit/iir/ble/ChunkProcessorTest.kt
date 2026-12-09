@@ -2,6 +2,7 @@ package com.xzcit.iir.ble
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -22,20 +23,33 @@ class ChunkProcessorTest {
     }
 
     @Test
-    fun encodeSplitsOnMtuBoundary() {
-        val processor = ChunkProcessor()
-        val fitsExactly = processor.encode(ByteArray(19) { it.toByte() }, mtuPayload = 20)
-        assertEquals(1, fitsExactly.size)
-        assertEquals(20, fitsExactly[0].size)
-        assertEquals(ChunkProcessor.HEADER_LAST, fitsExactly[0][0])
+    fun fragmentsMatchProvisioningService() {
+        // Shared with the Python receiver: name, MTU, payload hex, fragment hex.
+        val fixture = requireNotNull(javaClass.getResourceAsStream("/ble-fragments.tsv"))
+        val cases = fixture.bufferedReader().use { it.readLines() }
+        assertFalse("BLE fragment fixture is empty", cases.isEmpty())
+        for (line in cases) {
+            val (name, mtu, payloadHex, fragmentsHex) = line.split('\t')
+            val payload = decodeHex(payloadHex)
+            val expected = fragmentsHex.split(' ').map(::decodeHex)
+            val processor = ChunkProcessor()
+            val actual = processor.encode(payload, mtuPayload = mtu.toInt())
 
-        val overBoundary = processor.encode(ByteArray(20) { it.toByte() }, mtuPayload = 20)
-        assertEquals(2, overBoundary.size)
-        assertEquals(ChunkProcessor.HEADER_MORE, overBoundary[0][0])
-        assertEquals(20, overBoundary[0].size)
-        assertEquals(ChunkProcessor.HEADER_LAST, overBoundary[1][0])
-        assertEquals(2, overBoundary[1].size)
+            assertEquals(name, expected.size, actual.size)
+            for ((index, fragment) in expected.withIndex()) {
+                assertArrayEquals("$name fragment $index", fragment, actual[index])
+                val result = processor.feed(fragment)
+                if (index < expected.lastIndex) {
+                    assertNull(name, result)
+                } else {
+                    assertArrayEquals(name, payload, result)
+                }
+            }
+        }
     }
+
+    private fun decodeHex(hex: String): ByteArray =
+        hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     @Test
     fun encodeRejectsPayloadOverMaxPayload() {

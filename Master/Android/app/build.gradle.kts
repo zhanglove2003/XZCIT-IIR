@@ -35,6 +35,8 @@ android {
         jvmTarget = "17"
     }
 
+    sourceSets.getByName("test").resources.srcDir("../../BLE/tests/fixtures")
+
     buildFeatures {
         compose = true
     }

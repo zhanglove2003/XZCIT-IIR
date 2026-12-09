@@ -1,10 +1,10 @@
 name: Android Build
 
 # On-demand Android build: pure-JVM unit tests plus a debug APK, triggered only
-# when the Android module (or this workflow) changes. No Gradle wrapper jar is
+# when Android, its shared test vectors, or this workflow changes. No Gradle wrapper jar is
 # used; the hosted Gradle 8.9 distribution is provided by setup-gradle.
-# 按需触发的 Android 构建：纯 JVM 单测 + debug APK，仅在 Android 模块（或本
-# 工作流）变更时触发。不使用 Gradle wrapper jar，由 setup-gradle 提供托管
+# 按需触发的 Android 构建：Android 模块、共享测试样例或本工作流变更时，运行纯 JVM
+# 单测并构建 debug APK。不使用 Gradle wrapper jar，由 setup-gradle 提供托管
 # Gradle 8.9。
 on:
   workflow_dispatch:
@@ -14,6 +14,7 @@ on:
       - 'dev/**'
     paths:
       - 'Master/Android/**'
+      - 'Master/BLE/tests/fixtures/ble-fragments.tsv'
       - '.github/workflows/android-build.yml'
   pull_request:
     branches:
@@ -21,6 +22,7 @@ on:
       - 'feat/**'
     paths:
       - 'Master/Android/**'
+      - 'Master/BLE/tests/fixtures/ble-fragments.tsv'
       - '.github/workflows/android-build.yml'
 
 permissions:
