@@ -1,15 +1,8 @@
 use super::*;
+use axum::response::IntoResponse;
 
-pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response {
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.to_string(),
-    )
-        .into_response()
+fn json_response(status: StatusCode, body: &Value) -> Response {
+    (status, crate::JSON_HEADERS, body.to_string()).into_response()
 }
 
 // ---------------------------------------------------------------------------

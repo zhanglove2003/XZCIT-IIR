@@ -98,6 +98,7 @@
 | OTA 安装启动中断 | 广播异常和请求取消都曾让安装入口永久保留 `busy: true`。首次广播中断时恢复上一次阶段和进度，保留任务历史和值守包，验证后续重试能正常执行。独立复审通过，Windows 定向 73 项通过，香橙派联合 563 项及 29 个子用例通过，日志位于 `~/iir-build/python-precheck.jqalOE/pytest-verified.log`。 |
 | 编码门禁遍历边界 | 仓库放在名为 `build` 的目录下曾产生零文件误通过，生成目录和供应商目录也会被无效遍历。先复现两个问题，再迁移整仓和显式目录的扫描。独立复审通过，Windows 仓库 105 项、香橙派仓库和 Fleet OTA 联合 152 项通过，板上日志位于 `~/iir-build/encoding-fleet.VafBQc/pytest.log`。 |
 | Fleet OTA 单车门控 | 两种格式异常的远端状态曾以 `TypeError` 中断整个批次结果。门控先检查集合与编号，再按必需锁判定。异常车辆跳过，其余车辆继续，正常状态的协议保持兼容。独立复审通过，Windows 本机 HTTP 47 项和香橙派仓库与 Fleet OTA 联合 152 项通过。 |
+| Web-Next JSON 响应头 | 控制台和 ROS HTTP 桥共用内容类型与缓存策略，删除桥模块中重复定义。真实路由契约先在旧实现通过，候选经独立复审，香橙派格式检查、120 项 Rust 测试和 AArch64 musl 发布构建通过。构建日志位于 `~/iir-build/bridge-http.NqLjnd/rust-release.log`。 |
 
 ## 当前验证基线
 

@@ -100,6 +100,74 @@ fn test_token_check_constant_time() {
     assert!(token_ok(&h), "对令牌必须放行");
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn bridge_routes_preserve_the_json_response_contract() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+
+    let _guard = guard();
+    init_all();
+    let app = super::router(&Arc::new(setup().clone()));
+    let frames = "/bridge/frames";
+    let commands = "/bridge/commands?wait_ms=0";
+    let mut cases = vec![
+        (
+            "POST",
+            frames,
+            r#"{"frames":[]}"#,
+            setup().bridge_token.as_deref(),
+            StatusCode::OK,
+            json!({"ok":true,"accepted":0,"cmds_pending":false}),
+        ),
+        (
+            "POST",
+            frames,
+            "{",
+            setup().bridge_token.as_deref(),
+            StatusCode::BAD_REQUEST,
+            json!({"ok":false,"error":"bad_json"}),
+        ),
+        (
+            "GET",
+            commands,
+            "",
+            setup().bridge_token.as_deref(),
+            StatusCode::OK,
+            json!({"cmds":[],"cursor":0}),
+        ),
+    ];
+    for (method, uri) in [("POST", frames), ("GET", commands)] {
+        for token in [None, Some("wrong")] {
+            cases.push((
+                method,
+                uri,
+                "",
+                token,
+                StatusCode::UNAUTHORIZED,
+                json!({"ok":false,"error":"unauthorized"}),
+            ));
+        }
+    }
+    for (method, uri, body, token, status, expected) in cases {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header("x-bridge-token", token);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {uri}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    }
+}
+
 #[test]
 fn test_pose_applier_accepts_the_ros_wire_contract() {
     let _guard = guard();
