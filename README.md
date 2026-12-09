@@ -14,7 +14,7 @@
 |---|---|
 | `App/` | STM32 固件业务层：`protocol_v3`（UART3 帧状态机）· `safety_manager`（SOS/ESTOP/UV 门控）· `motor_control` + `diff_kinematics`（PID/差速运动学）· FreeRTOS 任务 |
 | `Core/` | HAL 入口（`main.c`）与中断处理 |
-| `Master/ROS/ros2_ws/` | ROS 2 包：`c50c_uart3`（底盘串口桥）· `c50c_odom`（里程计）· `iir_navigation`（Nav2 导航）· `iir_vision_rknn`（RKNN 视觉）· `iir_interaction`（语音交互）· `opi_robot` · `iir_interfaces` |
+| `Master/ROS/ros2_ws/` | ROS 2 包：`c50c_uart3`（底盘串口桥）· `c50c_odom`（里程计）· `iir_lidar_geometry`（雷达扫描几何）· `iir_navigation`（Nav2 导航）· `iir_vision_rknn`（RKNN 视觉）· `iir_interaction`（语音交互）· `opi_robot` · `iir_interfaces` |
 | `Master/Web-Next/` | Rust axum Web 服务（:8088）：ros / audio / mic / speaker / safety |
 | `Master/Gateway/` | Python 巡检 Gateway（:8089） |
 | `Master/OTA/` | OTA 代理：STM32 ISP 刷写（stm32flash）、整机/模型更新、interlocks 回滚门控 |

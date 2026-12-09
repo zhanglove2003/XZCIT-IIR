@@ -87,7 +87,7 @@ def test_production_ros_build_command(entry, tmp_path):
     assert (verb, base_paths, select, build_base, install_base) == (
         'build', '--base-paths', '--packages-select', '--build-base', '--install-base',
     )
-    assert packages == ['iir_interfaces', 'c50c_odom', 'c50c_uart3', 'opi_robot',
+    assert packages == ['iir_interfaces', 'iir_lidar_geometry', 'c50c_odom', 'c50c_uart3', 'opi_robot',
                         'iir_vision_rknn', 'iir_interaction', 'iir_navigation']
     paths = [src, build, install]
     if os.name == 'nt':

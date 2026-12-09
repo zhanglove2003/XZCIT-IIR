@@ -1,15 +1,14 @@
 """角度映射测试。
 
 区分雷达原始角、ROS LaserScan 角和 base_link 方向。
-现场事实：车头约 0°，左约 −90°，右约 +90°，后约 ±180°。
-被测模块：opi_robot.lidar_node.geometry
+LaserScan 约定：车头约 0°，左约 +90°，右约 −90°，后约 ±180°。
 """
 
 import math
 
 import pytest
 
-from opi_robot.lidar_node import geometry as G
+from iir_lidar_geometry import geometry as G
 
 
 def deg(a):

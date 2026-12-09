@@ -62,7 +62,7 @@ source /opt/ros/humble/setup.bash
 cd Master/ROS/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
-colcon test --packages-select c50c_odom c50c_uart3 opi_robot
+colcon test --packages-select c50c_odom iir_lidar_geometry c50c_uart3 opi_robot
 colcon test-result --verbose
 ```
 

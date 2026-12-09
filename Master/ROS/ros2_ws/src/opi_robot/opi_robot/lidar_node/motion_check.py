@@ -9,7 +9,7 @@
 2. ``obstacle_blocked(direction, ranges, age, geometry)`` 是否应拦停，
    以及原因字符串。
 
-角度约定与 :mod:`opi_robot.lidar_node.geometry` 一致（``geometry.Sector``，
+角度约定与 :mod:`iir_lidar_geometry.geometry` 一致（``geometry.Sector``，
 LaserScan 角空间，弧度）：
 
     车头 0°，左侧 +90°，右侧 −90°，车后 ±180°
@@ -67,7 +67,7 @@ LaserScan 角空间，弧度）：
 
 import math
 
-from . import geometry as G
+from iir_lidar_geometry import geometry as G
 
 FRONT = 'front'
 REAR = 'rear'

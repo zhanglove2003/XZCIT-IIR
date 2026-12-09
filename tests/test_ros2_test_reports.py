@@ -12,6 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / '.github/scripts/require_ros2_tes
 PYTHON_REPORTS = (
     'c50c_odom/pytest.xml',
     'c50c_uart3/pytest.xml',
+    'iir_lidar_geometry/pytest.xml',
     'opi_robot/pytest.xml',
     'iir_vision_rknn/pytest.xml',
     'iir_interaction/pytest.xml',

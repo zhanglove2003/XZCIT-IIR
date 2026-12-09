@@ -23,7 +23,8 @@ import pytest
 TEST_DIR = Path(__file__).resolve().parent
 PKG_SOURCE_ROOT = TEST_DIR.parent
 
-for path in (str(PKG_SOURCE_ROOT), str(TEST_DIR)):
+for path in (str(PKG_SOURCE_ROOT), str(TEST_DIR),
+             str(PKG_SOURCE_ROOT.parent / 'iir_lidar_geometry')):
     if path not in sys.path:
         sys.path.insert(0, path)
 

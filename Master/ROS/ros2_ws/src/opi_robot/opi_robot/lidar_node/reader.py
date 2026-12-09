@@ -17,7 +17,7 @@ import time
 
 from . import codec as C
 from . import health as H
-from . import geometry as G
+from iir_lidar_geometry import geometry as G
 
 BOOT_DELAY_S = 0.0
 DEFAULT_STALE_POINT_AGE = 0.5

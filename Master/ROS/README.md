@@ -6,6 +6,7 @@ Orange Pi 5 Pro 上的 ROS 2 Humble 工作区。现场服务由仓库根目录�
 | --- | --- |
 | [`c50c_uart3`](ros2_ws/src/c50c_uart3/README.md) | 持有 UART3 串口，解析 50 字节状态帧及 v3 扩展遥测，发布底盘诊断、电量、IMU、超声和候选里程计。使用同一个串口下发经过主机运动许可和安全仲裁的控制帧。 |
 | [`c50c_odom`](ros2_ws/src/c50c_odom/c50c_odom/odometry.py) | 提供独立于 ROS 的平面里程计积分器，由串口桥构造候选里程计。 |
+| [`iir_lidar_geometry`](ros2_ws/src/iir_lidar_geometry/iir_lidar_geometry/geometry.py) | 提供雷达扫描角、分箱和扇区计算，由底盘守卫和雷达节点共用。 |
 | [`opi_robot`](ros2_ws/src/opi_robot/setup.py) | 驱动相机与雷达，融合雷达和超声证据并发布 `/drive_safety`。 |
 | [`iir_navigation`](ros2_ws/src/iir_navigation/controller_plugins.xml) | 为 Nav2 提供 `GoalHeadingController` 插件。 |
 | [`iir_vision_rknn`](ros2_ws/src/iir_vision_rknn/iir_vision_rknn/node.py) | 消费共享相机画面，提供巡检抓拍、缺陷结果发布和图片归档。 |

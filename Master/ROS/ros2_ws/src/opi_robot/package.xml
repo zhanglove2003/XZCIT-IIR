@@ -21,6 +21,9 @@
   <depend>diagnostic_msgs</depend>
   <!-- 串口读写：稳定路径重连依赖 pyserial -->
   <exec_depend>python3-serial</exec_depend>
+  <exec_depend>iir_lidar_geometry</exec_depend>
+  <!-- python -m opi_robot.chassis_status reuses the UART status parser. -->
+  <exec_depend>c50c_uart3</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

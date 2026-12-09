@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 REQUIRED_REPORTS = (
     'c50c_odom/pytest.xml',
     'c50c_uart3/pytest.xml',
+    'iir_lidar_geometry/pytest.xml',
     'opi_robot/pytest.xml',
     'iir_vision_rknn/pytest.xml',
     'iir_interaction/pytest.xml',
