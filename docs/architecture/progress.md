@@ -107,14 +107,14 @@
 - 导入点 `eef6402` 来自本地 T3 快照，原 `master` 无提交。相比原文件树，快照仅归一化了 40 个供应商文件的换行。
 - Gateway 49 项通过，ROS-free 电量与导航心跳等 33 项通过，Web Node 64 项通过。历史宿主固件基线通过 Clang 严格构建与 7 项 CTest。
 - Gateway、BLE、离线部署和仓库门禁联合回归 351 项通过，OTA 平台中立定向验证 52 项通过。鉴权批次随后复跑受影响服务。FastAPI 的 Windows 测试依赖给出 `httpx` 弃用提示，CI 已安装 `httpx2`。
-- Windows 的 OTA 完整测试依赖 `termios`，部分 ROS 用例依赖 Linux `fcntl`。完整 Android APK 和实车串口、传感器及设备联调仍需对应环境。
+- Windows 的 OTA 完整测试依赖 `termios`，部分 ROS 用例依赖 Linux `fcntl`。实车串口、传感器及设备联调仍需对应环境。
 - 香橙派已通过韩国跳板恢复访问，目标主机密钥匹配局域网记录。基线 `5330a9c` 完成 STM32 交叉构建、7 项宿主 CTest、Web-Next AArch64 musl 构建和浏览器测试。Humble 构建后收到六份有效报告，共 1506 项、0 失败、4 跳过。Gateway、OTA、BLE、部署和仓库门禁的 Linux 联合套件已通过。固件 Python 互操作由 CTest 注入二进制路径运行。
 - 香橙派以 `881b3ac` 复跑 STM32 交叉构建、7 项宿主 CTest、Web-Next AArch64 musl 构建、111 项 Rust 测试和浏览器套件。STM32 产出 ELF、HEX、BIN，Web-Next 产出 AArch64 静态二进制。
 - 香橙派以 `3abdedc` 从干净空间完成 Humble 全工作区构建。为测试进程加载隔离目录中的 `aiohttp`，仅隔离网络以保留串口测试所需的进程可见性。七份报告共 1508 项，0 错误、0 失败、4 跳过。
 - 带有偏好契约的 Web-Next 源码在香橙派通过 AArch64 musl 发布构建，产出静态链接的 ELF。编译器仍报告已有的 `on_manual_takeover` 未调用，相关现场决策见任务池。
 - 香橙派使用 `aba8588` 的隔离归档样本，在独立网络命名空间通过 Gateway、OTA、BLE、部署和仓库联合回归的 553 项及 29 个子用例。实际板载 systemd 249 验证 `iir.target`、OTA 单元和底盘单元通过。Web-Next 通过格式检查、119 项 Rust 测试、91 项浏览器逻辑测试、AArch64 musl 发布构建及两种模式的 `/api/state` 回环冒烟，ROS 混音器使用替身。构建和退出日志留存于 `~/iir-build/governance-aba8588.2Wtt2T`。
 - 香橙派复验 `47da189` 的业务源码和 `8cb8708` 的 Fleet MCP CI 步骤。仓库、Gateway、OTA、BLE、完整部署目录及 ROS 独立测试共通过 744 项及 100 个子用例，其中 Caddy 使用板上 2.8.4 二进制；Fleet MCP 在独立环境通过另 5 项。ROS 2 Humble 完成 8 个包构建、7 份测试报告，共 1,508 项、0 失败、4 跳过，另通过 4 项桥接契约。STM32 交叉构建产出 ELF、HEX、BIN，宿主 CTest 7 项通过，浏览器逻辑 91 项和 JS 语法检查通过。详细日志位于 `~/iir-build/ota-version-lock.Fx2LqS/`。
-- Android 候选 `b1845ca1` 将系统安装器调用移到已有 UI 动作入口，OTA 协调器只处理下载和设备升级。香橙派用 Kotlin 1.9.24 和 ARM64 JVM 编译平台无关的源码及六个 JUnit 类，35 项通过，日志位于 `~/iir-build/android-core.8aJcfi/junit.log`。独立复审确认旧转发层无其他调用方，行为和异常边界保持。已准备 Gradle 8.9、JDK 17、Android SDK 35 和 rootless QEMU AAPT2，Gradle 依赖解析两次分别因代理 TLS EOF 与 SSH 反向隧道断开，未生成 APK，完整构建待网络稳定后补跑。构建失败日志位于 `~/iir-build/android-apk.fVPHbX/gradle-build.log` 和 `gradle-build-retry.log`。
+- 香橙派从 `034ca03` 源码快照执行 `testDebugUnitTest assembleDebug`，覆盖 `e87ae4c` 的 APK 安装职责迁移和 `034ca03` 的无调用方别名删除。Gradle 8.9、ARM64 JDK 17 和 SDK 35 完成构建，AAPT2 通过无特权 QEMU 运行。六个测试套件共 35 项通过，调试 APK 的 ZIP 完整性和 v2 签名已校验。独立复审已确认安装器迁移的调用方、结果与异常边界。构建和校验日志位于 `~/iir-build/android-apk.fVPHbX/gradle-snapshot-1.log` 和 `verify-034ca03.log`。APK 位于同一目录下的 `source-034ca03/Master/Android/app/build/outputs/apk/debug/app-debug.apk`，SHA-256 为 `1603333cbf37e357481aa2a9a3bf90a7248ffe4d1b26ef269ac0a0d9592b3c67`。Android 真机安装、BLE 与网络切换、托管 CI 和实车验收仍待验证。
 
 ## 最近治理批次
 
@@ -122,7 +122,7 @@
 |---|---|
 | R5 systemd 环境变量扫描 | 门禁此前只识别 `Environment=` 行首的第一个未加引号变量。现在按 systemd 单词规则读取同一指令的多个赋值、引号赋值和反斜杠续行，并排除变量值内部看似赋值的文本。新增回归后架构门禁测试 84 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
 | R6 systemd 安装关系 | 将 `[Unit]` 与 `[Install]` 解析分离，禁止 OTA 单元通过 `WantedBy=iir.target` 或 `RequiredBy=iir.target` 在启用后反向建立生命周期关系。新增回归后架构门禁测试 87 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
-| Android 主机连接别名 | 删除 `AppContainer.updateHost` 这一无调用方的单行兼容转发，保留 `connectHost` 作为主机持久化、旧客户端关闭及 HTTP/OTA 重建的唯一实现。架构门禁测试 87 项通过，独立复审确认同名 `HomeViewModel.updateHost` 属于不同职责。完整 APK 构建仍受板上依赖网络阻塞。 |
+| Android 主机连接别名 | 删除 `AppContainer.updateHost` 这一无调用方的单行兼容转发，保留 `connectHost` 作为主机持久化、旧客户端关闭及 HTTP/OTA 重建的唯一实现。架构门禁测试 87 项通过，独立复审确认同名 `HomeViewModel.updateHost` 属于不同职责。香橙派完成 35 项单测和完整调试 APK 构建。 |
 | systemd 单元解析归属 | R5 和 R6 共用区段与续行读取，删除旧解析分支。两项回归先在旧版复现，覆盖等号周围空白、续行间注释及非 `[Service]` 区段误报。独立复审核对 systemd v249 的读取语义。仓库测试 114 项、R1–R6 和编码门禁通过。 |
 | systemd 安装列表 | R6 读取两个单元的最终 `[Install]` 列表，按 systemd 处理引号、反斜杠及空值清空。四项回归先在旧版复现。香橙派通过 `systemctl --root` 验证隔离目录中的软弱依赖链接、必需依赖链接和空值重置。独立复审、118 项仓库测试、R1–R6 和编码门禁通过。 |
 | Gateway 媒体路由 | `/media/{filename}` 与 `/captures/{filename}` 绑定同一媒体处理函数，删除旧转发层。旧版先通过媒体字节、类型和兼容路由的 OpenAPI 基线。独立复审比对完整 OpenAPI 文档、注册顺序、反向查找及 404 响应。Windows Gateway 59 项测试通过。 |
