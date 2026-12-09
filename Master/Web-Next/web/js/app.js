@@ -526,7 +526,6 @@
   A.util = {
     $: $, T: T, num: num, led: led, setB: setB, midEllide: midEllide,
     ui_confirm: ui_confirm, toast: toast,
-    requireAuth: requireAuth, openAuthDialog: openAuthDialog, onUnauthorized: onUnauthorized,
   };
 
   /* ================= 启动 ================= */

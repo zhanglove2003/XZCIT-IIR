@@ -19,7 +19,6 @@
   function T(el, text) { return A.util.T(el, text); }
   function toast(m, k) { return A.util.toast(m, k); }
   function ui_confirm(el, t, ok) { return A.util.ui_confirm(el, t, ok); }
-  function requireAuth(a) { return A.util.requireAuth(a); }
   /* cross-domain forwarders (resolved at call time after app.js loads A.util). */
   function isManualLocked() { return A.Teleop.isManualLocked(); }
   function navStateText(s) { return A.Status.navStateText(s); }
@@ -88,7 +87,7 @@
       }).catch(function (error) { toast(error.message, 'bad'); });
     });
     record.addEventListener('click', function () {
-      if (!requireAuth('地图录入')) return;
+      if (!C.Auth.require('地图录入')) return;
       record.disabled = true;
       mappingRequest('POST', recording ? '/api/mapping/stop' : '/api/mapping/start')
         .then(function (body) {
@@ -98,17 +97,17 @@
         .finally(function () { record.disabled = false; });
     });
     $('m-nav').addEventListener('click', function () {
-      if (!requireAuth('导航选点')) return;
+      if (!C.Auth.require('导航选点')) return;
       if (!mapReadyOrExplain()) return;
       setMapMode(ui.mapMode === 'nav' ? 'pan' : 'nav');
     });
     $('m-way').addEventListener('click', function () {
-      if (!requireAuth('录入航点')) return;
+      if (!C.Auth.require('录入航点')) return;
       if (!mapReadyOrExplain()) return;
       setMapMode(ui.mapMode === 'way' ? 'pan' : 'way');
     });
     $('m-clear').addEventListener('click', function () {
-      if (!requireAuth('清空航点')) return;
+      if (!C.Auth.require('清空航点')) return;
       if (!ui.draft.length) return;
       ui_confirm($('m-clear'), '再点确认清空', function () {
         ui.draft.length = 0;
@@ -120,13 +119,13 @@
     $('m-fit').addEventListener('click', function () { C.MapView.fit(); });
 
     Store.on('way_click', function (p) {
-      if (!requireAuth('录入航点')) return;
+      if (!C.Auth.require('录入航点')) return;
       ui.draft.push({ x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000 });
       Store.mark(F.ROUTE);
     });
 
     Store.on('nav_click', function (p) {
-      if (!requireAuth('导航')) return;
+      if (!C.Auth.require('导航')) return;
       if (isManualLocked()) {
         toast('当前已锁停，请先点击「恢复」解锁后再导航', 'bad');
         return;
@@ -152,7 +151,7 @@
     Store.on('manual_error', function () { setRelocBusy(false); });
     Store.on('ws_close', function () { setRelocBusy(false); });
     relocBtn.addEventListener('click', function () {
-      if (!requireAuth('重定位')) return;
+      if (!C.Auth.require('重定位')) return;
       // 全局扫描-地图匹配重定位（旧栈 relocalize.py 同款）：垫片用 /map 栅格
       // + 最近 /scan 做 360° 三阶段匹配求真实位姿，不依赖当前位姿——这正是
       // AMCL 漂移/丢失时的自救手段。画面若有位姿则附带（后端仅校验记录）。
@@ -171,7 +170,7 @@
       }
     });
     $('btn-us-rearm').addEventListener('click', function () {
-      if (!requireAuth('重启超声波')) return;
+      if (!C.Auth.require('重启超声波')) return;
       C.WS.send({ t: 'ultrasonic_rearm' });
     });
     // 传感器重启：服务端白名单映射 systemd --user 单元（相机/雷达同属
@@ -179,14 +178,14 @@
     [['btn-sn-cam', 'camera', '重启相机'], ['btn-sn-lidar', 'lidar', '重启雷达'],
      ['btn-sn-chassis', 'chassis', '重启底盘']].forEach(function (p) {
       $(p[0]).addEventListener('click', function () {
-        if (!requireAuth(p[2])) return;
+        if (!C.Auth.require(p[2])) return;
         if (C.WS.send({ t: 'sensor_restart', sensor: p[1] })) {
           toast(p[2] + '指令已下发，恢复需十几秒', 'ok');
         }
       });
     });
     $('btn-nav-home').addEventListener('click', function () {
-      if (!requireAuth('回场')) return;
+      if (!C.Auth.require('回场')) return;
       if (isManualLocked()) {
         toast('当前已锁停，请先点击「恢复」解锁后再回场', 'bad');
         return;
@@ -199,16 +198,16 @@
       }
     });
     $('btn-nav-cancel').addEventListener('click', function () {
-      if (!requireAuth('取消导航')) return;
+      if (!C.Auth.require('取消导航')) return;
       C.WS.send({ t: 'nav_cancel' });
     });
     $('btn-patrol-save').addEventListener('click', function () {
-      if (!requireAuth('保存路线')) return;
+      if (!C.Auth.require('保存路线')) return;
       if (!ui.draft.length) { toast('请先用「录入航点」点选航点', 'bad'); return; }
       C.WS.send({ t: 'patrol_save', points: ui.draft.slice() });
     });
     $('btn-patrol-start').addEventListener('click', function () {
-      if (!requireAuth('开始巡航')) return;
+      if (!C.Auth.require('开始巡航')) return;
       // 巡航一旦启动车会自己动：走二次确认（第一次点击只切确认态）
       ui_confirm($('btn-patrol-start'), '再点确认发车', function () {
         C.WS.send({ t: 'patrol_start' });
@@ -224,7 +223,7 @@
       });
     });
     $('btn-motion-rearm').addEventListener('click', function () {
-      if (!requireAuth('恢复')) return;
+      if (!C.Auth.require('恢复')) return;
       C.WS.send({ t: 'motion_rearm' });
     });
 

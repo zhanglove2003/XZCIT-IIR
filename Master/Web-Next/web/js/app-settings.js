@@ -11,7 +11,6 @@
 
   function $(id) { return A.util.$(id); }
   function toast(m, k) { return A.util.toast(m, k); }
-  function requireAuth(a) { return A.util.requireAuth(a); }
 
   /* ================= 鉴权与请求 ================= */
 
@@ -26,7 +25,7 @@
     return Store.fetchWithAdminToken(url, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 401) {
-          A.util.onUnauthorized(j.message);
+          C.Auth.onUnauthorized(j.message);
           throw new Error('unauthorized');
         }
         if (!r.ok) throw new Error(j.message || j.error || '请求失败');
@@ -38,14 +37,14 @@
   /* ================= 偏好与 Web 设置 ================= */
 
   function savePrefs(patch) {
-    if (!requireAuth('保存设置')) return;
+    if (!C.Auth.require('保存设置')) return;
     api('PUT', '/api/settings/prefs', patch)
       .then(function () { toast('设置已保存', 'ok'); })
       .catch(function (e) { toast(e.message || '保存失败', 'bad'); });
   }
 
   function saveWeb() {
-    if (!requireAuth('保存设置')) return;
+    if (!C.Auth.require('保存设置')) return;
     var portEl = $('set-web-port');
     var forceEl = $('set-force-https');
     var port = Number(portEl && portEl.value);
@@ -86,7 +85,7 @@
   }
 
   function scanWifi() {
-    if (!requireAuth('扫描 Wi-Fi')) return;
+    if (!C.Auth.require('扫描 Wi-Fi')) return;
     var btn = $('set-wifi-scan');
     var listEl = $('set-wifi-list');
     if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
@@ -99,7 +98,7 @@
   }
 
   function connectWifi() {
-    if (!requireAuth('连接 Wi-Fi')) return;
+    if (!C.Auth.require('连接 Wi-Fi')) return;
     var ssidEl = $('set-wifi-ssid');
     var passEl = $('set-wifi-pass');
     var ssid = ssidEl ? ssidEl.value.trim() : '';

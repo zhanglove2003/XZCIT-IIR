@@ -21,7 +21,6 @@
   function T(el, text) { return A.util.T(el, text); }
   function setB(el, text, q) { return A.util.setB(el, text, q); }
   function toast(m, k) { return A.util.toast(m, k); }
-  function requireAuth(a) { return A.util.requireAuth(a); }
 
   /* ================= 音量条 ================= */
 
@@ -143,7 +142,7 @@
 
   function bindDevices() {
     $('btn-spk-test').addEventListener('click', function () {
-      if (!requireAuth('测试喇叭')) return;
+      if (!C.Auth.require('测试喇叭')) return;
       C.WS.send({ t: 'speaker_test' });
     });
     var micRecBtn = $('btn-mic-rec');
@@ -152,7 +151,7 @@
       micRecBtn.addEventListener('click', function () {
         if (micUi.pending || micUi.phase === 'starting' || micUi.phase === 'stopping' || micUi.playing) return;
         var stopping = micUi.recording;
-        if (!requireAuth(stopping ? '结束录音' : '麦克风录音')) return;
+        if (!C.Auth.require(stopping ? '结束录音' : '麦克风录音')) return;
         var cmd = stopping ? 'mic_record_stop' : 'mic_record_start';
         micUi.pending = stopping ? 'stop' : 'start';
         micUi.pendingAt = Date.now();
@@ -166,7 +165,7 @@
     if (micPlayBtn) {
       micPlayBtn.addEventListener('click', function () {
         if (!micUi.has_recording || micUi.recording || micUi.playing || micUi.pending) return;
-        if (!requireAuth('播放录音')) return;
+        if (!C.Auth.require('播放录音')) return;
         micUi.pending = 'play';
         micUi.pendingAt = Date.now();
         if (!C.WS.send({ t: 'mic_play' })) {
@@ -196,7 +195,7 @@
       showVolume(vol, vol.value);
     });
     vol.addEventListener('change', function () {
-      if (!requireAuth('调节音量')) return;
+      if (!C.Auth.require('调节音量')) return;
       var value = Number(vol.value);
       pendingSpeaker = { value: value, at: Date.now(), sent: true };
       C.WS.send({ t: 'speaker_volume', volume: value });
@@ -248,7 +247,7 @@
     var talk = $('interaction-talk');
     var held = false;
     function pressTalk() {
-      if (held || !requireAuth('对讲')) return;
+      if (held || !C.Auth.require('对讲')) return;
       held = true;
       talk.classList.toggle('active', true);
       T(talk, '松开停止');
@@ -286,7 +285,7 @@
     });
     Store.on('ws_close', function () { microphoneMuted = null; mute.disabled = true; });
     mute.addEventListener('click', function () {
-      if (!requireAuth('小车麦克风')) return;
+      if (!C.Auth.require('小车麦克风')) return;
       mute.disabled = true;
       interaction.setMicrophoneMuted(!microphoneMuted).then(showMicrophone).catch(function (error) {
         toast(error.message, 'bad');

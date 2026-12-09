@@ -39,12 +39,12 @@ function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
     T(el, text) { el.textContent = text; },
     setB(el, text) { el.textContent = text; },
     toast(text) { messages.push(text); },
-    requireAuth(action) { actions.push(action); return authorized; },
   };
   const window = { location: { hostname: '192.168.1.224' }, C50C: {
     Store: { FLAGS: {}, state: { ui: { page: 'control', authed: true }, status },
       on(name, fn) { (events[name] ||= []).push(fn); } },
     WS: { send(command) { commands.push({ ...command }); return sendOk; } },
+    Auth: { require(action) { actions.push(action); return authorized; } },
     App: { util, Teleop: { syncPadHint() {} } },
     Interaction: { create() { return interaction; } },
   } };

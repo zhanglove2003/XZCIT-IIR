@@ -161,7 +161,10 @@ function deferredReads({ withSocket = false } = {}) {
       close() {}
     } : undefined,
   };
-  context.window.C50C = { Store: { getToken: () => 'token', fetchWithAdminToken: context.fetch } };
+  context.window.C50C = {
+    Auth: { require: () => true, onUnauthorized() {} },
+    Store: { getToken: () => 'token', fetchWithAdminToken: context.fetch },
+  };
   loadInspection(context);
   return {
     inspection: context.window.C50C.Inspection, location, image, health, history, pending, status, button,

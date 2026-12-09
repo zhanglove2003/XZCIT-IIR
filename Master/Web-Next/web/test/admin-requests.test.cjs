@@ -7,6 +7,7 @@ const vm = require('node:vm');
 function fixture({ search = '', savedGateway = '', respond }) {
   const elements = new Map();
   const unauthorized = [];
+  const actions = [];
   const requests = [];
   const documentListeners = {};
   const noop = () => {};
@@ -23,14 +24,12 @@ function fixture({ search = '', savedGateway = '', respond }) {
   }
   const C = {
     Auth: {
-      require: () => C.Store.state.ui.authed,
+      require: action => { actions.push(action); return C.Store.state.ui.authed; },
       onUnauthorized: message => unauthorized.push(message),
     },
     App: { util: {
       $: element,
       T: (el, text) => { el.textContent = text; },
-      requireAuth: () => C.Store.state.ui.authed,
-      onUnauthorized: message => C.Auth.onUnauthorized(message),
       toast() {},
     } },
   };
@@ -82,7 +81,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
     document.readyState = 'interactive';
     documentListeners.DOMContentLoaded?.();
   }
-  return { C, load, element, requests, unauthorized, bootWithSavedToken };
+  return { C, load, element, requests, unauthorized, actions, bootWithSavedToken };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -162,6 +161,10 @@ test('Wi-Fi settings send an authenticated JSON request and invalidate login for
   f.C.App.Settings.bind();
   f.element('set-wifi-ssid').value = ' robot ';
   f.element('set-wifi-pass').value = 'password';
+  f.C.Store.state.ui.authed = false;
+  f.element('set-wifi-connect').handlers.click();
+  assert.deepEqual(f.requests, []);
+  f.C.Store.state.ui.authed = true;
   f.element('set-wifi-connect').handlers.click();
   await flush();
 
@@ -172,6 +175,7 @@ test('Wi-Fi settings send an authenticated JSON request and invalidate login for
   assert.equal(connect.headers.get('Authorization'), 'Bearer web-token');
   assert.equal(connect.headers.get('Content-Type'), 'application/json');
   assert.deepEqual(JSON.parse(connect.options.body), { ssid: 'robot', password: 'password' });
+  assert.deepEqual(f.actions, ['连接 Wi-Fi', '连接 Wi-Fi']);
   assert.deepEqual(f.unauthorized, ['Settings login expired']);
 });
 

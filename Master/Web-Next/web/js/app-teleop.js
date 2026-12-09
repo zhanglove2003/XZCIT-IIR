@@ -16,7 +16,6 @@
   function $(id) { return A.util.$(id); }
   function T(el, text) { return A.util.T(el, text); }
   function toast(m, k) { return A.util.toast(m, k); }
-  function requireAuth(a) { return A.util.requireAuth(a); }
 
   /* 手动控制：WASD + 方向键 = 同一批机械方向键（键码拆一套，方向共用） */
   var DIR_BTN = { fwd: null, left: null, right: null, rev: null };
@@ -59,7 +58,7 @@
 
   function press(id) {
     if (!ui.authed) {
-      requireAuth('手动控制');
+      C.Auth.require('手动控制');
       return;
     }
     if (DIR_BTN[id].disabled || pressed.indexOf(id) >= 0) return;
@@ -141,7 +140,7 @@
       if (keyHasModifier(e) || keyTargetIsEditable(e) || ui.page !== 'control') return;
       if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();            // 防滚页
-        if (!e.repeat) estop();        // 等同 btn-estop（未登录走 requireAuth 提示）
+        if (!e.repeat) estop();        // 等同 btn-estop
         return;
       }
       var id = KEYBIND[e.code] || KEYBIND[e.key];
@@ -168,7 +167,7 @@
     for (var i = 0; i < gears.length; i++) {
       gears[i].addEventListener('click', function (e) {
         var v = parseFloat(e.currentTarget.getAttribute('data-v'));
-        if (v > 0 && !requireAuth('切换档位')) return;
+        if (v > 0 && !C.Auth.require('切换档位')) return;
         if (v > 0 && isManualLocked()) {
           toast('请先点击「恢复」解除锁停，再挂挡', 'bad');
           return;

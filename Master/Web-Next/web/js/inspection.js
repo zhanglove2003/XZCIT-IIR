@@ -132,12 +132,12 @@
     if (state.capture) return;
     // Require administrator login before triggering inspection capture writes.
     // 触发巡检抓拍写操作前校验管理员登录态，未登录时引导打开登录弹窗。
-    if (C.Auth && !C.Auth.require('巡检抓拍')) {
+    if (!C.Auth.require('巡检抓拍')) {
       setStatus('请先登录', 'bad');
       return;
     }
     var store = C.Store;
-    if (!store || !store.getToken()) {
+    if (!store.getToken()) {
       setStatus('请先登录', 'bad');
       return;
     }
@@ -160,7 +160,7 @@
         archive: true,
       }),
     }).then(function (response) {
-      if (response.status === 401 && C.Auth && C.Auth.onUnauthorized) {
+      if (response.status === 401) {
         C.Auth.onUnauthorized('巡检抓拍未登录或令牌已失效');
       }
       return response.json().then(function (body) {

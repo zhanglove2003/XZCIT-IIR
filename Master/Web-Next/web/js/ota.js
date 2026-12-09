@@ -20,11 +20,6 @@
     if (loginBtn) loginBtn.hidden = !!authed;
   }
 
-  function requireAuth(action) {
-    if (C.Auth && typeof C.Auth.require === 'function') return C.Auth.require(action || '系统升级');
-    return !!Store.getToken();
-  }
-
   function request(url, options) {
     if (!Store.getToken()) {
       syncAuthUi(false);
@@ -95,7 +90,7 @@
   }
 
   function upload(file) {
-    if (!requireAuth('上传升级包')) return;
+    if (!C.Auth.require('上传升级包')) return;
     if (!file || !/\.tar\.gz$/i.test(file.name)) { setText('ota-upload-result', '请选择 .tar.gz 离线包'); return; }
     var form = new FormData(); form.append('file', file);
     setText('ota-upload-result', '正在预检…');
@@ -109,7 +104,7 @@
   }
 
   function apply() {
-    if (!requireAuth('开始系统升级')) return;
+    if (!C.Auth.require('开始系统升级')) return;
     if (!state.packageId || state.busy) return;
     if (!window.confirm('确认开始 OTA 升级？升级期间请勿断电。')) return;
     state.busy = true;
@@ -121,7 +116,7 @@
   }
 
   function rollback() {
-    if (!requireAuth('回滚系统版本')) return;
+    if (!C.Auth.require('回滚系统版本')) return;
     if (!window.confirm('确认回滚到上一版本？')) return;
     request('/api/ota/rollback', { method: 'POST' }).then(function (r) {
       return r.json().then(function (body) { if (!r.ok) throw new Error(body.detail || r.status); return body; });
@@ -133,7 +128,7 @@
   function bind() {
     var loginBtn = $('ota-login-btn');
     if (loginBtn) loginBtn.addEventListener('click', function () {
-      if (C.Auth && typeof C.Auth.openDialog === 'function') C.Auth.openDialog('系统升级');
+      C.Auth.openDialog('系统升级');
     });
     var input = $('ota-file'); if (input) input.addEventListener('change', function () {
       if (input.files && input.files[0]) upload(input.files[0]);

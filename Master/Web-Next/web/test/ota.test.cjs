@@ -53,19 +53,24 @@ test('OTA requests use unified session token without X-IIR-Role header', async (
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/html.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/store.js'), 'utf8'), context);
   const { Store } = context.window.C50C;
+  const authActions = [];
+  context.window.C50C.Auth = {
+    require(action) { authActions.push(action); return Store.state.ui.authed; },
+  };
   vm.runInContext(fs.readFileSync(OTA_JS, 'utf8'), context);
 
-  // Without token: no status request fired, upload/rollback gated by auth.
-  // 未登录时不发起状态请求，上传与回滚操作被鉴权拦截。
+  // Without an authenticated session, uploads and rollbacks go through the shell.
   context.window.C50C.OTA.refresh();
   const archive = new File(['archive'], 'test.tar.gz');
+  Store.setToken('secret-token');
   context.window.C50C.OTA.upload(archive);
   context.window.C50C.OTA.rollback();
   assert.equal(requests.length, 0);
+  assert.deepEqual(authActions, ['上传升级包', '回滚系统版本']);
 
   // With unified token: requests carry Authorization: Bearer <token> and no X-IIR-Role.
   // 登录后所有 OTA 请求自动携带 Bearer 令牌，不再附带旧版 X-IIR-Role 头。
-  Store.setToken('secret-token');
+  Store.state.ui.authed = true;
   context.window.C50C.OTA.refresh();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, '/api/ota/status');

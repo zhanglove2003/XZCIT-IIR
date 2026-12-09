@@ -18,7 +18,6 @@
   function setB(el, t, q) { return A.util.setB(el, t, q); }
   function midEllide(el, t) { return A.util.midEllide(el, t); }
   function toast(m, k) { return A.util.toast(m, k); }
-  function onUnauthorized(m) { return A.util.onUnauthorized(m); }
   /* cross-domain forwarders. */
   function setGear(v) { return A.Teleop.setGear(v); }
   function syncPadHint() { return A.Teleop.syncPadHint(); }
@@ -41,7 +40,7 @@
     }
     Store.fetchWithAdminToken('/api/wslog')
       .then(function (r) {
-        if (r.status === 401) onUnauthorized('日志接口未登录或令牌已失效');
+        if (r.status === 401) C.Auth.onUnauthorized('日志接口未登录或令牌已失效');
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
