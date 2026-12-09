@@ -17,6 +17,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pytest
+
 from OTA.app.backends import HostUpdater
 from OTA.app.manifest import load_package
 
@@ -134,14 +136,35 @@ def test_build_ota_package_rejects_missing_health_entry(tmp_path):
     assert not output.exists()
 
 
-def test_built_package_installs_through_real_host_updater(tmp_path):
+def test_build_ota_package_rejects_prebuilt_without_health_entry(tmp_path):
+    prebuilt = tmp_path / 'prebuilt.tar.gz'
+    with tarfile.open(prebuilt, 'w:gz') as archive:
+        archive.add(_deploy_dir(tmp_path, health=False), arcname='deploy')
+    output = tmp_path / 'ota.tar.gz'
+
+    result = run_builder(output, '1.2.0', prebuilt)
+
+    assert result.returncode != 0
+    assert 'ValueError: master bundle missing deploy/health.sh' in result.stderr
+    assert not output.exists()
+
+
+@pytest.mark.parametrize('prebuilt', [False, True], ids=['raw', 'prebuilt'])
+def test_built_package_installs_through_real_host_updater(tmp_path, prebuilt):
     """The built package installs through the real HostUpdater.
     构建出的包可经真实 HostUpdater 完成安装。
     """
     binary = _raw_binary(tmp_path)
     deploy = _deploy_dir(tmp_path)
     output = tmp_path / 'ota.tar.gz'
-    run_builder(output, '2.0.0', binary, deploy).check_returncode()
+    if prebuilt:
+        bundle = tmp_path / 'master.tar.gz'
+        with tarfile.open(bundle, 'w:gz') as archive:
+            archive.add(deploy, arcname='deploy')
+            archive.add(binary, arcname='Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next')
+        run_builder(output, '2.0.0', bundle).check_returncode()
+    else:
+        run_builder(output, '2.0.0', binary, deploy).check_returncode()
 
     loaded = load_package(output, tmp_path / 'work' / 'extract')
     master_artifact = loaded.artifact_paths['master_bundle']
