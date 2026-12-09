@@ -193,6 +193,10 @@ jobs:
             deploy/test/test_fleet_ota.py deploy/test/test_camera_rotation.py \
             deploy/test/test_camera_service.py deploy/test/test_boot_selfcheck.py \
             deploy/test/test_bootstrap_github.py deploy/test/test_ros_workspace_build.py
+      - name: Verify offline provisioning and site configuration
+        run: |
+          python -m pytest -q deploy/test/test_provision.py \
+            deploy/test/test_ensure_site_env.py deploy/test/test_wifi_hotspot.py
       - name: Run battery and Nav2 heartbeat unit tests
         # These tests are ROS-free; they cover voltage conversion, the 2 s
         # freshness gate and the 1 Hz task-state heartbeat contract.
