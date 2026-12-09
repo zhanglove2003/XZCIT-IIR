@@ -27,7 +27,7 @@ from iir_common.websocket import WebSocketBroadcast
 
 from .runtime import build_backends, build_version_verifier, VersionVerificationError
 from .telemetry import GatewayStateReader, TelemetryError
-from .interlocks import InterlockInputs, all_passed, evaluate_interlocks
+from .interlocks import all_passed, evaluate_interlocks, evaluate_vehicle_interlocks
 from .manifest import LoadedPackage, PackageError, load_package, remove_tree
 from .models import ApplyRequest, InterlockStatus, OtaStatus, UploadPreview
 from .settings import Settings
@@ -267,7 +267,7 @@ def create_app(settings: Settings | None = None, *,
         inputs = await current_inputs()
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        checks = evaluate_interlocks(inputs)[:3]
+        checks = evaluate_vehicle_interlocks(inputs)
         if not all_passed(checks):
             raise HTTPException(status_code=409, detail='OTA_INTERLOCK_BLOCKED')
         state.busy = True

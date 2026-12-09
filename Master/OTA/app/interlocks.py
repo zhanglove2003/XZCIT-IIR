@@ -34,26 +34,14 @@ class InterlockInputs:
     version_match: bool | None = None
 
 
-def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) -> list[InterlockStatus]:
-    """Evaluate LOCK-1..LOCK-5 and return structured statuses.
-    评估 LOCK-1..LOCK-5 并返回结构化状态。
+def evaluate_vehicle_interlocks(inputs: InterlockInputs) -> list[InterlockStatus]:
+    """Evaluate the vehicle conditions shared by updates and rollbacks.
+    评估安装和回滚共用的车辆状态互锁。
     """
-    target = inputs.manifest_target or {}
-    expected = {
-        'mcu': inputs.target_mcu,
-        'chassis_type': inputs.chassis_type,
-        'host_arch': inputs.host_arch,
-    }
-    manifest_match = all(
-        target.get(key) == value for key, value in expected.items()
-    ) and all(expected.values())
-
     lock1 = abs(inputs.vx_mps) < 0.01 and abs(inputs.vz_rad_s) < 0.02 \
         and not inputs.nav_active and not inputs.patrol_active and not inputs.dock_active
     lock2 = not inputs.sos_active
     lock3 = inputs.battery_pct >= 30.0 or inputs.charging
-    lock5 = bool(inputs.version_match) if post_flash else True
-
     return [
         InterlockStatus(
             lock_id='LOCK-1', name='stationary',
@@ -67,6 +55,26 @@ def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) ->
             lock_id='LOCK-3', name='battery',
             passed=lock3,
             detail=f'battery={inputs.battery_pct:.1f}% charging={inputs.charging}' if not lock3 else 'battery/charging sufficient'),
+    ]
+
+
+def evaluate_interlocks(inputs: InterlockInputs, *, post_flash: bool = False) -> list[InterlockStatus]:
+    """Evaluate LOCK-1..LOCK-5 and return structured statuses.
+    评估 LOCK-1..LOCK-5 并返回结构化状态。
+    """
+    target = inputs.manifest_target or {}
+    expected = {
+        'mcu': inputs.target_mcu,
+        'chassis_type': inputs.chassis_type,
+        'host_arch': inputs.host_arch,
+    }
+    manifest_match = all(
+        target.get(key) == value for key, value in expected.items()
+    ) and all(expected.values())
+    lock5 = bool(inputs.version_match) if post_flash else True
+
+    return [
+        *evaluate_vehicle_interlocks(inputs),
         InterlockStatus(
             lock_id='LOCK-4', name='manifest_target',
             passed=manifest_match,
@@ -85,4 +93,4 @@ def all_passed(statuses: list[InterlockStatus]) -> bool:
     return bool(statuses) and all(item.passed for item in statuses)
 
 
-__all__ = ['InterlockInputs', 'all_passed', 'evaluate_interlocks']
+__all__ = ['InterlockInputs', 'all_passed', 'evaluate_interlocks', 'evaluate_vehicle_interlocks']
