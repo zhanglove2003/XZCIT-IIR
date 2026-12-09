@@ -185,11 +185,18 @@ def create_app(settings: Settings | None = None, *,
         interlocks = evaluate_interlocks(replace(inputs, manifest_target=package.manifest.target.model_dump()))
         if not all_passed(interlocks):
             raise HTTPException(status_code=409, detail={'code': 'OTA_INTERLOCK_BLOCKED', 'interlocks': [item.model_dump() for item in interlocks]})
+        job = {'job_id': uuid.uuid4().hex[:12], 'scope': scope, 'status': 'running'}
+        previous_progress = state.stage, state.progress
         state.busy = True
         state.stage = 'PRECHECK'
         state.progress = 0
-        await manager.broadcast({'t': 'ota_progress', 'stage': state.stage, 'percent': 0})
-        job = {'job_id': uuid.uuid4().hex[:12], 'scope': scope, 'status': 'running'}
+        try:
+            await manager.broadcast({'t': 'ota_progress', 'stage': state.stage, 'percent': 0})
+        except BaseException:
+            # No backend has started, so restore the last settled progress.
+            state.stage, state.progress = previous_progress
+            state.busy = False
+            raise
         try:
             if scope in ('all', 'firmware'):
                 firmware = package.artifact_paths.get('firmware')

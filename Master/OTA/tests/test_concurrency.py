@@ -2,9 +2,10 @@
 验证并发请求期间 OTA 升级包的变化。
 """
 
+import asyncio
 import io
 import tarfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
@@ -181,3 +182,36 @@ def test_package_replacement_during_telemetry_blocks_apply(tmp_path):
             assert response.status_code == 409
             assert response.json()['detail'] == 'package changed during precheck; upload again'
             assert backend.calls == []
+
+
+@pytest.mark.parametrize('interrupt', ['broadcast failure', 'request cancellation'])
+def test_interrupted_precheck_leaves_previous_job_and_allows_retry(tmp_path, monkeypatch, interrupt):
+    backend = Backend()
+    with client_for(tmp_path, flasher=backend) as client:
+        upload = client.post('/api/ota/upload', headers=HEADERS,
+                             files={'file': ('release.tar.gz', _package_bytes(tmp_path))})
+        assert upload.status_code == 200, upload.text
+        request = {'package_id': upload.json()['package_id'], 'scope': 'firmware'}
+        applied = client.post('/api/ota/apply', headers=HEADERS, json=request)
+        assert applied.status_code == 200, applied.text
+        before = client.get('/api/ota/status', headers=HEADERS).json()
+        assert before['stage'] == 'DONE'
+
+        async def interrupt_broadcast(_manager, payload):
+            assert payload == {'t': 'ota_progress', 'stage': 'PRECHECK', 'percent': 0}
+            if interrupt == 'request cancellation':
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+            raise RuntimeError('progress broadcast failed')
+
+        expected = (asyncio.CancelledError, CancelledError) if interrupt == 'request cancellation' else RuntimeError
+        with monkeypatch.context() as patch:
+            patch.setattr(ota_main.WebSocketBroadcast, 'broadcast', interrupt_broadcast)
+            with pytest.raises(expected):
+                client.post('/api/ota/apply', headers=HEADERS, json=request)
+
+        assert backend.calls == ['flash']
+        assert client.get('/api/ota/status', headers=HEADERS).json() == before
+        retry = client.post('/api/ota/apply', headers=HEADERS, json=request)
+        assert retry.status_code == 200, retry.text
+        assert backend.calls == ['flash', 'flash']
