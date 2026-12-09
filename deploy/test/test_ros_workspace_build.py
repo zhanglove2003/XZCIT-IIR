@@ -1,4 +1,4 @@
-"""Check the colcon command used by both deployment entry points without ROS."""
+"""Check the installer and fleet staging commands without ROS or network access."""
 
 import os
 from pathlib import Path
@@ -39,7 +39,10 @@ def test_production_ros_build_command(entry, tmp_path):
     if entry == 'install':
         write_command(commands / 'id', 'echo dialout\n')
         write_command(commands / 'mediamtx', 'echo v1.11.3\n')
-        write_command(commands / 'python3', ':\n')
+        write_command(commands / 'python3',
+                      'if [[ $1 == -m && $2 == pip && $3 == install ]]; then\n'
+                      '    printf "%s\\n" "$@" > "$TEST_PIP_ARGS"\n'
+                      'fi\n')
         write_command(deploy / 'install-python-deps.sh', ':\n')
         env |= {
             'IIR_DEPLOY_DIR': deploy.as_posix(),
@@ -47,7 +50,9 @@ def test_production_ros_build_command(entry, tmp_path):
             'IIR_MEDIAMTX_BIN': 'mediamtx',
             'IIR_KWS_KEYWORDS': (tmp_path / 'keywords').as_posix(),
             'IIR_OTA_ROOT': tmp_path.as_posix(),
+            'IIR_PIP_INDEX_URL': 'https://packages.example/simple',
             'IIR_ROS_SETUP': setup.as_posix(),
+            'TEST_PIP_ARGS': (tmp_path / 'pip-args').as_posix(),
         }
         command = [str(deploy / 'install.sh')]
         expected = ['humble']
@@ -90,9 +95,16 @@ def test_production_ros_build_command(entry, tmp_path):
     assert packages == ['iir_interfaces', 'iir_lidar_geometry', 'c50c_odom', 'c50c_uart3', 'opi_robot',
                         'iir_vision_rknn', 'iir_interaction', 'iir_navigation']
     paths = [src, build, install]
+    expected_paths = [workspace / part for part in ('src', 'build', 'install')]
+    if entry == 'install':
+        *pip_args, interaction = (tmp_path / 'pip-args').read_text(encoding='utf-8').splitlines()
+        assert pip_args == ['-m', 'pip', 'install', '--index-url', env['IIR_PIP_INDEX_URL'], 'piper-tts']
+        assert interaction.endswith('[asr]')
+        paths.append(interaction.removesuffix('[asr]'))
+        expected_paths.append(workspace / 'src/iir_interaction')
     if os.name == 'nt':
         # Git Bash may return /tmp/... from pwd and preserve C:/... in the fleet argument.
         paths = subprocess.check_output(
             ['bash', '-c', 'cygpath -am "$@"', 'bash', *paths], text=True,
         ).splitlines()
-    assert [Path(path) for path in paths] == [workspace / part for part in ('src', 'build', 'install')]
+    assert [Path(path) for path in paths] == expected_paths

@@ -29,6 +29,7 @@ flowchart LR
 |---|---|---|
 | STM32 | `Core/Src/main.c` 装配 HAL 与 FreeRTOS，`App/tasks/` 编排控制、IMU 和遥测 | `App/protocol/`、`safety/`、`kinematics/`、`control/` 为宿主测试可用的 C 逻辑。`Drivers/BSP/` 接设备，电机 BSP 注册控制输出。CMake 与 `C50C_HAL.ioc` 定义构建和板级约束。 |
 | 底盘和 ROS | `run-chassis.sh`、`run-nav.sh`、`run-mapping.sh`、`run-vision.sh`、`run-ros.sh`。ROS 包在 `Master/ROS/ros2_ws/src/` | `c50c_uart3` 与 `opi_robot` 都依赖 `iir_lidar_geometry`。`c50c_uart3` 依赖 `c50c_odom`，`opi_robot.chassis_status` 使用 `c50c_uart3` 的帧解析器，`iir_vision_rknn` 依赖 `iir_interfaces`。其余跨包协作主要经 DDS、Nav2 插件与启动脚本。 |
+| 语音交互 | `iir_interaction` 提供音频控制、ASR 和 ROS 接入，部署由相应 systemd 单元拉起。 | `iir_interaction/setup.py` 声明 HTTP 依赖和 `asr` 额外依赖。装机使用 `iir_interaction[asr]`，部署脚本提供板端 `piper` 命令。 |
 | Web-Next | `Master/Web-Next/src/main.rs` 装配 axum REST、WebSocket 和 `/bridge`。`src/web_assets.rs` 负责内嵌资源和公开 URL | `web/index.html` 装配原生 JS，设计 token 在 `web/styles/tokens.css`。`deploy/ros_bridge_shim.py` 隔离 ROS 运行环境，HTTP 格式见 `Master/Web-Next/deploy/BRIDGE_PROTOCOL.md`。 |
 | 巡检 Gateway | `run-gateway.sh` → `Master/Gateway/app` FastAPI + ROS 或本地后端。应用生命周期释放遥测采集器及抓拍后端。 | `/api/inspection/*`、`/ws/inspection`、媒体和 `/captures/*` 对应抓拍及归档。独立的本机 `/internal/ota/state` 为 OTA 提供带时间戳的观测，契约见 `Master/Gateway/OTA_STATE.md`。 |
 | OTA Agent | `run-ota-agent.sh` → `Master/OTA/app`，独立 systemd 单元 | `/api/ota/*`、`/ws/ota/*` 管理升级。通过本机 HTTP 获取遥测，分别由板卡、主机和模型后端应用更新。`scripts/build_ota_package.py` 生成清单和载荷，OTA 按清单和部署约束校验。 |
