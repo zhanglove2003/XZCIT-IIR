@@ -212,7 +212,7 @@ class BootstrapGithubTestCase(unittest.TestCase):
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.cfg),
             "IIR_OTA_ROOT": str(self.root),
-            "IIR_BOOTSTRAP_BUNDLE_DIR": str(self.bundle),
+            "IIR_BOOTSTRAP_BUNDLE_DIR": self.bundle.as_posix(),
             "IIR_BOOTSTRAP_WORK_DIR": str(self.work),
             "IIR_BOOTSTRAP_CURL": str(self.stub_bin / "curl"),
             "IIR_BOOTSTRAP_SKIP_PLATFORM_CHECK": "1",
@@ -290,6 +290,8 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertFalse((self.bundle / "releases").exists())
 
     def test_install_auto_assembles_bundle_and_launches(self) -> None:
+        # Named-file checksum output escapes newlines on Unix and backslashes in Windows paths.
+        self.work = self.tmp / ("work\ncache" if os.name == "posix" else "work cache")
         result = self._run("--version", VERSION, "--mode", "auto")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("fake-provision-ok", result.stdout)
@@ -316,7 +318,8 @@ class BootstrapGithubTestCase(unittest.TestCase):
 
         marker = self.provision_marker.read_text(encoding="utf-8").splitlines()
         self.assertIn("--bundle-dir", marker)
-        self.assertIn(str(self.bundle), marker)
+        marker_dir = marker[marker.index("--bundle-dir") + 1]
+        self.assertEqual(Path(marker_dir), self.bundle)
 
     def test_ros_source_skipped_when_package_already_installable(self) -> None:
         self._write_dep_shims("  Candidate: 1.4.2-1ubuntu1")
