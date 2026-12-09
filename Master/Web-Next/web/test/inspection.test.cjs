@@ -137,6 +137,7 @@ function deferredReads({ withSocket = false } = {}) {
   };
   const location = { search: '', origin: 'https://robot.test' };
   const sockets = [];
+  let reconnect;
   const context = {
     window: {}, location, localStorage: { getItem: () => null }, URLSearchParams,
     document: { readyState: 'complete', getElementById: id => elements[id] },
@@ -145,7 +146,9 @@ function deferredReads({ withSocket = false } = {}) {
       if (!pending.has(key)) pending.set(key, []);
       return new Promise((resolve, reject) => pending.get(key).push({ resolve, reject }));
     },
-    setInterval: () => 1, clearInterval() {}, clearTimeout() {},
+    setInterval: () => 1, clearInterval() {},
+    setTimeout(callback) { reconnect = callback; return 1; },
+    clearTimeout() { reconnect = null; },
     WebSocket: withSocket ? class {
       constructor() { sockets.push(this); }
       close() {}
@@ -155,6 +158,7 @@ function deferredReads({ withSocket = false } = {}) {
   vm.runInNewContext(source, context);
   return {
     inspection: context.window.C50C.Inspection, location, image, health, history, pending, status, button,
+    reconnect() { sockets.at(-1).onclose(); reconnect(); },
     alert(id) { sockets.at(-1).onmessage({ data: JSON.stringify({ t: 'inspection_alert', record: record(id) }) }); },
     select(id) { click({ target: { closest: () => ({ getAttribute: () => id }) } }); },
     reply(key, index, data) { pending.get(key)[index].resolve({ ok: true, json: async () => data }); },
@@ -290,4 +294,68 @@ test('a matching alert from a different gateway cannot consume a capture result'
   f.reply('/api/inspection/capture', 0, record('manual'));
   await flush();
   assert.equal(f.image.src, 'https://other.test/media/manual.jpg');
+});
+
+test('late socket copies of consecutive HTTP captures cannot replace a selected record', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  for (const [index, id] of ['first', 'second'].entries()) {
+    f.inspection.capture();
+    f.reply('/api/inspection/capture', index, record(id));
+    await flush();
+  }
+  f.select('selected');
+  f.reply('/api/inspection/selected', 0, record('selected'));
+  await flush();
+
+  f.alert('first');
+  f.alert('second');
+  assert.match(f.image.src, /selected\.jpg$/);
+  assert.equal(f.pending.get('/api/inspection/history').length, 3);
+
+  f.alert('unsolicited');
+  assert.match(f.image.src, /unsolicited\.jpg$/);
+});
+
+test('a replacement connection established before HTTP completion can deliver the same capture', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  f.inspection.capture();
+  f.reconnect();
+  f.reply('/api/inspection/capture', 0, record('manual'));
+  await flush();
+  f.select('selected');
+  f.reply('/api/inspection/selected', 0, record('selected'));
+  await flush();
+
+  f.alert('manual');
+  assert.match(f.image.src, /selected\.jpg$/);
+});
+
+test('a connection opened after HTTP completion does not inherit old capture IDs', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  f.inspection.capture();
+  f.reply('/api/inspection/capture', 0, record('manual'));
+  await flush();
+  f.reconnect();
+  f.select('selected');
+  f.reply('/api/inspection/selected', 0, record('selected'));
+  await flush();
+
+  f.alert('manual');
+  assert.match(f.image.src, /manual\.jpg$/);
+});
+
+test('HTTP completion cannot suppress a matching alert from another gateway', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  f.location.search = '?gateway=https://other.test';
+  f.inspection.capture();
+  f.reply('/api/inspection/capture', 0, record('manual'));
+  await flush();
+  assert.equal(f.image.src, 'https://other.test/media/manual.jpg');
+
+  f.alert('manual');
+  assert.equal(f.image.src, 'https://robot.test/media/manual.jpg');
 });

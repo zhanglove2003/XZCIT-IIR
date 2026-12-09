@@ -8,6 +8,7 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
+  var MAX_UNMATCHED_CAPTURES = 32;
   var state = { active: false, ws: null, wsRetry: null, timer: 0, capture: null };
   var viewEpoch = 0;
   var requestSequence = 0;
@@ -174,7 +175,13 @@
     }).then(function (record) {
       setStatus('抓拍完成', 'ok');
       if (epoch !== viewEpoch) return;
-      if (record && !operation.alerts.has(record.capture_id)) {
+      if (record && record.capture_id && !operation.alerts.has(record.capture_id)) {
+        var connection = state.ws;
+        if (connection && connection.base === base) {
+          var awaiting = connection.httpCaptures;
+          awaiting.add(record.capture_id);
+          if (awaiting.size > MAX_UNMATCHED_CAPTURES) awaiting.delete(awaiting.values().next().value);
+        }
         showRecord(viewUpdate('record'), record, base);
       }
       refreshHistory(base);
@@ -192,17 +199,19 @@
     var snapshot = viewUpdate('record');
     var socket;
     try { socket = new WebSocket(base.replace(/^http/, 'ws') + '/ws/inspection'); } catch (e) { return; }
-    state.ws = socket;
+    var connection = { socket: socket, base: base, httpCaptures: new Set() };
+    state.ws = connection;
     socket.onmessage = function (event) {
-      if (state.ws !== socket) return;
+      if (state.ws !== connection) return;
       var message;
       try { message = JSON.parse(event.data); } catch (e) { return; }
       if (message.t === 'inspection_snapshot') {
         if (message.items) showRecord(snapshot, message.items[0], base);
       } else if (message.t === 'inspection_alert') {
         var record = message.record;
+        if (record && connection.httpCaptures.delete(record.capture_id)) return;
         var operation = state.capture;
-        // Gateway broadcasts a capture before returning its HTTP response.
+        // The browser can consume either delivery of the same capture first.
         if (operation && operation.base === base && record && record.capture_id) {
           operation.alerts.add(record.capture_id);
         }
@@ -211,7 +220,7 @@
       }
     };
     socket.onclose = function () {
-      if (state.ws !== socket) return;
+      if (state.ws !== connection) return;
       state.ws = null;
       state.wsRetry = setTimeout(function () {
         state.wsRetry = null;
@@ -219,7 +228,7 @@
       }, 2000);
     };
     socket.onerror = function () {
-      if (state.ws !== socket) return;
+      if (state.ws !== connection) return;
       try { socket.close(); } catch (e) { /* ignore */ }
     };
   }
@@ -227,10 +236,10 @@
   function closeWs() {
     clearTimeout(state.wsRetry);
     state.wsRetry = null;
-    var socket = state.ws;
+    var connection = state.ws;
     state.ws = null;
-    if (socket) {
-      try { socket.close(); } catch (e) { /* ignore */ }
+    if (connection) {
+      try { connection.socket.close(); } catch (e) { /* ignore */ }
     }
   }
 
