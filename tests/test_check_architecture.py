@@ -481,6 +481,7 @@ def test_r5_reads_legacy_names_from_registry_rows(tmp_path: Path) -> None:
     'Environment=OPI_FIRST=one WEB_SECOND=two',
     'Environment="OPI_FIRST=one" "WEB_SECOND=two words"',
     'Environment=OPI_FIRST=one \\\n    WEB_SECOND=two',
+    'Environment = OPI_FIRST=one\\\n# comment between lines\nWEB_SECOND=two',
 ])
 def test_r5_scans_all_systemd_environment_assignments(tmp_path: Path, directive: str) -> None:
     root = make_repo(tmp_path)
@@ -494,7 +495,16 @@ def test_r5_scans_all_systemd_environment_assignments(tmp_path: Path, directive:
 def test_r5_does_not_parse_assignment_text_inside_systemd_value(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'deploy/systemd/example.service',
-           '[Service]\nEnvironment=IIR_MESSAGE="OPI_NOT_A_VARIABLE=value"\n')
+           '[Service]\nEnvironment="IIR_MESSAGE=text OPI_NOT_A_VARIABLE=value"\n')
+    _assert_clean(run_gate(root))
+
+
+def test_r5_only_reads_environment_in_the_service_section(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/example.service',
+           '[Unit]\nEnvironment=OPI_IGNORED=one\n'
+           '[Service]\nEnvironment=IIR_VALID=two\n'
+           '[Install]\nEnvironment=WEB_IGNORED=three\n')
     _assert_clean(run_gate(root))
 
 
@@ -614,10 +624,10 @@ def test_r6_rejects_ota_install_link_to_target(tmp_path: Path, directive: str) -
     assert '[Install]' in result.stdout
 
 
-def test_r6_ignores_install_directive_in_unit_section(tmp_path: Path) -> None:
+def test_r6_only_reads_lifecycle_directives_in_their_own_sections(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'deploy/systemd/iir-ota-agent.service',
-           '[Unit]\nDescription=OTA\n[Install]\nRequires=iir.target\nWantedBy=default.target\n')
+           '[Unit]\nWantedBy=iir.target\n[Install]\nRequires=iir.target\nWantedBy=default.target\n')
     _assert_clean(run_gate(root))
 
 

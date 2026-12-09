@@ -65,7 +65,7 @@ flowchart LR
 
 | 范围 | 现有验证 |
 |---|---|
-| 仓库 | `scripts/check_encoding.py`、`scripts/check_architecture.py`，`tests/test_check_architecture.py` 负责门禁负例。R6 检查仓库中 OTA 单元与 `iir.target` 的直接 `[Unit]` 生命周期关系，以及底盘的弱依赖。 |
+| 仓库 | `scripts/check_encoding.py`、`scripts/check_architecture.py`，`tests/test_check_architecture.py` 负责门禁负例。R5 检查遗留环境变量登记。R6 检查 OTA 单元与 `iir.target` 的直接生命周期关系及底盘弱依赖，覆盖 `[Unit]` 和 OTA 的 `[Install]` 启用关系。 |
 | 固件 | `cmake --preset stm32-diff-release` 交叉构建，`host-test` 预设构建和运行 CTest。UART 跨语言测试由 CTest 把 `proto_bridge_cli` 路径传给 Python。 |
 | ROS | Humble 环境下 `colcon build`、`colcon test`、七份预期报告的完整性检查和 `colcon test-result`。雷达几何、电量和心跳等测试可脱离 ROS。装机与 fleet 的构建命令用离线替身校验。 |
 | Python | Gateway、OTA、BLE 的 pytest 套件同进程验证，使用各自的限定包名。完整 OTA 测试依赖 Linux TTY/PTY；部分部署测试也需要 Linux 路径和工具。 |

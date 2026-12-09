@@ -318,7 +318,7 @@ Gateway 在同一工作线程持锁调用抓拍后端并写入历史，持久化
 
 ## 080 · R6 持有 systemd 仓库单元的生命周期约束
 
-CI 的 R6 读取 `iir.target` 和 OTA 单元内 `[Unit]` 的字面依赖，拒绝直接启动或停止耦合、OTA 的 `PartOf=` 成员关系，以及目标对底盘的强依赖，要求保留底盘的 `Wants=`。解析按区段读取，处理续行与整行注释。依赖列表累加，空赋值不能清除已有依赖。部署测试继续检查独立启用、用户会话、监听端口和必需服务。现场 drop-in 和间接依赖需要在部署环境核对。[systemd v252 依赖解析](https://github.com/systemd/systemd/blob/v252/src/core/load-fragment.c#L259-L314)
+CI 的 R6 读取 `iir.target` 和 OTA 单元内 `[Unit]` 的字面依赖，拒绝直接启动或停止耦合、OTA 的 `PartOf=` 成员关系，以及目标对底盘的强依赖，要求保留底盘的 `Wants=`。R6 也禁止 OTA 在 `[Install]` 内通过 `WantedBy=` 或 `RequiredBy=` 挂入 `iir.target`。R5 和 R6 共用单元区段、续行、整行注释和赋值边界的读取逻辑，分别处理 `[Service]` 的环境变量赋值及 `[Unit]`、`[Install]` 的依赖列表。`[Unit]` 的依赖列表累加，空赋值不能清除已有依赖。部署测试继续检查独立启用、用户会话、监听端口和必需服务。现场 drop-in 和间接依赖需要在部署环境核对。[systemd v252 依赖解析](https://github.com/systemd/systemd/blob/v252/src/core/load-fragment.c#L259-L314)
 
 ## 081 · 部署脚本共用 Python 服务启动流程
 

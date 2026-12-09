@@ -47,6 +47,7 @@ import shlex
 import subprocess
 import sys
 import tokenize
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from io import StringIO
@@ -365,12 +366,11 @@ def _in_ranges(lineno: int, ranges: list[tuple[int, int]]) -> bool:
     return any(lo <= lineno <= hi for lo, hi in ranges)
 
 
-def _systemd_section_directives(text: str, section: str) -> dict[str, set[str]]:
-    """Read literal, whitespace-separated directives from one systemd section."""
-    directives: dict[str, set[str]] = {}
-    in_section = False
+def _systemd_directives(lines: list[str]) -> Iterator[tuple[str, str, str]]:
+    """Yield (section, key, raw value) after joining systemd logical lines."""
+    section = ""
     continuation = ""
-    for raw in [*text.splitlines(), ""]:
+    for raw in [*lines, ""]:
         if raw.lstrip().startswith(("#", ";")):
             continue
         line = continuation + raw
@@ -381,24 +381,11 @@ def _systemd_section_directives(text: str, section: str) -> dict[str, set[str]]:
         continuation = ""
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
-            in_section = line == f"[{section}]"
-        elif in_section:
+            section = line[1:-1]
+        elif section:
             key, separator, value = line.partition("=")
             if separator:
-                # Dependency/install directives accumulate. Empty assignments do not
-                # remove values already observed by this architecture gate.
-                directives.setdefault(key.strip(), set()).update(value.split())
-    return directives
-
-
-def systemd_unit_directives(text: str) -> dict[str, set[str]]:
-    """Read literal, whitespace-separated dependencies in the [Unit] section."""
-    return _systemd_section_directives(text, "Unit")
-
-
-def systemd_install_directives(text: str) -> dict[str, set[str]]:
-    """Read literal, whitespace-separated install relationships in [Install]."""
-    return _systemd_section_directives(text, "Install")
+                yield section, key.strip(), value
 
 
 # ---------------------------------------------------------------------------
@@ -656,28 +643,17 @@ def _systemd_environment_names(lines: list[str]) -> set[str]:
     so assignments inside a quoted value are not mistaken for new variables.
     """
     names: set[str] = set()
-    directive = ""
-    for line in lines:
-        stripped = line.strip()
-        if not directive:
-            if not stripped.startswith("Environment="):
-                continue
-            directive = stripped.partition("=")[2]
-        else:
-            directive += " " + stripped
-        if directive.endswith("\\"):
-            directive = directive[:-1]
+    for section, key, value in _systemd_directives(lines):
+        if (section, key) != ("Service", "Environment"):
             continue
         try:
-            words = shlex.split(directive, comments=False, posix=True)
+            words = shlex.split(value, comments=False, posix=True)
         except ValueError:
-            directive = ""
             continue
         for word in words:
             name, separator, _value = word.partition("=")
             if separator and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
                 names.add(name)
-        directive = ""
     return names
 
 
@@ -754,29 +730,35 @@ def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
     for unit, independent_unit in ((IIR_TARGET, OTA_AGENT_UNIT), (OTA_AGENT_UNIT, IIR_TARGET)):
         path = f"{SYSTEMD_DIR}/{unit}"
         res.checked += 1
-        text = ctx.read_text(path)
-        if text is None:
+        lines = ctx.read_lines(path)
+        if lines is None:
             res.errors.append(RuleError("R6", f"cannot read {path}"))
             continue
-        directives = systemd_unit_directives(text)
+        unit_directives: dict[str, set[str]] = {}
+        install_directives: dict[str, set[str]] = {}
+        for section, key, value in _systemd_directives(lines):
+            # Keep observed dependencies when a later assignment is empty.
+            if section == "Unit":
+                unit_directives.setdefault(key, set()).update(value.split())
+            elif section == "Install":
+                install_directives.setdefault(key, set()).update(value.split())
         for key in UNIT_LIFECYCLE_DIRECTIVES:
-            dependencies = directives.get(key, ())
+            dependencies = unit_directives.get(key, ())
             if unit == OTA_AGENT_UNIT and key == "PartOf" and dependencies:
                 res.violations.append(Violation("R6", path, None, "OTA must not use PartOf="))
             elif independent_unit in dependencies:
                 res.violations.append(Violation("R6", path, None, f"{key}= must not include {independent_unit}"))
         if unit == OTA_AGENT_UNIT:
-            install_directives = systemd_install_directives(text)
             for key in ("WantedBy", "RequiredBy"):
                 if IIR_TARGET in install_directives.get(key, ()):
                     res.violations.append(
                         Violation("R6", path, None, f"[Install] {key}= must not include {IIR_TARGET}")
                     )
         if unit == IIR_TARGET:
-            if CHASSIS_UNIT not in directives.get("Wants", ()):
+            if CHASSIS_UNIT not in unit_directives.get("Wants", ()):
                 res.violations.append(Violation("R6", path, None, f"Wants= must include {CHASSIS_UNIT}"))
             for key in ("Requires", "RequiresOverridable", "Requisite", "RequisiteOverridable", "BindsTo", "Conflicts"):
-                if CHASSIS_UNIT in directives.get(key, ()):
+                if CHASSIS_UNIT in unit_directives.get(key, ()):
                     res.violations.append(Violation("R6", path, None, f"{key}= must not include {CHASSIS_UNIT}"))
     return res
 
