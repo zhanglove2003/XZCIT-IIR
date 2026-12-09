@@ -101,19 +101,29 @@ fn test_token_check_constant_time() {
 }
 
 #[test]
-fn test_pose_applier_publishes_latest_pose() {
+fn test_pose_applier_accepts_the_ros_wire_contract() {
     let _guard = guard();
     init_all();
-    assert!(apply_frame(&frame(
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/pose-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let expected = &sample["pose"];
+    assert!(apply_frame(sample));
+    let pose = media::global().snapshot().pose.unwrap();
+    assert_eq!(
+        pose.position,
+        (
+            expected["x"].as_f64().unwrap(),
+            expected["y"].as_f64().unwrap(),
+            expected["th"].as_f64().unwrap(),
+        )
+    );
+    assert!(!apply_frame(&frame(
         "pose",
-        json!({ "pose": { "x": 1.234, "y": -0.5, "th": std::f64::consts::FRAC_PI_2 } })
+        json!({ "pose": { "x": 0.0 } })
     )));
-    {
-        let media = media::global().snapshot();
-        assert_eq!(media.pose, (1.234, -0.5, std::f64::consts::FRAC_PI_2));
-        // now_ms() 在进程头几毫秒就是合法的 0，只判「不超过当前时刻」。
-        assert!(media.pose_mono_ms <= safety::now_ms());
-    }
+    let retained = media::global().snapshot().pose.unwrap();
+    assert_eq!((retained.seq, retained.position), (pose.seq, pose.position));
 }
 
 #[test]

@@ -7,8 +7,10 @@ import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
+from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
 from sensor_msgs.msg import CompressedImage, LaserScan
+from tf2_ros import Buffer
 
 import ros_bridge_shim
 from ros_bridge_shim import BridgeShim
@@ -114,3 +116,31 @@ def test_image_callback_emits_the_shared_wire_contract(monkeypatch):
     monkeypatch.setattr(ros_bridge_shim, 'IMG_PASSTHROUGH_BYTES', len(encoded) - 1)
     BridgeShim.on_image(shim, CompressedImage(data=original))
     assert frames[-1] == (png, True)
+
+
+def test_pose_callback_only_emits_when_tf_supplies_a_transform():
+    fixture = load_fixture('pose-frame.json')
+    expected = fixture['transform']
+    transform = TransformStamped()
+    transform.header.frame_id = expected['parent']
+    transform.child_frame_id = expected['child']
+    for field, value in expected['translation'].items():
+        setattr(transform.transform.translation, field, value)
+    for field, value in expected['rotation'].items():
+        setattr(transform.transform.rotation, field, value)
+
+    frames = []
+    shim = SimpleNamespace(_tf_buffer=None, emit=frames.append)
+    BridgeShim._pose_tick(shim)
+    assert frames == []
+
+    shim._tf_buffer = Buffer()
+    BridgeShim._pose_tick(shim)
+    assert frames == []
+    shim._tf_buffer.set_transform_static(transform, 'wire-contract-test')
+    BridgeShim._pose_tick(shim)
+    assert frames == [fixture['frame']]
+
+    shim._tf_buffer = Buffer()
+    BridgeShim._pose_tick(shim)
+    assert frames == [fixture['frame']]

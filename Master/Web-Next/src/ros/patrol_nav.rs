@@ -515,15 +515,12 @@ pub fn request_nav_goal(mut x: f64, mut y: f64, mut th: Option<f64>) -> (bool, V
     }
     // 与车距校验（nav_goal.py:31 的意图常量落成真校验；太近 DWB 直接
     // 判定到达或振荡）。车位姿来自最新的 TF pose 帧。
-    {
-        let media = media::global().snapshot();
-        if media.pose_mono_ms > 0 {
-            let (px, py, _) = media.pose;
-            let dist = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
-            if dist < GOAL_MIN_DIST_M {
-                ctl.nav.error = format!("目标距车太近（{dist:.2} m < {GOAL_MIN_DIST_M} m）");
-                return (false, nav_view_locked(&ctl));
-            }
+    if let Some(pose) = media::global().snapshot().pose {
+        let (px, py, _) = pose.position;
+        let dist = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+        if dist < GOAL_MIN_DIST_M {
+            ctl.nav.error = format!("目标距车太近（{dist:.2} m < {GOAL_MIN_DIST_M} m）");
+            return (false, nav_view_locked(&ctl));
         }
     }
     ctl.nav.seq += 1;

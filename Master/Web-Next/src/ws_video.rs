@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::media::{self, MediaSnapshot};
+use crate::media::{self, MediaSnapshot, PoseSnapshot};
 use crate::safety;
 
 /// 状态轮询周期（ms）：与旧实现一致的主循环节拍。
@@ -193,7 +193,8 @@ impl VideoFrames {
         // 占据栅格：seq 变化才推，1Hz 上限；位姿与栅格同帧携带。
         if media.grid.seq != 0 && self.map.ready(media.grid.seq, now) {
             self.map.advance(media.grid.seq, now, MAP_PERIOD_MS);
-            self.pose.advance(media.pose_mono_ms, now, POSE_PERIOD_MS);
+            self.pose
+                .advance(media.pose.map_or(0, |pose| pose.seq), now, POSE_PERIOD_MS);
             let grid_age = unix_now() - media.grid.grid_t_unix;
             out.push(
                 json!({
@@ -206,20 +207,22 @@ impl VideoFrames {
                     "oy": media.grid.oy,
                     "age": (grid_age * 100.0).round() / 100.0,
                     "d": media.grid.data_b64.as_ref(),
-                    "pose": pose_value(media),
-                    "pose_age": pose_age_value(media, now),
+                    "pose": pose_value(media.pose),
+                    "pose_age": pose_age_value(media.pose, now),
                 })
                 .to_string(),
             );
-        } else if media.pose_mono_ms > 0 && self.pose.ready(media.pose_mono_ms, now) {
+        } else if let Some(pose) = media.pose
+            && self.pose.ready(pose.seq, now)
+        {
             // 静态地图模式下单独推实时位姿（5Hz，避免重复发送整幅栅格）。
-            self.pose.advance(media.pose_mono_ms, now, POSE_PERIOD_MS);
+            self.pose.advance(pose.seq, now, POSE_PERIOD_MS);
             let map_age = unix_now() - media.grid.grid_t_unix;
             out.push(
                 json!({
                     "t": "pose",
-                    "pose": pose_value(media),
-                    "pose_age": pose_age_value(media, now),
+                    "pose": pose_value(Some(pose)),
+                    "pose_age": pose_age_value(Some(pose), now),
                     "map_age": (map_age * 100.0).round() / 100.0,
                 })
                 .to_string(),
@@ -230,8 +233,8 @@ impl VideoFrames {
     }
 }
 
-fn pose_value(media: &MediaSnapshot) -> serde_json::Value {
-    let (x, y, th) = media.pose;
+fn pose_value(pose: Option<PoseSnapshot>) -> serde_json::Value {
+    let (x, y, th) = pose.map_or((0.0, 0.0, 0.0), |pose| pose.position);
     json!({
         "x": (x * 1000.0).round() / 1000.0,
         "y": (y * 1000.0).round() / 1000.0,
@@ -239,12 +242,11 @@ fn pose_value(media: &MediaSnapshot) -> serde_json::Value {
     })
 }
 
-fn pose_age_value(media: &MediaSnapshot, now: u64) -> serde_json::Value {
-    if media.pose_mono_ms == 0 {
-        return serde_json::Value::Null;
-    }
-    let age = now.saturating_sub(media.pose_mono_ms) as f64 / 1000.0;
-    json!((age * 100.0).round() / 100.0)
+fn pose_age_value(pose: Option<PoseSnapshot>, now: u64) -> Option<f64> {
+    pose.map(|pose| {
+        let age = pose.age_ms(now) as f64 / 1000.0;
+        (age * 100.0).round() / 100.0
+    })
 }
 
 fn unix_now() -> f64 {
@@ -258,6 +260,26 @@ fn unix_now() -> f64 {
 mod tests {
     use super::*;
     use crate::media::{GridSnapshot, MediaStore};
+
+    #[test]
+    fn a_pose_at_zero_is_available_and_updates_within_the_same_millisecond() {
+        let media = MediaStore::default();
+        let mut frames = VideoFrames::default();
+        assert!(frames.build(0, &media.snapshot(), || false).is_empty());
+
+        media.publish_pose((1.0, 2.0, 0.5), || 0);
+        let initial = frames.build(0, &media.snapshot(), || false);
+        assert_eq!(initial.len(), 1);
+        let initial: serde_json::Value = serde_json::from_str(&initial[0]).unwrap();
+        assert_eq!(initial["pose_age"], 0.0);
+
+        media.publish_pose((3.0, 4.0, 0.5), || 0);
+        let updated = frames.build(200, &media.snapshot(), || false);
+        assert_eq!(updated.len(), 1);
+        let updated: serde_json::Value = serde_json::from_str(&updated[0]).unwrap();
+        assert_eq!(updated["pose"], json!({"x": 3.0, "y": 4.0, "th": 0.5}));
+        assert_eq!(updated["pose_age"], 0.2);
+    }
 
     #[test]
     fn a_map_consumes_the_pose_for_this_connection_but_not_for_other_viewers() {
