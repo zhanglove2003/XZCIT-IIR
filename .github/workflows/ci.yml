@@ -179,9 +179,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r Master/Gateway/requirements.txt \
             -r Master/OTA/requirements.txt pytest httpx2 pyyaml
-      - name: Run Gateway and deployment tests
+      - name: Run Python service and deployment tests
         run: |
-          python -m pytest Master/Gateway/tests \
+          python -m pytest Master/Gateway/tests Master/OTA/tests Master/BLE/tests \
             deploy/test/test_deployment.py deploy/test/test_integration_contract.py \
             deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
             deploy/test/test_mapping_runtime.py \
@@ -192,18 +192,6 @@ jobs:
           python -X utf8 -m pytest -q \
             deploy/test/test_fleet_ota.py deploy/test/test_camera_rotation.py \
             deploy/test/test_camera_service.py deploy/test/test_boot_selfcheck.py
-      - name: Run OTA agent tests
-        # Run separately: Gateway, OTA and BLE all use the top-level `app` package.
-        # 分开运行：Gateway、OTA 与 BLE 都使用顶层 `app` 包，同一进程会冲突。
-        run: |
-          python -m pytest Master/OTA/tests -q
-      - name: Run BLE provisioning tests
-        # Separate process for the same top-level `app` package reason; PYTHONPATH
-        # exposes Master/iir_common for the admin token tests.
-        # 同样因顶层 `app` 包冲突而单独进程运行；PYTHONPATH 暴露 Master/iir_common
-        # 供管理员令牌测试使用。
-        run: |
-          PYTHONPATH=Master python -m pytest Master/BLE/tests -q
       - name: Run battery and Nav2 heartbeat unit tests
         # These tests are ROS-free; they cover voltage conversion, the 2 s
         # freshness gate and the 1 Hz task-state heartbeat contract.

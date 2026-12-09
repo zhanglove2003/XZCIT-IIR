@@ -9,7 +9,7 @@ import tarfile
 
 import pytest
 
-from test_security_flow import Backend, HEADERS, client_for
+from .test_security_flow import Backend, HEADERS, client_for
 
 
 def package_bytes():

@@ -15,11 +15,11 @@ import tarfile
 
 from fastapi.testclient import TestClient
 
-from app.backends import HostUpdater, ModelUpdater
-from app.main import create_app
-from app.settings import Settings
-from fakes import MockFlasherBackend
-from test_security_flow import HEADERS, TOKEN, safe_inputs
+from OTA.app.backends import HostUpdater, ModelUpdater
+from OTA.app.main import create_app
+from OTA.app.settings import Settings
+from .fakes import MockFlasherBackend
+from .test_security_flow import HEADERS, TOKEN, safe_inputs
 
 
 def _host_tar_bytes():

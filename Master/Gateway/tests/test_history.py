@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.history import CaptureHistory
+from Gateway.app.history import CaptureHistory
 
 
 def test_append_and_recent_returns_newest_first(tmp_path):

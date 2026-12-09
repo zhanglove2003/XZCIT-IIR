@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from app.backends import FlashError
-from app.settings import Settings
-from app.stm32_flasher import (
+from OTA.app.backends import FlashError
+from OTA.app.settings import Settings
+from OTA.app.stm32_flasher import (
     Stm32Flasher,
     build_enter_isp_frame,
     extract_enter_isp_ack,

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.manifest import PackageError, extract_package, load_package
+from OTA.app.manifest import PackageError, extract_package, load_package
 
 
 def _make_package(tmp_path: Path, *, include: bool = True) -> Path:

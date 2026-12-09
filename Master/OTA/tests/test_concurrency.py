@@ -5,9 +5,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-import app.main as ota_main
-from test_api import _package_bytes
-from test_security_flow import Backend, HEADERS, client_for, safe_inputs
+import OTA.app.main as ota_main
+from .test_api import _package_bytes
+from .test_security_flow import Backend, HEADERS, client_for, safe_inputs
 
 
 def test_upload_precheck_blocks_other_mutations(tmp_path, monkeypatch):

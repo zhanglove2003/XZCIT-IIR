@@ -2,7 +2,7 @@
 OTA 五重预检互锁测试。
 """
 
-from app.interlocks import InterlockInputs, all_passed, evaluate_interlocks
+from OTA.app.interlocks import InterlockInputs, all_passed, evaluate_interlocks
 
 
 def _inputs(**overrides):

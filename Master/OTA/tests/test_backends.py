@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from app.archive import ArchiveError, safe_extract_tar
-from app.backends import HostUpdater, ModelUpdater
-from fakes import MockFlasherBackend
+from OTA.app.archive import ArchiveError, safe_extract_tar
+from OTA.app.backends import HostUpdater, ModelUpdater
+from .fakes import MockFlasherBackend
 
 
 def _sha256(path):

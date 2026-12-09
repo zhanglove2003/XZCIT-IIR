@@ -2,9 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.backends import FlashError
-from app.runtime import VersionVerificationError, build_backends, build_version_verifier
-from app.telemetry import TelemetryError
+from OTA.app.backends import FlashError
+from OTA.app.runtime import VersionVerificationError, build_backends, build_version_verifier
+from OTA.app.telemetry import TelemetryError
 
 
 def test_version_matches_fresh_post_flash_report():
@@ -101,7 +101,7 @@ def test_user_scope_and_host_restart_unit_from_settings(tmp_path):
     """User-scope chassis unit and custom host restart unit are honored.
     验证用户级底盘单元配置与自定义上位机重启单元配置生效。
     """
-    from app.settings import Settings
+    from OTA.app.settings import Settings
     import tarfile
 
     commands = []

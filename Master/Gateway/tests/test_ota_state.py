@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ota_state import StateCollector
-from app.main import create_app
-from app.settings import Settings
-from app.backends import FakeCaptureBackend
+from Gateway.app.ota_state import StateCollector
+from Gateway.app.main import create_app
+from Gateway.app.settings import Settings
+from Gateway.app.backends import FakeCaptureBackend
 
 
 def test_collector_rejects_missing_and_stale_sources():
@@ -525,7 +525,7 @@ def _seed_other_sources(collector, stamp):
 def test_diagnostics_smooths_symmetric_hall_chatter_at_rest():
     """Symmetric +-1 Hall-edge chatter averages within LOCK-1 stationary limits. 静止时对称 +-1 霍尔抖动经滑窗均值后满足 LOCK-1。"""
     import time
-    from app.ota_state import StateCollector
+    from Gateway.app.ota_state import StateCollector
 
     collector = StateCollector(require_charging_status=False)
     now = time.time()
@@ -548,7 +548,7 @@ def test_diagnostics_smooths_symmetric_hall_chatter_at_rest():
 def test_diagnostics_preserves_sustained_slow_motion():
     """Sustained 21 mm/s motion over 0.5 s stays >= 0.021 m/s to block OTA. 连续 0.5 s 保持 21 mm/s 慢速移动不被抹零，仍阻断 OTA。"""
     import time
-    from app.ota_state import StateCollector
+    from Gateway.app.ota_state import StateCollector
 
     collector = StateCollector(require_charging_status=False)
     now = time.time()
@@ -567,7 +567,7 @@ def test_diagnostics_bypasses_smoothing_for_sudden_high_motion():
     """Sudden high linear/angular speed bypasses smoothing immediately. 突发较高线速度或角速度立即直通，不做平滑延迟。"""
     import time
     import pytest
-    from app.ota_state import StateCollector
+    from Gateway.app.ota_state import StateCollector
 
     now = time.time()
     c_linear = StateCollector(require_charging_status=False)

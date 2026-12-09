@@ -1,5 +1,5 @@
-"""Unit tests for ``app.status`` best-effort collectors and summary building.
-``app.status`` 尽力而为采集器与状态摘要构建的单元测试。
+"""Unit tests for ``BLE.app.status`` best-effort collectors and summary building.
+``BLE.app.status`` 尽力而为采集器与状态摘要构建的单元测试。
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app import status
-from app.state import Provisioner
+from BLE.app import status
+from BLE.app.state import Provisioner
 
 
 def _completed(returncode=0, stdout=''):
@@ -95,7 +95,7 @@ def test_read_battery_converts_microvolts(tmp_path):
     power.mkdir()
     (power / 'voltage_now').write_text('12345678\n')
     (power / 'capacity').write_text('87\n')
-    with patch('app.status.glob.glob', return_value=[str(power)]):
+    with patch('BLE.app.status.glob.glob', return_value=[str(power)]):
         assert status.read_battery() == (12.35, 87)
 
 
@@ -103,7 +103,7 @@ def test_read_battery_partial_sources(tmp_path):
     capacity_only = tmp_path / 'capacity_only'
     capacity_only.mkdir()
     (capacity_only / 'capacity').write_text('84\n')
-    with patch('app.status.glob.glob', return_value=[str(capacity_only)]):
+    with patch('BLE.app.status.glob.glob', return_value=[str(capacity_only)]):
         assert status.read_battery() == (None, 84)
 
 
@@ -114,7 +114,7 @@ def test_read_battery_merges_sources_across_directories(tmp_path):
     only_voltage.mkdir()
     (only_capacity / 'capacity').write_text('60\n')
     (only_voltage / 'voltage_now').write_text('11000000\n')
-    with patch('app.status.glob.glob',
+    with patch('BLE.app.status.glob.glob',
                return_value=[str(only_capacity), str(only_voltage)]):
         assert status.read_battery() == (11.0, 60)
 
@@ -124,18 +124,18 @@ def test_read_battery_invalid_contents_returns_none(tmp_path):
     power.mkdir()
     (power / 'voltage_now').write_text('nan\n')
     (power / 'capacity').write_text('xx\n')
-    with patch('app.status.glob.glob', return_value=[str(power)]):
+    with patch('BLE.app.status.glob.glob', return_value=[str(power)]):
         assert status.read_battery() == (None, None)
 
 
 def test_read_battery_without_sources_returns_none():
-    with patch('app.status.glob.glob', return_value=[]):
+    with patch('BLE.app.status.glob.glob', return_value=[]):
         assert status.read_battery() == (None, None)
 
 
 def test_ipv4_from_nmcli_parses_address():
     stdout = 'eth0:192.168.1.42/24\n'
-    with patch('app.status.run_nmcli', return_value=_completed(stdout=stdout)) as run:
+    with patch('BLE.app.status.run_nmcli', return_value=_completed(stdout=stdout)) as run:
         assert status._ipv4_from_nmcli() == '192.168.1.42'
     run.assert_called_once_with(['-t', '-f', 'IP4.ADDRESS', 'dev', 'show'], timeout=5.0)
 
@@ -148,23 +148,23 @@ def test_ipv4_from_nmcli_skips_loopback_and_invalid_lines():
         'eth1:/24',
         'eth2:10.0.0.7/16',
     ])
-    with patch('app.status.run_nmcli', return_value=_completed(stdout=stdout)):
+    with patch('BLE.app.status.run_nmcli', return_value=_completed(stdout=stdout)):
         assert status._ipv4_from_nmcli() == '10.0.0.7'
 
 
 def test_ipv4_from_nmcli_returns_none_without_valid_address():
     stdout = 'lo:127.0.0.1/8\nno-separator\neth0:not-an-ip/24\n'
-    with patch('app.status.run_nmcli', return_value=_completed(stdout=stdout)):
+    with patch('BLE.app.status.run_nmcli', return_value=_completed(stdout=stdout)):
         assert status._ipv4_from_nmcli() is None
 
 
 def test_ipv4_from_nmcli_returns_none_on_error():
-    with patch('app.status.run_nmcli', return_value=_completed(returncode=1)):
+    with patch('BLE.app.status.run_nmcli', return_value=_completed(returncode=1)):
         assert status._ipv4_from_nmcli() is None
-    with patch('app.status.run_nmcli',
+    with patch('BLE.app.status.run_nmcli',
                side_effect=subprocess.TimeoutExpired(cmd='nmcli', timeout=5)):
         assert status._ipv4_from_nmcli() is None
-    with patch('app.status.run_nmcli', side_effect=OSError('no nmcli')):
+    with patch('BLE.app.status.run_nmcli', side_effect=OSError('no nmcli')):
         assert status._ipv4_from_nmcli() is None
 
 
@@ -190,35 +190,35 @@ class _FakeSocket:
 
 def test_ipv4_from_socket_returns_non_loopback():
     fake = _FakeSocket(('192.168.1.9', 0))
-    with patch('app.status.socket.socket', return_value=fake):
+    with patch('BLE.app.status.socket.socket', return_value=fake):
         assert status._ipv4_from_socket() == '192.168.1.9'
     assert fake.closed is True
 
 
 def test_ipv4_from_socket_loopback_returns_none():
     fake = _FakeSocket(('127.0.0.1', 0))
-    with patch('app.status.socket.socket', return_value=fake):
+    with patch('BLE.app.status.socket.socket', return_value=fake):
         assert status._ipv4_from_socket() is None
     assert fake.closed is True
 
 
 def test_ipv4_from_socket_oserror_returns_none():
     fake = _FakeSocket(error=OSError('network unreachable'))
-    with patch('app.status.socket.socket', return_value=fake):
+    with patch('BLE.app.status.socket.socket', return_value=fake):
         assert status._ipv4_from_socket() is None
     assert fake.closed is True
 
 
 def test_read_ipv4_prefers_nmcli():
-    with patch('app.status._ipv4_from_nmcli', return_value='10.0.0.2'), \
-         patch('app.status._ipv4_from_socket') as socket_fallback:
+    with patch('BLE.app.status._ipv4_from_nmcli', return_value='10.0.0.2'), \
+         patch('BLE.app.status._ipv4_from_socket') as socket_fallback:
         assert status.read_ipv4() == '10.0.0.2'
     socket_fallback.assert_not_called()
 
 
 def test_read_ipv4_falls_back_to_socket():
-    with patch('app.status._ipv4_from_nmcli', return_value=None), \
-         patch('app.status._ipv4_from_socket', return_value='10.0.0.3'):
+    with patch('BLE.app.status._ipv4_from_nmcli', return_value=None), \
+         patch('BLE.app.status._ipv4_from_socket', return_value='10.0.0.3'):
         assert status.read_ipv4() == '10.0.0.3'
 
 

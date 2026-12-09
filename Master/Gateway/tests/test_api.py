@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.backends import FakeCaptureBackend
-from app.main import create_app
-from app.settings import Settings
+from Gateway.app.backends import FakeCaptureBackend
+from Gateway.app.main import create_app
+from Gateway.app.settings import Settings
 
 
 AUTH_HEADERS = {'Authorization': 'Bearer test-token'}

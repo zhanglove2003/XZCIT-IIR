@@ -1,5 +1,5 @@
-"""Unit tests for ``app.state`` Provisioner, settings and GATT adapter lifecycle.
-``app.state`` 配网状态机、运行时配置与 GATT 适配层生命周期的单元测试。
+"""Unit tests for ``BLE.app.state`` Provisioner, settings and GATT adapter lifecycle.
+``BLE.app.state`` 配网状态机、运行时配置与 GATT 适配层生命周期的单元测试。
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import gatt
-from app.settings import Settings
-from app.state import Provisioner
+from BLE.app import gatt
+from BLE.app.settings import Settings
+from BLE.app.state import Provisioner
 
 _VALID = {'ssid': 'IIR-AP', 'password': 'S3cretPass!'}
 
@@ -119,7 +119,7 @@ def test_submit_success_reaches_connected_with_ipv4(tmp_path):
     provisioner = Provisioner(
         str(tmp_path / 'missing.json'), connector=connector, on_change=on_change
     )
-    with patch('app.state.read_ipv4', return_value='192.168.1.50'):
+    with patch('BLE.app.state.read_ipv4', return_value='192.168.1.50'):
         assert provisioner.submit(dict(_VALID)) == (True, None)
         gate.set()
         assert terminal.wait(5)
@@ -177,7 +177,7 @@ def test_submit_failure_without_code_defaults_to_nmcli_failed(tmp_path):
 
 
 def test_connector_exception_maps_to_failed_without_crash(tmp_path, caplog):
-    caplog.set_level(logging.ERROR, logger='app.state')
+    caplog.set_level(logging.ERROR, logger='BLE.app.state')
     terminal = threading.Event()
     snapshots = []
 
@@ -200,7 +200,7 @@ def test_connector_exception_maps_to_failed_without_crash(tmp_path, caplog):
 
 
 def test_callback_failure_never_breaks_state_machine(tmp_path, caplog):
-    caplog.set_level(logging.ERROR, logger='app.state')
+    caplog.set_level(logging.ERROR, logger='BLE.app.state')
     seen = []
     done = threading.Event()
 
@@ -308,10 +308,10 @@ def test_available_true_with_system_bus_address(monkeypatch):
 def test_available_falls_back_to_socket_path(monkeypatch):
     monkeypatch.setattr(gatt, '_DBUS_AVAILABLE', True)
     monkeypatch.delenv('DBUS_SYSTEM_BUS_ADDRESS', raising=False)
-    with patch('app.gatt.os.path.exists', return_value=True) as exists:
+    with patch('BLE.app.gatt.os.path.exists', return_value=True) as exists:
         assert gatt.available() is True
     exists.assert_called_once_with('/run/dbus/system_bus_socket')
-    with patch('app.gatt.os.path.exists', return_value=False):
+    with patch('BLE.app.gatt.os.path.exists', return_value=False):
         assert gatt.available() is False
 
 
@@ -324,7 +324,7 @@ def _make_server(tmp_path, max_payload=2048, provisioner=None):
 
 def test_gatt_start_raises_when_dbus_unavailable(tmp_path):
     server, _, _ = _make_server(tmp_path)
-    with patch('app.gatt.available', return_value=False):
+    with patch('BLE.app.gatt.available', return_value=False):
         with pytest.raises(RuntimeError) as excinfo:
             server.start()
     assert str(excinfo.value) == 'dbus or bluez unavailable'
@@ -401,7 +401,7 @@ def test_current_ssid_reads_active_network(tmp_path):
     completed = subprocess.CompletedProcess(
         args=['nmcli'], returncode=0, stdout='no:Other\nyes:Home\\:Net\n', stderr=''
     )
-    with patch('app.gatt.run_nmcli', return_value=completed) as run:
+    with patch('BLE.app.gatt.run_nmcli', return_value=completed) as run:
         assert server._current_ssid() == 'Home:Net'
     run.assert_called_once_with(['-t', '-f', 'ACTIVE,SSID', 'dev', 'wifi', 'list'], timeout=5.0)
 
@@ -409,26 +409,26 @@ def test_current_ssid_reads_active_network(tmp_path):
 def test_current_ssid_none_on_failure(tmp_path):
     server, _, _ = _make_server(tmp_path)
     completed = subprocess.CompletedProcess(args=['nmcli'], returncode=1, stdout='', stderr='')
-    with patch('app.gatt.run_nmcli', return_value=completed):
+    with patch('BLE.app.gatt.run_nmcli', return_value=completed):
         assert server._current_ssid() is None
-    with patch('app.gatt.run_nmcli', side_effect=OSError('no nmcli')):
+    with patch('BLE.app.gatt.run_nmcli', side_effect=OSError('no nmcli')):
         assert server._current_ssid() is None
 
 
 def test_current_ssid_skips_blank_ssid(tmp_path):
     server, _, _ = _make_server(tmp_path)
     completed = subprocess.CompletedProcess(args=['nmcli'], returncode=0, stdout='yes:\n', stderr='')
-    with patch('app.gatt.run_nmcli', return_value=completed):
+    with patch('BLE.app.gatt.run_nmcli', return_value=completed):
         assert server._current_ssid() is None
 
 
 def test_read_status_returns_encoded_summary(tmp_path):
     server, _, settings = _make_server(tmp_path)
-    with patch('app.gatt.socket.gethostname', return_value='orangepi'), \
+    with patch('BLE.app.gatt.socket.gethostname', return_value='orangepi'), \
          patch.object(server, '_current_ssid', return_value='IIR-AP'), \
-         patch('app.gatt.read_ipv4', return_value='192.168.1.42'), \
-         patch('app.gatt.read_prefs', return_value={'web_port': 9443, 'force_https': False}), \
-         patch('app.gatt.read_battery', return_value=(12.4, 87)):
+         patch('BLE.app.gatt.read_ipv4', return_value='192.168.1.42'), \
+         patch('BLE.app.gatt.read_prefs', return_value={'web_port': 9443, 'force_https': False}), \
+         patch('BLE.app.gatt.read_battery', return_value=(12.4, 87)):
         payload = server._read_status()
 
     assert json.loads(payload) == {
@@ -447,7 +447,7 @@ def test_read_status_returns_encoded_summary(tmp_path):
 def test_read_scan_encodes_sorted_scan(tmp_path):
     server, _, _ = _make_server(tmp_path)
     networks = [{'ssid': 'IIR-AP', 'signal': 82, 'security': 'WPA2', 'in_use': True}]
-    with patch('app.gatt.scan_wifi', return_value=networks):
+    with patch('BLE.app.gatt.scan_wifi', return_value=networks):
         payload = server._read_scan()
     assert json.loads(payload) == {'networks': networks}
 

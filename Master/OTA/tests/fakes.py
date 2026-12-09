@@ -5,7 +5,7 @@
 from pathlib import Path
 from typing import Callable
 
-from app.backends import FlashError, FlashResult
+from OTA.app.backends import FlashError, FlashResult
 
 
 class MockFlasherBackend:

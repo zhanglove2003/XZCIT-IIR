@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from app.backends import HostUpdater
-from app.manifest import load_package
+from OTA.app.backends import HostUpdater
+from OTA.app.manifest import load_package
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BUILD_SCRIPT = _REPO_ROOT / 'scripts' / 'build_ota_package.py'

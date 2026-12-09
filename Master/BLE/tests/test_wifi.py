@@ -1,5 +1,5 @@
-"""Unit tests for ``app.wifi`` validation and the ``nmcli`` backend.
-``app.wifi`` 参数校验与 ``nmcli`` 后端的单元测试。
+"""Unit tests for ``BLE.app.wifi`` validation and the ``nmcli`` backend.
+``BLE.app.wifi`` 参数校验与 ``nmcli`` 后端的单元测试。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from app import wifi
+from BLE.app import wifi
 
 _VALID = {'ssid': 'IIR-AP', 'password': 'S3cretPass!'}
 _SECRET = _VALID['password']
@@ -187,7 +187,7 @@ def test_run_nmcli_uses_argument_array_without_shell(monkeypatch):
 
     monkeypatch.setenv('IIR_BLE_NMCLI_BIN', '/usr/bin/nmcli')
     sentinel = _completed()
-    with patch('app.wifi.subprocess.run', return_value=sentinel) as run:
+    with patch('BLE.app.wifi.subprocess.run', return_value=sentinel) as run:
         result = wifi.run_nmcli(['dev', 'wifi', 'list'], timeout=7.5)
     assert result is sentinel
     run.assert_called_once_with(
@@ -204,7 +204,7 @@ def test_scan_wifi_sorts_and_truncates(monkeypatch):
     from unittest.mock import patch
 
     stdout = '\n'.join(f'net{index}:{index}:WPA2:' for index in range(20))
-    with patch('app.wifi.run_nmcli', return_value=_completed(stdout=stdout)):
+    with patch('BLE.app.wifi.run_nmcli', return_value=_completed(stdout=stdout)):
         networks = wifi.scan_wifi()
     assert len(networks) == 15
     assert [item['signal'] for item in networks] == list(range(19, 4, -1))
@@ -213,8 +213,8 @@ def test_scan_wifi_sorts_and_truncates(monkeypatch):
 def test_scan_wifi_timeout_returns_empty(caplog):
     from unittest.mock import patch
 
-    caplog.set_level(logging.WARNING, logger='app.wifi')
-    with patch('app.wifi.run_nmcli',
+    caplog.set_level(logging.WARNING, logger='BLE.app.wifi')
+    with patch('BLE.app.wifi.run_nmcli',
                side_effect=subprocess.TimeoutExpired(cmd='nmcli', timeout=30)):
         assert wifi.scan_wifi() == []
     assert 'wifi scan failed: TimeoutExpired' in caplog.text
@@ -223,21 +223,21 @@ def test_scan_wifi_timeout_returns_empty(caplog):
 def test_scan_wifi_oserror_returns_empty():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli', side_effect=OSError('no nmcli')):
+    with patch('BLE.app.wifi.run_nmcli', side_effect=OSError('no nmcli')):
         assert wifi.scan_wifi() == []
 
 
 def test_scan_wifi_nonzero_exit_returns_empty():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli', return_value=_completed(returncode=2)):
+    with patch('BLE.app.wifi.run_nmcli', return_value=_completed(returncode=2)):
         assert wifi.scan_wifi() == []
 
 
 def test_connect_wifi_validates_before_running_any_command():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli') as run:
+    with patch('BLE.app.wifi.run_nmcli') as run:
         assert wifi.connect_wifi({'ssid': 'IIR-AP', 'password': 'short'}) == (
             False,
             'invalid_password',
@@ -248,7 +248,7 @@ def test_connect_wifi_validates_before_running_any_command():
 def test_connect_wifi_success():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli', return_value=_completed()) as run:
+    with patch('BLE.app.wifi.run_nmcli', return_value=_completed()) as run:
         assert wifi.connect_wifi(dict(_VALID)) == (True, None)
     # ``run_nmcli`` is patched here, so the argument list excludes the binary.
     # 此处已打桩 ``run_nmcli``，故参数列表不含可执行文件名。
@@ -260,7 +260,7 @@ def test_connect_wifi_success():
 def test_connect_wifi_timeout_reports_nmcli_failed():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli',
+    with patch('BLE.app.wifi.run_nmcli',
                side_effect=subprocess.TimeoutExpired(cmd='nmcli', timeout=30)):
         assert wifi.connect_wifi(dict(_VALID)) == (False, 'nmcli_failed')
 
@@ -268,15 +268,15 @@ def test_connect_wifi_timeout_reports_nmcli_failed():
 def test_connect_wifi_oserror_reports_nmcli_failed():
     from unittest.mock import patch
 
-    with patch('app.wifi.run_nmcli', side_effect=OSError('spawn failed')):
+    with patch('BLE.app.wifi.run_nmcli', side_effect=OSError('spawn failed')):
         assert wifi.connect_wifi(dict(_VALID)) == (False, 'nmcli_failed')
 
 
 def test_connect_wifi_failure_never_logs_secrets(caplog):
     from unittest.mock import patch
 
-    caplog.set_level(logging.DEBUG, logger='app.wifi')
-    with patch('app.wifi.run_nmcli',
+    caplog.set_level(logging.DEBUG, logger='BLE.app.wifi')
+    with patch('BLE.app.wifi.run_nmcli',
                return_value=_completed(returncode=4, stderr=f'Error: secrets: {_SECRET}')):
         assert wifi.connect_wifi(dict(_VALID, token='admin-token-value')) == (
             False,

@@ -1,5 +1,5 @@
-"""Unit tests for ``app.protocol`` framing, UUIDs and payload codecs.
-``app.protocol`` 分片、UUID 与报文编解码的单元测试。
+"""Unit tests for ``BLE.app.protocol`` framing, UUIDs and payload codecs.
+``BLE.app.protocol`` 分片、UUID 与报文编解码的单元测试。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app.protocol import (
+from BLE.app.protocol import (
     BLE_PROTO_VER,
     CHAR_PROV_RESULT_UUID,
     CHAR_STATUS_UUID,

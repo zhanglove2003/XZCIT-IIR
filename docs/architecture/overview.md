@@ -67,7 +67,7 @@ flowchart LR
 | 仓库 | `scripts/check_encoding.py`、`scripts/check_architecture.py`，`tests/test_check_architecture.py` 负责门禁负例。 |
 | 固件 | `cmake --preset stm32-diff-release` 交叉构建，`host-test` 预设构建和运行 CTest。UART 跨语言测试由 CTest 把 `proto_bridge_cli` 路径传给 Python。 |
 | ROS | Humble 环境下 `colcon build`、`colcon test`、六份预期报告的完整性检查和 `colcon test-result`。电量和心跳等部分测试可脱离 ROS。 |
-| Python | Gateway、OTA、BLE 的 pytest 入口当前进程隔离。完整 OTA 测试依赖 Linux TTY/PTY；部分部署测试也需要 Linux 路径和工具。 |
+| Python | Gateway、OTA、BLE 的 pytest 套件同进程验证，使用各自的限定包名。完整 OTA 测试依赖 Linux TTY/PTY；部分部署测试也需要 Linux 路径和工具。 |
 | Web | Cargo fmt、clippy、测试、aarch64 musl 构建，浏览器端 `node --test` 加 JS 语法检查。 |
 | Android 与部署 | Android Gradle 构建工作流；Caddy 容器配置和路由验证；部署脚本、设备资产选择、升级与现场守护有 Python 测试。 |
 

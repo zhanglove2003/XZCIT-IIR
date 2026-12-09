@@ -10,10 +10,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from fakes import MockFlasherBackend, MockHostUpdater, MockModelUpdater
-from app.main import create_app
-from app.settings import Settings
-from app.interlocks import InterlockInputs
+from .fakes import MockFlasherBackend, MockHostUpdater, MockModelUpdater
+from OTA.app.main import create_app
+from OTA.app.settings import Settings
+from OTA.app.interlocks import InterlockInputs
 
 
 ADMIN_HEADERS = {'Authorization': 'Bearer test-token'}

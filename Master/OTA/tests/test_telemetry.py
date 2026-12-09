@@ -8,8 +8,8 @@ from urllib.error import URLError
 
 import pytest
 
-from app.settings import Settings
-from app.telemetry import GatewayStateReader, TelemetryError
+from OTA.app.settings import Settings
+from OTA.app.telemetry import GatewayStateReader, TelemetryError
 
 
 def snapshot():

@@ -7,11 +7,11 @@ import hashlib
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.backends import FlashResult
-from app.interlocks import InterlockInputs
-from app.main import create_app
-from app.settings import Settings
-from test_api import _package_bytes
+from OTA.app.backends import FlashResult
+from OTA.app.interlocks import InterlockInputs
+from OTA.app.main import create_app
+from OTA.app.settings import Settings
+from .test_api import _package_bytes
 
 
 TOKEN = 'offline-admin-token-with-32-characters'
@@ -93,7 +93,7 @@ def test_version_mismatch_has_distinct_failure(tmp_path):
 
 
 def test_unavailable_telemetry_blocks_apply(tmp_path):
-    from app.telemetry import TelemetryError
+    from OTA.app.telemetry import TelemetryError
     def unavailable():
         raise TelemetryError('state source unavailable')
     backend = Backend()
@@ -154,7 +154,7 @@ def test_settings_prefers_iir_admin_token_with_ota_fallback(monkeypatch):
 
 
 def test_version_timeout_cannot_complete_job(tmp_path):
-    from app.runtime import VersionVerificationError
+    from OTA.app.runtime import VersionVerificationError
     def timeout(expected, after):
         raise VersionVerificationError('firmware version verification timeout')
     with client_for(tmp_path, version_verifier=timeout) as client:
