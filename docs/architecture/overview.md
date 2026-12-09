@@ -34,8 +34,8 @@ flowchart LR
 | OTA Agent | `run-ota-agent.sh` → `Master/OTA/app`，独立 systemd 单元 | `/api/ota/*`、`/ws/ota/*` 管理升级。通过本机 HTTP 获取遥测，分别由板卡、主机和模型后端应用更新。`scripts/build_ota_package.py` 生成清单和载荷，OTA 按清单和部署约束校验。 |
 | BLE 配网 | `run-ble-prov.sh` → `Master/BLE/app`，BlueZ D-Bus 适配器和 NetworkManager | `protocol.py` 与 Android `ble/BleUuids.kt`、`ble/ChunkProcessor.kt` 对应 GATT 和分片契约。独立配网进程只依赖共享 Python 包及系统工具。 |
 | Android | `IirApplication` → `AppContainer` → HTTP/WS、BLE、OTA 客户端 | Compose 界面使用各页面 ViewModel。后端 HTTP 外观由 Caddy 暴露；BLE 为现场首次配网通道。 |
-| 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。 |
-| 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 共享代码向下依赖通用库，业务入口依赖共享代码。不同运行环境通过协议与数据契约协作。 |
+| 部署和交付 | `deploy/install.sh`、`deploy/systemd/iir.target`、`deploy/Caddyfile`、`deploy/mediamtx/render.py`、发布工作流 | systemd 定义启动和故障边界，Caddy 定义实际代理路由，MediaMTX 定义媒体流，`wp5.env.example` 提供装机模板，`ENV_SCHEMA.md` 索引受支持变量。装机与 fleet staging 由 `build-ros-workspace.sh` 确定部署工作区的包和路径。 |
+| 跨服务代码 | `Master/iir_common/`、ROS `iir_interfaces` 与跨语言协议契约测试 | Python 业务入口依赖共享代码，各服务通过 HTTP、WebSocket 与 GATT 契约对外协作。R4 阻止三个服务之间的静态 Python 导入和共享代码对服务的反向依赖。 |
 
 ## 状态与持久化所有权
 
@@ -45,9 +45,9 @@ flowchart LR
 | 串口命令仲裁、里程计、导航和电量 | `c50c_uart3` 持有会话与命令来路，`c50c_odom` 提供里程计模型，Nav2/EKF 提供导航定位，`nav_relay.py` 发布导航心跳 | Gateway 与 Web Bridge 是订阅者。OTA 只消费 Gateway 的新鲜度和版本快照。 |
 | 巡检记录与文件 | Gateway `history.py` 管理 JSONL 与有界内存集合，抓拍后端和视觉服务写媒体 | 浏览器和 Android 通过接口读取。 |
 | OTA 应用任务与已激活版本 | OTA `main.py` 的 `OtaState` 管理进程内作业，`backends.py` 管理主机和模型的版本目录、`current`/`previous` 链接与回滚 | Web 和 Android 显示远端进度，Android `OtaCoordinator` 另持有手机中转任务。 |
-| Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。真实和 fake 模式共用媒体状态，目前归在 `fake.rs`。浏览器 `store.js` 持显示层快照。 |
-| 现场运行配置和用户设置 | systemd 读取 `wp5.env`；`prefs.rs` 写入 `robot_prefs.json`，`netcfg.rs` 协调 Web 设置与 Caddy 环境 | 相机桥与 BLE 从磁盘读取偏好。`ensure-site-env.sh` 补齐特定现场变量。浏览器主题与展示偏好在本机存储。 |
-| 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | Android Home、Settings、Control 的 ViewModel 持页面状态。 |
+| Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。真实和 fake 模式共用媒体状态，目前归在 `fake.rs`。浏览器 `store.js` 持显示层快照，`ws.js` 持 `/ws/video` 的当前连接和重试。 |
+| 现场运行配置和用户设置 | systemd 读取 `wp5.env`；`prefs.rs` 写入 `robot_prefs.json`，`netcfg.rs` 协调 Web 设置与 Caddy 环境 | 相机桥与 BLE 通过 `iir_common/robot_preferences.py` 从磁盘读取偏好。`ensure-site-env.sh` 补齐特定现场变量。浏览器主题与展示偏好在本机存储。 |
+| 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，`wifi.py` 解释 BLE 的 nmcli 配置，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | Android Home、Settings、Control 的 ViewModel 持页面状态。 |
 | 鉴权和可观测性 | `iir_common/auth.py` 提供 Python 管理员 Bearer 策略，Web-Next 自行实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |
 
 ## 发布和部署的数据契约
