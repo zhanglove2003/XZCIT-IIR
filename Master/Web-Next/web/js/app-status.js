@@ -284,6 +284,21 @@
 
   var PATROL_TEXT = { idle: '空闲', running: '巡逻中', paused: '暂停', stopped: '已停止', error: '异常' };
 
+  var ULTRASONIC_DISPLAY = {
+    offline: { text: '离线', tone: false, detail: '底盘无新鲜遥测，无法获取超声波状态' },
+    missing: { text: '—', tone: null },
+    latched: { text: '锁存', tone: false, detail: '近距障碍触发安全门闩，需「重启超声波」恢复' },
+    ok: { text: '正常', tone: true },
+    fault: { text: '故障', tone: false, detail: '超声波读数无效，安全门拒绝行驶' },
+  };
+
+  function ultrasonicDisplay(chassis, sample) {
+    if (!chassis || chassis.state !== 'fresh') return ULTRASONIC_DISPLAY.offline;
+    if (!sample) return ULTRASONIC_DISPLAY.missing;
+    if (sample.latched) return ULTRASONIC_DISPLAY.latched;
+    return sample.ok ? ULTRASONIC_DISPLAY.ok : ULTRASONIC_DISPLAY.fault;
+  }
+
   /* 设备节点全中文：键名→中文标签（概览卡与判读条共用），状态值→在线/离线 */
   var NODE_CN = {
     camera_node: '相机', lidar_node: '激光雷达', c50c_uart3_node: 'ROS 通讯',
@@ -444,12 +459,8 @@
       var v = nodes[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    // 底盘无新鲜状态时，不能将缺失的测距判为传感器故障。
-    var usd = st.drive_safety && st.drive_safety.ultrasonic;
-    var usOffline = ch.state !== 'fresh';
-    var usBad = !!usd && (usd.latched || !usd.ok);
-    setB($('ov-n-us'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      usOffline ? false : !usd ? null : !usBad);
+    var ultrasonic = ultrasonicDisplay(ch, st.drive_safety && st.drive_safety.ultrasonic);
+    setB($('ov-n-us'), ultrasonic.text, ultrasonic.tone);
 
     // 主机/网络原始转储卡已撤（调试信息不上操作界面）
 
@@ -476,14 +487,9 @@
         (typeof bat.percent === 'number' ? ' ' + bat.percent + '%' : ''),
         detail: bat.text || '' });
     }
-    var usd = st.drive_safety && st.drive_safety.ultrasonic;
-    if (ch.state !== 'fresh') {
-      out.push({ ov: 'nodes', text: '超声波离线', detail: '底盘无新鲜遥测，无法获取超声波状态' });
-    } else if (usd && (usd.latched || !usd.ok)) {
-      // 超声波已并入设备节点卡，异常时高亮该卡
-      out.push({ ov: 'nodes', text: usd.latched ? '超声波锁存' : '超声波故障',
-        detail: usd.latched ? '近距障碍触发安全门闩，需「重启超声波」恢复'
-                            : '超声波读数无效，安全门拒绝行驶' });
+    var ultrasonic = ultrasonicDisplay(ch, st.drive_safety && st.drive_safety.ultrasonic);
+    if (ultrasonic.detail) {
+      out.push({ ov: 'nodes', text: '超声波' + ultrasonic.text, detail: ultrasonic.detail });
     }
     if ((st.task || {}).state === 'error') {
       out.push({ ov: 'task', text: '任务异常', detail: (st.task || {}).text || '巡航任务进入异常状态' });
@@ -601,13 +607,13 @@
     // 喇叭/矩阵麦克风按 status.audio 看设备在位性，无后台服务不提供重启；
     // 超声波不再显示米数，距离只在安全门内部生效）
     var usd = ds.ultrasonic;
-    var usOffline = !st.chassis || st.chassis.state !== 'fresh';
-    setB($('sn-us-st'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      usOffline ? false : !usd ? null : (usd.latched || !usd.ok) ? false : true);
+    var ultrasonic = ultrasonicDisplay(st.chassis, usd);
+    setB($('sn-us-st'), ultrasonic.text, ultrasonic.tone);
     var usDist = (st.chassis && typeof st.chassis.ultrasonic_m === 'number')
       ? st.chassis.ultrasonic_m
       : (usd && typeof usd.distance_m === 'number' ? usd.distance_m : null);
-    T($('sn-us-dist'), usOffline ? '—' : usDist !== null ? num(usDist, 2, ' m') : (!usd ? '—' : usd.ok ? '无回波' : '—'));
+    T($('sn-us-dist'), ultrasonic === ULTRASONIC_DISPLAY.offline
+      ? '—' : usDist !== null ? num(usDist, 2, ' m') : (usd && usd.ok ? '无回波' : '—'));
     [['sn-cam-st', 'camera_node'], ['sn-lidar-st', 'lidar_node'],
      ['sn-ch-st', 'chassis_status_node']].forEach(function (pair) {
       var v = (st.nodes || {})[pair[1]];
