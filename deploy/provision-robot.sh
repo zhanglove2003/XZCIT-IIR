@@ -297,6 +297,8 @@ try:
 except (OSError, ValueError) as exc:
     raise SystemExit(f"unreadable manifest: {exc}")
 
+if not isinstance(doc, dict):
+    raise SystemExit("manifest root must be an object")
 if doc.get("schema_version") != 1 or doc.get("bundle_format") != "iir-usb-bundle":
     raise SystemExit("manifest schema_version/bundle_format mismatch")
 
@@ -304,7 +306,9 @@ version = doc.get("release_version")
 if not isinstance(version, str) or not version:
     raise SystemExit("manifest release_version missing")
 
-entries = doc.get("entries") or {}
+entries = doc.get("entries", {})
+if not isinstance(entries, dict):
+    raise SystemExit("manifest entries must be an object")
 required = ("release_tree", "mediamtx_bin", "caddy_bin", "voice_models", "firmware")
 out = {}
 for key in required:

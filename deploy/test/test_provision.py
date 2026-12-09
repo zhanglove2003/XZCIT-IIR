@@ -503,6 +503,10 @@ class ProvisionRobotFailureTest(_ProvisionRobotCaseBase):
         (bad_json / "manifest.json").write_text("{not json", encoding="utf-8")
         cases.append(("invalid-json", bad_json, "unreadable manifest"))
 
+        array_root = self._make_bundle(bundle_dir=self.tmp / "array-root")
+        self._write_manifest(array_root, [])
+        cases.append(("array-root", array_root, "manifest root must be an object"))
+
         cases.append(("missing-directory", self.tmp / "no-such-bundle",
                       "bundle directory is not accessible"))
         cases.extend([
@@ -512,6 +516,12 @@ class ProvisionRobotFailureTest(_ProvisionRobotCaseBase):
                              "manifest schema_version/bundle_format mismatch"),
             _broken_manifest("release-version", lambda d: d.pop("release_version"),
                              "manifest release_version missing"),
+            _broken_manifest("array-entries", lambda d: d.update(entries=["release_tree"]),
+                             "manifest entries must be an object"),
+            _broken_manifest("null-entries", lambda d: d.update(entries=None),
+                             "manifest entries must be an object"),
+            _broken_manifest("omitted-entries", lambda d: d.pop("entries"),
+                             "manifest entries.release_tree missing"),
             _broken_manifest("missing-entry", lambda d: d["entries"].pop("release_tree"),
                              "manifest entries.release_tree missing"),
             _broken_manifest("absolute-entry", lambda d: d["entries"].update(mediamtx_bin="/usr/bin/mediamtx"),
@@ -534,6 +544,7 @@ class ProvisionRobotFailureTest(_ProvisionRobotCaseBase):
                 self._assert_exit(result, 1)
                 self.assertIn("ERROR:", result.stderr)
                 self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
                 self.assertNotIn("plan:", result.stdout)
                 self._assert_no_writes()
 
