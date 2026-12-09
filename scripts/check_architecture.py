@@ -611,18 +611,8 @@ def _line_count(ctx: ScanContext, rel: str) -> int | None:
     return None if lines is None else len(lines)
 
 
-_ENV_PATTERNS = (
-    re.compile(r"os\.environ\.(?:get|setdefault|pop)\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
-    re.compile(r"os\.environ\[\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
-    re.compile(r"os\.getenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
-    re.compile(r"\bgetenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
-    re.compile(r"env::var(?:_os)?\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\""),
-)
-_ENV_PATTERNS_DOTALL = (
-    re.compile(r"os\.environ\.(?:get|setdefault|pop)\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", re.DOTALL),
-    re.compile(r"os\.getenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", re.DOTALL),
-    re.compile(r"env::var(?:_os)?\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\"", re.DOTALL),
-)
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_RUST_RE = re.compile(r'env::var(?:_os)?\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
 _ENV_SHELL_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 _ENV_SCHEMA_PATH = "deploy/ENV_SCHEMA.md"
 _ENV_SCHEMA_HEADER = "| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |"
@@ -633,20 +623,36 @@ _ENV_SCHEMA_VARIABLE = re.compile(r"`([A-Z_][A-Z0-9_]*)`")
 _ENV_SCHEMA_NAMES = re.compile(r"`[A-Z_][A-Z0-9_]*`(?: */ *`[A-Z_][A-Z0-9_]*`)*")
 
 
-def _env_candidates(rel: str, lines: list[str]) -> set[str]:
-    names: set[str] = set()
-    for line in lines:
-        for pat in _ENV_PATTERNS:
-            names.update(pat.findall(line))
-        if rel.endswith((".sh", ".service")):
-            names.update(_ENV_SHELL_RE.findall(line))
+def _python_environment_names(tree: ast.Module) -> Iterator[str]:
+    """Read literal keys from the direct Python environment access forms."""
+    for node in ast.walk(tree):
+        match node:
+            case ast.Subscript(value=ast.Attribute(value=ast.Name(id="os"), attr="environ"),
+                               slice=ast.Constant(value=str() as name)):
+                yield name
+            case ast.Call(func=ast.Name(id="getenv") | ast.Attribute(value=ast.Name(id="os"), attr="getenv"),
+                          args=[ast.Constant(value=str() as name), *_]):
+                yield name
+            case ast.Call(func=ast.Attribute(value=ast.Attribute(value=ast.Name(id="os"), attr="environ"),
+                                             attr="get" | "setdefault" | "pop"),
+                          args=[ast.Constant(value=str() as name), *_]):
+                yield name
+
+
+def _env_candidates(ctx: ScanContext, result: RuleResult, rel: str) -> set[str]:
+    if rel.endswith(".py"):
+        tree = ctx.parse_python(rel, result)
+        return set() if tree is None else set(_python_environment_names(tree))
+
+    text = ctx.read_text(rel)
+    if text is None:
+        return set()
+    if rel.endswith(".rs"):
+        return set(_ENV_RUST_RE.findall(text))
+    names = set(_ENV_SHELL_RE.findall(text))
     if rel.endswith(".service"):
-        names.update(_systemd_environment_names(lines))
-    if rel.endswith((".py", ".rs")):
-        text = "\n".join(lines)
-        for pat in _ENV_PATTERNS_DOTALL:
-            names.update(pat.findall(text))
-    return {n for n in names if n.startswith("OPI_") or n.startswith("WEB_")}
+        names.update(_systemd_environment_names(text.splitlines()))
+    return names
 
 
 def _systemd_environment_names(lines: list[str]) -> set[str]:
@@ -666,7 +672,7 @@ def _systemd_environment_names(lines: list[str]) -> set[str]:
             continue
         for word in words:
             name, separator, _value = word.partition("=")
-            if separator and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            if separator and _ENV_NAME.fullmatch(name):
                 names.add(name)
     return names
 
@@ -729,13 +735,11 @@ def rule_r5_env_prefix(ctx: ScanContext) -> RuleResult:
     for rel in ctx.files:
         if not rel.endswith((".py", ".rs", ".sh", ".service")):
             continue
-        lines = ctx.read_lines(rel)
-        if lines is None:
-            continue
-        for name in _env_candidates(rel, lines) - registered_names:
-            res.violations.append(
-                Violation("R5", rel, None, f"unregistered {name} env var; use IIR_*")
-            )
+        for name in _env_candidates(ctx, res, rel) - registered_names:
+            if name.startswith(("OPI_", "WEB_")) and _ENV_NAME.fullmatch(name):
+                res.violations.append(
+                    Violation("R5", rel, None, f"unregistered {name} env var; use IIR_*")
+                )
     return res
 
 

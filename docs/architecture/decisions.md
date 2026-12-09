@@ -371,3 +371,7 @@ ROS 桥使用 crate 根模块已有的 JSON 内容类型和禁止缓存响应头
 ## 093 · Fleet 部署 MCP 的依赖和契约纳入 CI
 
 部署说明和 CI 共用 `deploy/fleet_mcp/requirements.txt` 声明的依赖范围。CI 为 MCP 测试创建独立 Python 环境，执行已有的 stdio、激活脚本和部署前置条件测试。测试使用临时目录、命令替身及本机进程。
+
+## 094 · R5 从 Python 语法树识别环境变量键
+
+Python 扫描沿用 R3、R4 的解析缓存，识别 `os.environ` 的索引及 `get`、`setdefault`、`pop` 调用，也识别 `os.getenv` 和直接写作 `getenv` 的调用。字面量键由语法树解析，覆盖跨行和相邻字面量，并排除注释、字符串示例和其他对象的同名方法。遇到不可解析的 Python 文件时，R5 报告路径和语法错误。调用识别基于直接写法，函数别名、名称绑定和动态键仍超出扫描范围。环境变量登记继续以 `deploy/ENV_SCHEMA.md` 为准。

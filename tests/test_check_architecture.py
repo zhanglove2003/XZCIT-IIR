@@ -1,12 +1,9 @@
 """Negative + anti-false-positive tests for scripts/check_architecture.py.
 
 Each rule must (a) pass on a clean skeleton and the real repository, and (b)
-precisely flag an injected violation. Samples are built so this test file itself
-never contains the offending literals it injects (the gate scans this file too);
-string payloads use runtime concatenation and no xfail/skip is allowed.
+precisely flag an injected violation. No xfail/skip is allowed.
 scripts/check_architecture.py 的负向与反误报测试。每条规则须（a）在干净骨架与真实仓库
-通过，（b）精准拦截注入的违规。样本以运行时拼接构造，避免本测试文件被自身扫描误伤；
-禁止 xfail/skip。
+通过，（b）精准拦截注入的违规。禁止 xfail/skip。
 """
 
 from __future__ import annotations
@@ -407,7 +404,7 @@ def test_r4_iir_common_reports_syntax_errors(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('source', ['value = 1\n', 'from Gateway import (\n'])
-def test_r3_and_r4_parse_the_same_source_once(tmp_path: Path, monkeypatch, source: str) -> None:
+def test_python_rules_parse_the_same_source_once(tmp_path: Path, monkeypatch, source: str) -> None:
     root = make_repo(tmp_path)
     rel = 'Master/iir_common/a.py'
     inject(root, rel, source)
@@ -467,6 +464,39 @@ def test_r5_registered_and_iir_are_clean(tmp_path: Path) -> None:
     )
     inject(root, "Master/Gateway/app/app.py", content)
     _assert_clean(run_gate(root))
+
+
+@pytest.mark.parametrize('access', [
+    "os.environ[\n    'OPI_MISSING'\n]",
+    "os.environ.get('OPI_' 'MISSING')",
+    "os.environ.setdefault(\n    'OPI_MISSING', '1'\n)",
+    "os.environ.pop(\n    'OPI_MISSING'\n)",
+    "os.getenv(\n    'OPI_MISSING'\n)",
+    "getenv('OPI_MISSING')",
+])
+def test_r5_reads_python_literal_env_accesses(tmp_path: Path, access: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/Gateway/app/settings.py', 'value = ' + access + '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R5')
+    assert 'unregistered OPI_MISSING env var' in result.stdout
+
+
+def test_r5_ignores_python_comments_strings_and_unrelated_methods(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'Master/Gateway/app/settings.py',
+           '# os.environ["OPI_COMMENT"]\n'
+           'EXAMPLE = \'os.getenv("OPI_EXAMPLE")\'\n'
+           'value = provider.getenv("OPI_METHOD")\n')
+    _assert_clean(run_gate(root))
+
+
+def test_r5_reports_unparseable_python_outside_service_scopes(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/helper.py', '\nvalue = os.getenv(\n')
+    result = run_gate(root)
+    assert result.returncode == 2, result.stdout
+    assert '[R5] ERROR: cannot parse deploy/helper.py:2:' in result.stdout
 
 
 def test_r5_reads_legacy_names_from_registry_rows(tmp_path: Path) -> None:
