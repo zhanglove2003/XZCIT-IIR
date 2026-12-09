@@ -227,10 +227,8 @@ def test_settings_defaults(monkeypatch):
     for name in (
         'IIR_BLE_ADAPTER',
         'IIR_BLE_MAX_PAYLOAD',
-        'IIR_BLE_PROTO_VER',
         'IIR_BLE_NAME_PREFIX',
         'IIR_BLE_FW_VERSION',
-        'IIR_BLE_BAND',
         'IIR_PREFS_FILE',
     ):
         monkeypatch.delenv(name, raising=False)
@@ -238,50 +236,30 @@ def test_settings_defaults(monkeypatch):
     settings = Settings.from_env()
     assert settings.adapter == 'hci0'
     assert settings.max_payload == 2048
-    assert settings.proto_ver == 1
     assert settings.name_prefix == 'XZCIT-IIR-'
     assert settings.fw_version == ''
-    assert settings.band == 'bg'
     assert settings.prefs_path == Path('/opt/iir/shared/state/robot_prefs.json')
 
 
 def test_settings_env_overrides(monkeypatch):
     monkeypatch.setenv('IIR_BLE_ADAPTER', '  hci1 ')
     monkeypatch.setenv('IIR_BLE_MAX_PAYLOAD', '512')
-    monkeypatch.setenv('IIR_BLE_PROTO_VER', '2')
     monkeypatch.setenv('IIR_BLE_NAME_PREFIX', 'IIR-')
     monkeypatch.setenv('IIR_BLE_FW_VERSION', ' 1.2.3 ')
-    monkeypatch.setenv('IIR_BLE_BAND', 'b')
     monkeypatch.setenv('IIR_PREFS_FILE', '~/robot_prefs.json')
 
     settings = Settings.from_env()
     assert settings.adapter == 'hci1'
     assert settings.max_payload == 512
-    assert settings.proto_ver == 2
     assert settings.name_prefix == 'IIR-'
     assert settings.fw_version == '1.2.3'
-    assert settings.band == 'b'
     assert settings.prefs_path == Path('~/robot_prefs.json').expanduser()
 
 
-@pytest.mark.parametrize(
-    'name,raw,expected',
-    [
-        ('IIR_BLE_MAX_PAYLOAD', 'abc', 2048),
-        ('IIR_BLE_MAX_PAYLOAD', '0', 2048),
-        ('IIR_BLE_PROTO_VER', '0', 1),
-    ],
-)
-def test_settings_invalid_values_fall_back(monkeypatch, name, raw, expected):
-    for candidate in ('IIR_BLE_MAX_PAYLOAD', 'IIR_BLE_PROTO_VER'):
-        monkeypatch.delenv(candidate, raising=False)
-    monkeypatch.setenv(name, raw)
-    settings = Settings.from_env()
-    attribute = {
-        'IIR_BLE_MAX_PAYLOAD': 'max_payload',
-        'IIR_BLE_PROTO_VER': 'proto_ver',
-    }[name]
-    assert getattr(settings, attribute) == expected
+@pytest.mark.parametrize('raw', ['abc', '0'])
+def test_settings_invalid_max_payload_falls_back(monkeypatch, raw):
+    monkeypatch.setenv('IIR_BLE_MAX_PAYLOAD', raw)
+    assert Settings.from_env().max_payload == 2048
 
 
 def test_available_false_when_dbus_module_missing(monkeypatch):
@@ -386,8 +364,13 @@ def test_gatt_notify_unknown_characteristic_is_noop(tmp_path):
     emit()
 
 
-def test_read_status_returns_encoded_summary(tmp_path):
-    server, _, settings = _make_server(tmp_path)
+def test_read_status_returns_encoded_summary(tmp_path, monkeypatch):
+    # Existing site files may still include knobs that never affected GATT.
+    monkeypatch.setenv('IIR_BLE_PROTO_VER', '2')
+    monkeypatch.setenv('IIR_BLE_BAND', 'a')
+    monkeypatch.setenv('IIR_PREFS_FILE', str(tmp_path / 'prefs.json'))
+    settings = Settings.from_env()
+    server = gatt.GattServer(settings, _FakeProvisioner(), lambda token: False)
     completed = subprocess.CompletedProcess(
         args=['nmcli'], returncode=0, stdout='no:Other\nyes:IIR\\:AP\n', stderr=''
     )

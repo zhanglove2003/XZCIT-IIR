@@ -323,3 +323,7 @@ CI 的 R6 读取 `iir.target` 和 OTA 单元内 `[Unit]` 的字面依赖，拒�
 ## 081 · 部署脚本共用 Python 服务启动流程
 
 Gateway、OTA 和 BLE 保留各自的 systemd 启动入口。入口指定 Python 包与环境，由 `deploy/launch-python-service.sh` 切换到对应源码目录、配置 Python 搜索路径，并用 `exec` 交给模块入口。Gateway 在自己的服务目录运行 ROS 初始化，再将发布树的 `Master` 路径放在搜索路径首位，ROS 初始化脚本仍看到原来的启动参数。OTA 与 BLE 只需要 Python 环境。整机发行将共享脚本与三个启动入口一起打包。
+
+## 082 · BLE 协议模块定义广播和分片默认值
+
+`Master/BLE/app/protocol.py` 定义协议版本、默认分片上限、广播名前缀和字节限制。`Settings` 读取仍受支持的上限与前缀覆盖，GATT 负责传入配置和发送状态。删除从未影响配网或 GATT 的 `IIR_BLE_PROTO_VER` 和 `IIR_BLE_BAND` 读取，以及相应模板和登记项。旧站点配置中的这两行可原样保留，整机热点仍由部署脚本独立配置。

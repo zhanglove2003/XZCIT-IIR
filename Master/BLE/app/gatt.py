@@ -324,9 +324,7 @@ class GattServer:
             }
 
         hostname = socket.gethostname()
-        advertisement = _Advertisement(
-            advertise_name(hostname, self._settings.name_prefix, 24),
-        )
+        advertisement = _Advertisement(advertise_name(hostname, self._settings.name_prefix))
 
         self._bus.export(APP_PATH, _ObjectManager(objects))
         self._bus.export(SERVICE_PATH, _Service(SERVICE_UUID))

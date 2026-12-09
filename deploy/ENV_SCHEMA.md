@@ -146,10 +146,8 @@
 | `IIR_BLE_ADAPTER` | `Master/BLE` | `hci0` | 否 | 无 |
 | `IIR_BLE_NMCLI_BIN` | `Master/BLE`（Wi-Fi 扫描/连接） | `nmcli` | 否 | 无 |
 | `IIR_BLE_MAX_PAYLOAD` | `Master/BLE`（分片重组上限，字节） | `2048` | 否 | 无 |
-| `IIR_BLE_PROTO_VER` | `Master/BLE` | `1` | 否 | 无 |
 | `IIR_BLE_NAME_PREFIX` | `Master/BLE`（广播名前缀） | `XZCIT-IIR-` | 否 | 无 |
 | `IIR_BLE_FW_VERSION` | `Master/BLE`（状态摘要） | 空（空=不上报） | 否 | 无 |
-| `IIR_BLE_BAND` | `Master/BLE` | `bg` | 否 | 无 |
 | `IIR_BLE_CONNECT_TIMEOUT` | `Master/BLE`（nmcli 连接超时，秒） | `30` | 否 | 无 |
 
 ## 8. 现场守护项（deploy/ensure-site-env.sh）
