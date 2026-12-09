@@ -226,49 +226,41 @@ def test_callback_failure_never_breaks_state_machine(tmp_path, caplog):
 def test_settings_defaults(monkeypatch):
     for name in (
         'IIR_BLE_ADAPTER',
-        'IIR_BLE_NMCLI_BIN',
         'IIR_BLE_MAX_PAYLOAD',
         'IIR_BLE_PROTO_VER',
         'IIR_BLE_NAME_PREFIX',
         'IIR_BLE_FW_VERSION',
         'IIR_BLE_BAND',
-        'IIR_BLE_CONNECT_TIMEOUT',
         'IIR_PREFS_FILE',
     ):
         monkeypatch.delenv(name, raising=False)
 
     settings = Settings.from_env()
     assert settings.adapter == 'hci0'
-    assert settings.nmcli_bin == 'nmcli'
     assert settings.max_payload == 2048
     assert settings.proto_ver == 1
     assert settings.name_prefix == 'XZCIT-IIR-'
     assert settings.fw_version == ''
     assert settings.band == 'bg'
-    assert settings.connect_timeout == 30.0
     assert settings.prefs_path == Path('/opt/iir/shared/state/robot_prefs.json')
 
 
 def test_settings_env_overrides(monkeypatch):
     monkeypatch.setenv('IIR_BLE_ADAPTER', '  hci1 ')
-    monkeypatch.setenv('IIR_BLE_NMCLI_BIN', '/usr/bin/nmcli')
     monkeypatch.setenv('IIR_BLE_MAX_PAYLOAD', '512')
     monkeypatch.setenv('IIR_BLE_PROTO_VER', '2')
     monkeypatch.setenv('IIR_BLE_NAME_PREFIX', 'IIR-')
     monkeypatch.setenv('IIR_BLE_FW_VERSION', ' 1.2.3 ')
     monkeypatch.setenv('IIR_BLE_BAND', 'b')
-    monkeypatch.setenv('IIR_BLE_CONNECT_TIMEOUT', '45')
     monkeypatch.setenv('IIR_PREFS_FILE', '~/robot_prefs.json')
 
     settings = Settings.from_env()
     assert settings.adapter == 'hci1'
-    assert settings.nmcli_bin == '/usr/bin/nmcli'
     assert settings.max_payload == 512
     assert settings.proto_ver == 2
     assert settings.name_prefix == 'IIR-'
     assert settings.fw_version == '1.2.3'
     assert settings.band == 'b'
-    assert settings.connect_timeout == 45.0
     assert settings.prefs_path == Path('~/robot_prefs.json').expanduser()
 
 
@@ -278,18 +270,16 @@ def test_settings_env_overrides(monkeypatch):
         ('IIR_BLE_MAX_PAYLOAD', 'abc', 2048),
         ('IIR_BLE_MAX_PAYLOAD', '0', 2048),
         ('IIR_BLE_PROTO_VER', '0', 1),
-        ('IIR_BLE_CONNECT_TIMEOUT', '0', 30.0),
     ],
 )
 def test_settings_invalid_values_fall_back(monkeypatch, name, raw, expected):
-    for candidate in ('IIR_BLE_MAX_PAYLOAD', 'IIR_BLE_PROTO_VER', 'IIR_BLE_CONNECT_TIMEOUT'):
+    for candidate in ('IIR_BLE_MAX_PAYLOAD', 'IIR_BLE_PROTO_VER'):
         monkeypatch.delenv(candidate, raising=False)
     monkeypatch.setenv(name, raw)
     settings = Settings.from_env()
     attribute = {
         'IIR_BLE_MAX_PAYLOAD': 'max_payload',
         'IIR_BLE_PROTO_VER': 'proto_ver',
-        'IIR_BLE_CONNECT_TIMEOUT': 'connect_timeout',
     }[name]
     assert getattr(settings, attribute) == expected
 
