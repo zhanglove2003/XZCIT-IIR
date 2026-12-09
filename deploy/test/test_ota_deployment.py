@@ -25,16 +25,13 @@ class OtaDeploymentContractTest(unittest.TestCase):
     独立 OTA 代理部署契约的静态检查。
     """
 
-    def test_ota_agent_is_not_part_of_iir_target(self):
+    def test_ota_agent_is_enabled_in_the_user_session_and_uses_expected_port(self):
         service = (DEPLOY / 'systemd/iir-ota-agent.service').read_text(encoding='utf-8')
         # The unit is installed under ~/.config/systemd/user, so it must use
         # default.target rather than the system multi-user.target.
         # 该 unit 安装在用户级目录，必须使用 default.target 而不是系统
         # multi-user.target。
         self.assertIn('WantedBy=default.target', service)
-        active_lines = [line.strip() for line in service.splitlines()
-                        if line.strip() and not line.strip().startswith('#')]
-        self.assertFalse(any(line.startswith('PartOf=') for line in active_lines))
         self.assertIn('IIR_OTA_PORT=8090', service)
 
     def test_caddy_routes_ota_before_web_fallback(self):
@@ -121,9 +118,6 @@ class OtaDeploymentContractTest(unittest.TestCase):
         self.assertIn('IIR_OTA_CHASSIS_SCOPE=user', env_text)
         self.assertIn('IIR_OTA_CHASSIS_DEVICE=/dev/iir_chassis', env_text)
         self.assertIn('STM32FLASH_DEVICE=/dev/iir_chassis', env_text)
-
-        target_text = (DEPLOY / 'systemd/iir.target').read_text(encoding='utf-8')
-        self.assertNotIn('iir-ota-agent.service', target_text)
 
     def test_gateway_and_ota_read_admin_tokens_with_the_same_precedence(self):
         env = {key: value for key, value in os.environ.items()

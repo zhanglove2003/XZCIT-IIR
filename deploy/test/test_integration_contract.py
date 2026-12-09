@@ -38,7 +38,7 @@ class IntegrationContractTest(unittest.TestCase):
             self.assertNotIn('Requires=network-online.target', text, name)
             self.assertNotIn('Wants=network-online.target', text, name)
 
-    def test_ota_agent_is_a_user_unit_independent_from_iir_target(self):
+    def test_ota_agent_inherits_the_user_session_identity(self):
         """OTA must not use User= or SupplementaryGroups= in the user manager.
         OTA 在用户管理器中不能使用 User= 或 SupplementaryGroups=。
         """
@@ -47,8 +47,6 @@ class IntegrationContractTest(unittest.TestCase):
                   if line.strip() and not line.strip().startswith('#')]
         self.assertFalse(any(line.startswith('User=') for line in active))
         self.assertFalse(any(line.startswith('SupplementaryGroups=') for line in active))
-        self.assertFalse(any(line.startswith('PartOf=iir.target') for line in active))
-        self.assertIn('WantedBy=default.target', active)
 
     def test_units_use_python_service_launchers(self):
         for unit, script in (

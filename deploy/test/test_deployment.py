@@ -690,11 +690,6 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
 
         req_line = next(line for line in target.splitlines() if line.startswith('Requires='))
         wants_line = next(line for line in target.splitlines() if line.startswith('Wants='))
-        # iir-chassis.service must be in Wants= (not Requires=) so OTA stopping it
-        # does not cascade-stop iir.target / iir-gateway / iir-https during flashing.
-        # iir-chassis.service 必须位于 Wants= 而非 Requires=，防止 OTA 刷机停底盘桥时级联拉停网关与 HTTPS。
-        self.assertIn('iir-chassis.service', wants_line)
-        self.assertNotIn('iir-chassis.service', req_line)
         self.assertIn('iir-chassis.service', health)
         for core in ('iir-nav.service', 'iir-gateway.service',
                      'iir-web.service', 'iir-web-bridge.service', 'iir-https.service'):
@@ -706,8 +701,6 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertIn(opt, wants_line)
             self.assertNotIn(opt, req_line)
             self.assertNotIn(opt, health)
-        self.assertNotIn('iir-ota-agent.service', target)
-
         self.assertIn('systemctl --user enable --now iir-ota-agent.service', install)
         self.assertIn('c50c-chassis.service', install)
         self.assertIn('loginctl show-user', install)

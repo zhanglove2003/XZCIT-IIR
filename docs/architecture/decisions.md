@@ -315,3 +315,7 @@ R4 为 Gateway、OTA、BLE 和 `iir_common` 的受管 Python 模块构建同一�
 ## 079 · Gateway 统一编排抓拍历史与告警
 
 Gateway 在同一工作线程持锁调用抓拍后端并写入历史，持久化成功后从 HTTP 入口广播告警。抓拍后端负责设备交互与媒体结果，`CaptureHistory` 管理文件和查询窗口。归档失败通过既有 HTTP 503 汇报。后端工厂只接收设置，仓库内注入点随接口迁移。
+
+## 080 · R6 持有 systemd 仓库单元的生命周期约束
+
+CI 的 R6 读取 `iir.target` 和 OTA 单元内 `[Unit]` 的字面依赖，拒绝直接启动或停止耦合、OTA 的 `PartOf=` 成员关系，以及目标对底盘的强依赖，要求保留底盘的 `Wants=`。解析按区段读取，处理续行与整行注释。依赖列表累加，空赋值不能清除已有依赖。部署测试继续检查独立启用、用户会话、监听端口和必需服务。现场 drop-in 和间接依赖需要在部署环境核对。[systemd v252 依赖解析](https://github.com/systemd/systemd/blob/v252/src/core/load-fragment.c#L259-L314)

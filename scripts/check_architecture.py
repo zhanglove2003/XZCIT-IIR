@@ -20,8 +20,8 @@ Rules / 规则:
       ros/*.rs (not tests.rs) and web/js/*.js must be <= 800 lines.
   R5  Env-var prefix anti-proliferation: new OPI_*/WEB_* env accesses must be
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
-  R6  Independent-service boundary: iir.target Requires= must not include
-      iir-ota-agent.service; Wants= must include iir-chassis.service.
+  R6  Independent-service boundary: no direct [Unit] lifecycle coupling between
+      iir.target and OTA; iir.target pulls in the chassis via Wants=.
 
 R1 uses a populated Git index as the inventory, excluding untracked leftovers.
 With an empty index or unavailable Git, the gate walks the filesystem and
@@ -102,7 +102,13 @@ RUST_LOG_FILE = "logging.rs"
 # R6 systemd 单元。
 OTA_AGENT_UNIT = "iir-ota-agent.service"
 CHASSIS_UNIT = "iir-chassis.service"
-IIR_TARGET = "deploy/systemd/iir.target"
+IIR_TARGET = "iir.target"
+SYSTEMD_DIR = "deploy/systemd"
+UNIT_LIFECYCLE_DIRECTIVES = (
+    "Requires", "Wants", "Requisite", "BindsTo", "PartOf", "Upholds",
+    "Conflicts", "PropagatesStopTo", "StopPropagatedFrom",
+    "RequiresOverridable", "RequisiteOverridable",
+)
 
 # ---------------------------------------------------------------------------
 # Data model / 数据模型
@@ -343,33 +349,29 @@ def _in_ranges(lineno: int, ranges: list[tuple[int, int]]) -> bool:
     return any(lo <= lineno <= hi for lo, hi in ranges)
 
 
-def parse_systemd_unit(text: str) -> dict[str, list[str]]:
-    """Parse a systemd unit into {directive: [tokens]} with continuation + comments.
-
-    解析 systemd 单元为 {指令: [tokens]}，处理续行与注释。
-    """
-    merged: list[str] = []
-    buf = ""
-    for raw in text.splitlines():
-        stripped = raw.rstrip("\n")
-        if stripped.endswith("\\"):
-            buf += stripped[:-1] + " "
+def systemd_unit_directives(text: str) -> dict[str, set[str]]:
+    """Read literal, whitespace-separated dependencies in the [Unit] section."""
+    directives: dict[str, set[str]] = {}
+    in_unit = False
+    continuation = ""
+    for raw in [*text.splitlines(), ""]:
+        if raw.lstrip().startswith(("#", ";")):
             continue
-        buf += stripped
-        merged.append(buf)
-        buf = ""
-    if buf:
-        merged.append(buf)
-    units: dict[str, list[str]] = {}
-    for line in merged:
-        line = line.split("#", 1)[0].split(";", 1)[0].strip()
-        if "=" not in line:
+        line = continuation + raw
+        trailing_backslashes = len(line) - len(line.rstrip("\\"))
+        if trailing_backslashes % 2:
+            continuation = line[:-1] + " "
             continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        tokens = [t for t in value.strip().split() if t]
-        units.setdefault(key, []).extend(tokens)
-    return units
+        continuation = ""
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_unit = line == "[Unit]"
+        elif in_unit:
+            key, separator, value = line.partition("=")
+            if separator:
+                # Unit dependencies accumulate. An empty assignment cannot clear them.
+                directives.setdefault(key.strip(), set()).update(value.split())
+    return directives
 
 
 # ---------------------------------------------------------------------------
@@ -705,18 +707,26 @@ def rule_r5_env_prefix(ctx: ScanContext) -> RuleResult:
 
 def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
     res = RuleResult("R6", "independent-service boundary")
-    res.checked = 1
-    lines = ctx.read_lines(IIR_TARGET)
-    if lines is None:
-        res.errors.append(RuleError("R6", f"cannot read {IIR_TARGET}"))
-        return res
-    units = parse_systemd_unit("\n".join(lines))
-    requires = units.get("Requires", [])
-    wants = units.get("Wants", [])
-    if OTA_AGENT_UNIT in requires:
-        res.violations.append(Violation("R6", IIR_TARGET, None, "Requires= must not include iir-ota-agent.service"))
-    if CHASSIS_UNIT not in wants:
-        res.violations.append(Violation("R6", IIR_TARGET, None, "Wants= must include iir-chassis.service"))
+    for unit, independent_unit in ((IIR_TARGET, OTA_AGENT_UNIT), (OTA_AGENT_UNIT, IIR_TARGET)):
+        path = f"{SYSTEMD_DIR}/{unit}"
+        res.checked += 1
+        text = ctx.read_text(path)
+        if text is None:
+            res.errors.append(RuleError("R6", f"cannot read {path}"))
+            continue
+        directives = systemd_unit_directives(text)
+        for key in UNIT_LIFECYCLE_DIRECTIVES:
+            dependencies = directives.get(key, ())
+            if unit == OTA_AGENT_UNIT and key == "PartOf" and dependencies:
+                res.violations.append(Violation("R6", path, None, "OTA must not use PartOf="))
+            elif independent_unit in dependencies:
+                res.violations.append(Violation("R6", path, None, f"{key}= must not include {independent_unit}"))
+        if unit == IIR_TARGET:
+            if CHASSIS_UNIT not in directives.get("Wants", ()):
+                res.violations.append(Violation("R6", path, None, f"Wants= must include {CHASSIS_UNIT}"))
+            for key in ("Requires", "RequiresOverridable", "Requisite", "RequisiteOverridable", "BindsTo", "Conflicts"):
+                if CHASSIS_UNIT in directives.get(key, ()):
+                    res.violations.append(Violation("R6", path, None, f"{key}= must not include {CHASSIS_UNIT}"))
     return res
 
 

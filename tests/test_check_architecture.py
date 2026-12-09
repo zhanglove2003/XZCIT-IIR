@@ -41,6 +41,7 @@ def make_repo(tmp_path: Path) -> Path:
         "deploy/systemd/iir.target",
         "[Unit]\nRequires=core.service\nWants=iir-chassis.service\nAfter=core.service\n",
     )
+    write("deploy/systemd/iir-ota-agent.service", "[Unit]\nDescription=Independent OTA\n")
     write("Master/Web-Next/src/ros/.keep", "")
     write("Master/Web-Next/web/js/.keep", "")
     write("Master/iir_common/.keep", "")
@@ -521,6 +522,42 @@ def test_r6_wants_missing_chassis(tmp_path: Path) -> None:
     _assert_hit(run_gate(root), "R6")
 
 
+@pytest.mark.parametrize(('file', 'unit', 'diagnostic'), [
+    ('iir.target', 'Wants=iir-chassis.service iir-ota-agent.service', 'Wants='),
+    ('iir.target', 'Wants=iir-chassis.service\nRequires=iir-chassis.service', 'Requires='),
+    ('iir.target', 'Wants=iir-chassis.service\nBindsTo=iir-chassis.service', 'BindsTo='),
+    ('iir.target', 'Wants=iir-chassis.service\nPropagatesStopTo=iir-ota-agent.service', 'PropagatesStopTo='),
+    ('iir-ota-agent.service', 'PartOf = \\\n# continued below\n iir.target', 'PartOf='),
+    ('iir-ota-agent.service', 'PartOf=default.target', 'PartOf='),
+    ('iir-ota-agent.service', 'BindsTo=other.target iir.target\nBindsTo=', 'BindsTo='),
+])
+def test_r6_rejects_lifecycle_coupling(tmp_path: Path, file: str, unit: str, diagnostic: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, f'deploy/systemd/{file}', f'[Unit]\n{unit}\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R6')
+    assert f'deploy/systemd/{file}' in result.stdout
+    assert diagnostic in result.stdout
+
+
+def test_r6_reports_missing_ota_unit(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    (root / 'deploy/systemd/iir-ota-agent.service').unlink()
+    result = run_gate(root)
+    assert result.returncode == 2, result.stdout
+    assert '[R6] ERROR: cannot read deploy/systemd/iir-ota-agent.service' in result.stdout
+
+
+def test_r6_uses_unit_section_and_ordering_is_allowed(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/iir.target',
+           '[Unit]\nWants=iir-chassis.service\nAfter=iir-ota-agent.service\n'
+           '[Install]\nRequires=iir-ota-agent.service\n')
+    inject(root, 'deploy/systemd/iir-ota-agent.service',
+           '[Unit]\nAfter=iir.target\n[Service]\nPartOf=iir.target\n')
+    _assert_clean(run_gate(root))
+
+
 def test_r6_comment_and_continuation_are_clean(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(
@@ -528,7 +565,9 @@ def test_r6_comment_and_continuation_are_clean(tmp_path: Path) -> None:
         "deploy/systemd/iir.target",
         "[Unit]\n"
         "Requires=core.service\n"
-        "Wants=iir-pulse.service \\\n"
+        "Wants=iir-pulse.service\n"
+        "Wants= \\\n"
+        "  ; keep chassis weakly coupled \\\n"
         "    iir-chassis.service\n"
         "# iir-ota-agent.service stays independent of iir.target\n",
     )
