@@ -231,3 +231,7 @@ BLE 端口和相机角度转换把 `OverflowError` 与已有的无效值一同�
 ## 058 · 有效偏好记录由跨端契约测试共用
 
 `Master/Web-Next/deploy/fixtures/robot-prefs/` 中的两份完整记录固定五个字段的默认值和更新后的磁盘形状。Rust 对比实际写盘、重新加载与认证 GET 响应。BLE 使用相同记录验证设备摘要与配网快照，相机桥验证两种生产编码命令，浏览器验证登录后的控件和预览旋转，Android 验证 `PrefsEnvelope` 解码。样例变更会触发 Android 工作流。磁盘旧值容错、预览初始值和 Caddy 应用由各自测试与运行入口约束。
+
+## 059 · OTA 主机与模型共用版本启用与回滚
+
+OTA 后端的 `_ReleaseUpdater` 持有 `current` 与 `previous` 链接切换、启用检查和回滚结果。主机链接仍在安装根目录，模型链接在 `models` 下。`HostUpdater` 与 `ModelUpdater` 各自校验并暂存工件，再交给同一个启用流程。主机可跳过首次重启，健康检查仍执行。健康检查失败时，如果有上一版本就按公开回滚入口恢复并检查服务，否则清除失败的新链接。

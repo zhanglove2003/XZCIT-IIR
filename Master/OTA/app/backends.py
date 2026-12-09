@@ -117,16 +117,60 @@ def _switch_current(link: Path, previous: Path, destination: Path) -> Path | Non
     return previous_target
 
 
-class HostUpdater:
-    """Real host updater using atomic /opt/iir/current symlinks.
-    使用 /opt/iir/current 原子软链接的真实主机更新器。
+class _ReleaseUpdater:
+    """Own the current/previous links and the activation health check.
+    管理当前与上一版本的链接及启用后的健康检查。
     """
+
+    _link_subdir: str
+    _release_name: str
+    _update_name: str
 
     def __init__(self, root: Path, *, restart: Callable[[], bool],
                  health_check: Callable[[], bool]):
         self.root = Path(root)
         self.restart = restart
         self.health_check = health_check
+
+    @property
+    def _link_root(self) -> Path:
+        return self.root / self._link_subdir
+
+    def _activate(self, destination: Path, *, restart: bool = True) -> dict:
+        current = self._link_root / 'current'
+        previous_target = _switch_current(current, current.with_name('previous'), destination)
+        if (not restart or self.restart()) and self.health_check():
+            return {'success': True, 'version': destination.name}
+
+        if previous_target is None:
+            current.unlink(missing_ok=True)
+            rollback = {'success': False,
+                        'message': f'no previous {self._release_name}; current removed'}
+        else:
+            rollback = self.rollback()
+        return {'success': False, 'rolled_back': rollback['success'] is True,
+                'message': f'{self._update_name} update failed', 'rollback': rollback}
+
+    def rollback(self) -> dict:
+        """Restore the previous version, restart the service, and check health."""
+        current = self._link_root / 'current'
+        previous = current.with_name('previous')
+        if not previous.is_symlink():
+            return {'success': False, 'message': f'no previous {self._release_name}'}
+        target = Path(os.readlink(previous))
+        _atomic_link(current, target)
+        restarted = self.restart()
+        return {'success': restarted and self.health_check(), 'version': target.name}
+
+
+class HostUpdater(_ReleaseUpdater):
+    """Real host updater using atomic /opt/iir/current symlinks.
+    使用 /opt/iir/current 原子软链接的真实主机更新器。
+    """
+
+    _link_subdir = '.'
+    _release_name = 'release'
+    _update_name = 'host'
 
     def apply(self, archive: Path, *, version: str,
               expected_sha256: str | None = None,
@@ -153,7 +197,7 @@ class HostUpdater:
         version = _checked_version(version)
         releases = self.root / 'releases'
         releases.mkdir(parents=True, exist_ok=True)
-        current = self.root / 'current'
+        current = self._link_root / 'current'
         if current.exists() and not current.is_symlink():
             raise ValueError(f'current release path must be a symlink: {current}')
         staging = _prepare_staging(releases / f'.staging-{version}')
@@ -171,49 +215,17 @@ class HostUpdater:
             remove_path(staging)
             raise
 
-        current = self.root / 'current'
-        previous = self.root / 'previous'
-        previous_target = _switch_current(current, previous, destination)
-        if (restart and not self.restart()) or not self.health_check():
-            if previous_target is None:
-                # First install: there is no previous release to restore.
-                # Remove current so services fail closed instead of running the
-                # failed release.
-                # 首次安装没有可恢复的上一发布。删除 current，让服务失败关闭，
-                # 而不是继续运行失败版本。
-                current.unlink(missing_ok=True)
-                rollback = {'success': False,
-                            'message': 'no previous release; current removed'}
-            else:
-                rollback = self.rollback()
-            return {'success': False, 'rolled_back': rollback['success'] is True,
-                    'message': 'host update failed', 'rollback': rollback}
-        return {'success': True, 'version': destination.name}
-
-    def rollback(self) -> dict:
-        """Switch current back to previous and restart services.
-        将 current 切回 previous 并重启服务。
-        """
-        current = self.root / 'current'
-        previous = self.root / 'previous'
-        if not previous.is_symlink():
-            return {'success': False, 'message': 'no previous release'}
-        target = Path(os.readlink(previous))
-        _atomic_link(current, target)
-        restarted = self.restart()
-        return {'success': restarted and self.health_check(), 'version': target.name}
+        return self._activate(destination, restart=restart)
 
 
-class ModelUpdater:
+class ModelUpdater(_ReleaseUpdater):
     """Real RKNN model hot updater with atomic current symlink.
     使用原子 current 软链接的真实 RKNN 模型热更新器。
     """
 
-    def __init__(self, root: Path, *, restart: Callable[[], bool],
-                 health_check: Callable[[], bool]):
-        self.root = Path(root)
-        self.restart = restart
-        self.health_check = health_check
+    _link_subdir = 'models'
+    _release_name = 'model'
+    _update_name = 'model'
 
     def apply(self, artifact: Path, *, version: str,
               expected_sha256: str | None = None,
@@ -238,7 +250,7 @@ class ModelUpdater:
             raise ValueError('model artifact must be a .rknn file or .tar.gz bundle')
         _verify_sha256(artifact, expected_sha256)
         version = _checked_version(version)
-        models = self.root / 'models'
+        models = self._link_root
         models.mkdir(parents=True, exist_ok=True)
         current = models / 'current'
         if current.exists() and not current.is_symlink():
@@ -256,7 +268,7 @@ class ModelUpdater:
                         raise ValueError('labels file missing or empty')
                     shutil.copyfile(labels, staging / _LABELS_FILE)
                 else:
-                    inherited = models / 'current' / _LABELS_FILE
+                    inherited = current / _LABELS_FILE
                     if not inherited.is_file() or inherited.stat().st_size == 0:
                         raise ValueError(
                             'model bundle must include labels.txt when no current labels exist')
@@ -273,34 +285,7 @@ class ModelUpdater:
             remove_path(staging)
             raise
 
-        current = models / 'current'
-        previous = models / 'previous'
-        previous_target = _switch_current(current, previous, destination)
-        if not self.restart() or not self.health_check():
-            if previous_target is None:
-                # First install: fail closed with no current model.
-                # 首次安装：没有 current 模型，保持失败关闭。
-                current.unlink(missing_ok=True)
-                rollback = {'success': False,
-                            'message': 'no previous model; current removed'}
-            else:
-                rollback = self.rollback()
-            return {'success': False, 'rolled_back': rollback['success'] is True,
-                    'message': 'model update failed', 'rollback': rollback}
-        return {'success': True, 'version': destination.name}
-
-    def rollback(self) -> dict:
-        """Switch model current back to previous.
-        将模型 current 切回 previous。
-        """
-        current = self.root / 'models' / 'current'
-        previous = self.root / 'models' / 'previous'
-        if not previous.is_symlink():
-            return {'success': False, 'message': 'no previous model'}
-        target = Path(os.readlink(previous))
-        _atomic_link(current, target)
-        restarted = self.restart()
-        return {'success': restarted and self.health_check(), 'version': target.name}
+        return self._activate(destination)
 
 
 __all__ = [

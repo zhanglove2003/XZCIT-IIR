@@ -265,12 +265,17 @@ def test_host_updater_first_install_failure_removes_current(tmp_path):
     """
     root = tmp_path / 'iir'
     bundle = _host_bundle(tmp_path)
+    root.mkdir()
+    (root / 'previous').symlink_to(root / 'releases' / 'stale')
     updater = HostUpdater(root, restart=lambda: True, health_check=lambda: False)
     result = updater.apply(bundle, version='1.2.0')
-    assert result['success'] is False
-    assert result['rolled_back'] is False
+    assert result == {
+        'success': False, 'rolled_back': False, 'message': 'host update failed',
+        'rollback': {'success': False, 'message': 'no previous release; current removed'},
+    }
     assert not (root / 'current').is_symlink()
     assert not (root / 'current').exists()
+    assert not (root / 'previous').is_symlink()
 
 
 def test_model_updater_first_install_failure_removes_current(tmp_path):
@@ -279,12 +284,17 @@ def test_model_updater_first_install_failure_removes_current(tmp_path):
     """
     root = tmp_path / 'iir'
     bundle = _model_bundle(tmp_path)
+    (root / 'models').mkdir(parents=True)
+    (root / 'models' / 'previous').symlink_to(root / 'models' / 'stale')
     updater = ModelUpdater(root, restart=lambda: True, health_check=lambda: False)
     result = updater.apply(bundle, version='2.0.0')
-    assert result['success'] is False
-    assert result['rolled_back'] is False
+    assert result == {
+        'success': False, 'rolled_back': False, 'message': 'model update failed',
+        'rollback': {'success': False, 'message': 'no previous model; current removed'},
+    }
     assert not (root / 'models' / 'current').is_symlink()
     assert not (root / 'models' / 'current').exists()
+    assert not (root / 'models' / 'previous').is_symlink()
 
 
 def test_host_updater_rejects_a_regular_directory_as_current(tmp_path):
@@ -324,18 +334,60 @@ def test_mock_flasher_fails_at_injected_stage():
         raise AssertionError('expected flash failure')
 
 
-def test_failed_host_update_with_successful_recovery_is_not_success(tmp_path):
+@pytest.mark.parametrize(
+    'updater_type,bundle,link_dir,message',
+    [
+        (HostUpdater, _host_bundle, '.', 'host update failed'),
+        (ModelUpdater, _model_bundle, 'models', 'model update failed'),
+    ],
+)
+@pytest.mark.parametrize('failed_check', ['restart', 'health'])
+def test_failed_update_with_successful_recovery_is_not_success(
+        tmp_path, updater_type, bundle, link_dir, message, failed_check):
     root = tmp_path / 'iir'
-    first = _host_bundle(tmp_path, 'host-a.tar.gz')
-    second = _host_bundle(tmp_path, 'host-b.tar.gz')
-    updater = HostUpdater(root, restart=lambda: True, health_check=lambda: True)
-    assert updater.apply(first, version='1.2.0')['success'] is True
-    health_results = iter([False, True])
-    updater.health_check = lambda: next(health_results)
-    result = updater.apply(second, version='1.3.0')
-    assert result['success'] is False
-    assert result['rolled_back'] is True
-    assert result['rollback']['success'] is True
+    current = root / link_dir / 'current'
+    previous = current.with_name('previous')
+    events = []
+
+    def restart():
+        version = current.resolve().name
+        events.append(('restart', version))
+        return failed_check != 'restart' or version == '1.2.0'
+
+    def health_check():
+        version = current.resolve().name
+        events.append(('health', version))
+        return failed_check != 'health' or version == '1.2.0'
+
+    updater = updater_type(root, restart=restart, health_check=health_check)
+    assert updater.apply(bundle(tmp_path, 'first.tar.gz'), version='1.2.0')['success']
+    assert updater.apply(bundle(tmp_path, 'second.tar.gz'), version='1.3.0') == {
+        'success': False, 'rolled_back': True, 'message': message,
+        'rollback': {'success': True, 'version': '1.2.0'},
+    }
+    initial = [('restart', '1.2.0'), ('health', '1.2.0'), ('restart', '1.3.0')]
+    if failed_check == 'health':
+        initial.append(('health', '1.3.0'))
+    assert events == [*initial, ('restart', '1.2.0'), ('health', '1.2.0')]
+    assert current.resolve() == previous.resolve()
+
+
+def test_host_apply_checks_health_when_restart_is_disabled(tmp_path):
+    root = tmp_path / 'iir'
+    checks = []
+
+    def restart():
+        pytest.fail('restart=False must skip the initial restart')
+
+    def health_check():
+        checks.append((root / 'current').resolve().name)
+        return True
+
+    updater = HostUpdater(root, restart=restart, health_check=health_check)
+    assert updater.apply(_host_bundle(tmp_path), version='1.2.0', restart=False) == {
+        'success': True, 'version': '1.2.0',
+    }
+    assert checks == ['1.2.0']
 
 
 @pytest.mark.parametrize('updater_type', [HostUpdater, ModelUpdater])
