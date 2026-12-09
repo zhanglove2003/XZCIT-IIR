@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
-  var state = { active: false, ws: null, timer: 0, busy: false, history: [] };
+  var state = { active: false, ws: null, wsRetry: null, timer: 0, busy: false, history: [] };
 
   function $(id) { return document.getElementById(id); }
 
@@ -158,11 +158,12 @@
   }
 
   function connectWs() {
-    if (state.ws) return;
+    if (!state.active || state.ws) return;
     var socket;
     try { socket = new WebSocket(wsBase() + '/ws/inspection'); } catch (e) { return; }
     state.ws = socket;
     socket.onmessage = function (event) {
+      if (state.ws !== socket) return;
       var message;
       try { message = JSON.parse(event.data); } catch (e) { return; }
       if (message.t === 'inspection_snapshot') {
@@ -173,16 +174,26 @@
       }
     };
     socket.onclose = function () {
+      if (state.ws !== socket) return;
       state.ws = null;
-      if (state.active) setTimeout(connectWs, 2000);
+      state.wsRetry = setTimeout(function () {
+        state.wsRetry = null;
+        connectWs();
+      }, 2000);
     };
-    socket.onerror = function () { try { socket.close(); } catch (e) { /* ignore */ } };
+    socket.onerror = function () {
+      if (state.ws !== socket) return;
+      try { socket.close(); } catch (e) { /* ignore */ }
+    };
   }
 
   function closeWs() {
-    if (state.ws) {
-      try { state.ws.close(); } catch (e) { /* ignore */ }
-      state.ws = null;
+    clearTimeout(state.wsRetry);
+    state.wsRetry = null;
+    var socket = state.ws;
+    state.ws = null;
+    if (socket) {
+      try { socket.close(); } catch (e) { /* ignore */ }
     }
   }
 
