@@ -72,6 +72,7 @@ function fixture({ saved, dark = false, storageBlocked = false, hidden = false }
         Teleop: { bind: noop, releaseAll: noop }, NavMap: { bind: noop, watchMap: noop },
         Status: { bind: noop, overviewSkeleton: noop, watchPose: noop },
         Camera: { bind: noop, frame: noop, receive: noop },
+        Settings: { bind: noop },
       },
     },
   };

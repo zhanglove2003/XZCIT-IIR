@@ -9,9 +9,9 @@
   var A = C.App = C.App || {};
   var Store = C.Store;
 
-  function $(id) { return (A.util && A.util.$) ? A.util.$(id) : document.getElementById(id); }
-  function toast(m, k) { return A.util ? A.util.toast(m, k) : undefined; }
-  function requireAuth(a) { return A.util ? A.util.requireAuth(a) : false; }
+  function $(id) { return A.util.$(id); }
+  function toast(m, k) { return A.util.toast(m, k); }
+  function requireAuth(a) { return A.util.requireAuth(a); }
 
   /* ================= 鉴权与请求 ================= */
 
@@ -26,7 +26,7 @@
     return Store.fetchWithAdminToken(url, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 401) {
-          if (A.util && A.util.onUnauthorized) A.util.onUnauthorized(j.message);
+          A.util.onUnauthorized(j.message);
           throw new Error('unauthorized');
         }
         if (!r.ok) throw new Error(j.message || j.error || '请求失败');
@@ -133,16 +133,9 @@
       .catch(function () { /* not logged in or transient failure: keep defaults */ });
   }
 
-  var bound = false;
-
-  /** Bind the settings panel controls (idempotent).
-   *  绑定设置面板控件（幂等）。 */
+  /** Bind the settings panel controls during shell startup.
+   *  在外壳启动时绑定设置面板控件。 */
   function bind() {
-    if (bound) return;
-    var panel = $('settings-panel');
-    if (!panel) return;
-    bound = true;
-
     var steerEl = $('set-steer-invert');
     if (steerEl) {
       steerEl.addEventListener('change', function () {
@@ -166,17 +159,7 @@
     if (scanBtn) scanBtn.addEventListener('click', scanWifi);
     var connectBtn = $('set-wifi-connect');
     if (connectBtn) connectBtn.addEventListener('click', connectWifi);
-
-    load();
   }
 
   A.Settings = { bind: bind, load: load };
-
-  // Auto-init on DOM ready so the panel works regardless of shell call order.
-  // 在 DOM 就绪时自动初始化，使面板不依赖外壳调用顺序。
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bind);
-  } else {
-    bind();
-  }
 })();

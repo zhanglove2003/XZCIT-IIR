@@ -87,6 +87,7 @@ test('camera waits for decode on the control page and applies cached and live ro
   assert.equal(f.draws.length, 0);
 
   f.App.Settings.bind();
+  f.App.Settings.load();
   await new Promise(resolve => setImmediate(resolve));
   f.paint();
   assert.deepEqual(f.writes, [['iir_cam_rot', '90']]);

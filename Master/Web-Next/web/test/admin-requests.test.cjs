@@ -8,10 +8,14 @@ function fixture({ search = '', savedGateway = '', respond }) {
   const elements = new Map();
   const unauthorized = [];
   const requests = [];
+  const documentListeners = {};
+  const noop = () => {};
   function element(id) {
     if (!elements.has(id)) {
       elements.set(id, {
         textContent: '', value: '', hidden: false, disabled: false, handlers: {},
+        classList: { toggle: noop },
+        focus: noop, removeAttribute: noop, setAttribute: noop,
         addEventListener(event, listener) { this.handlers[event] = listener; },
       });
     }
@@ -30,10 +34,15 @@ function fixture({ search = '', savedGateway = '', respond }) {
       toast() {},
     } },
   };
+  const document = {
+    readyState: 'loading', body: element('body'), getElementById: element,
+    addEventListener(name, listener) { documentListeners[name] = listener; },
+    querySelector: element, querySelectorAll: () => [],
+  };
   const context = vm.createContext({
-    window: { C50C: C },
-    document: { readyState: 'loading', addEventListener() {}, getElementById: element },
-    location: { origin: 'https://robot.test', search },
+    window: { C50C: C, matchMedia: () => ({ matches: false }), addEventListener: noop },
+    document,
+    location: { origin: 'https://robot.test', search, hash: '' },
     localStorage: { getItem: () => savedGateway },
     URLSearchParams, Headers,
     fetch: async (url, options) => {
@@ -49,10 +58,60 @@ function fixture({ search = '', savedGateway = '', respond }) {
   load('store.js');
   C.Store.setToken('web-token');
   C.Store.state.ui.authed = true;
-  return { C, load, element, requests, unauthorized };
+  function bootWithSavedToken() {
+    C.Store.state.ui.authed = false;
+    Object.assign(C, {
+      Scheduler: { frame: noop, task: noop, start: noop },
+      Spotlight: { init: noop, refresh: noop },
+      WS: { boot: noop, setPage: noop, send: noop },
+      Radar: { create: () => ({ frame: noop }) },
+      MapView: { init: noop, frame: noop },
+    });
+    Object.assign(C.App, {
+      Audio: { bind: noop, bindDevices: noop, stopAll: noop },
+      Teleop: { bind: noop, releaseAll: noop, syncPadHint: noop },
+      NavMap: { bind: noop, watchMap: noop },
+      Status: { bind: noop, watchPose: noop, overviewSkeleton: noop },
+      Camera: { bind: noop, frame: noop, receive: noop },
+    });
+    const homepage = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    const scripts = [...homepage.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
+    for (const script of scripts.filter(name => ['app-settings.js', 'app.js'].includes(name))) {
+      load(script);
+    }
+    document.readyState = 'interactive';
+    documentListeners.DOMContentLoaded?.();
+  }
+  return { C, load, element, requests, unauthorized, bootWithSavedToken };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+for (const status of [200, 401]) {
+  test(`shell loads preferences only after a saved token is accepted (${status})`, async () => {
+    let finishVerification;
+    const verification = new Promise(resolve => { finishVerification = resolve; });
+    const f = fixture({ respond: url => url === '/api/auth/verify'
+      ? verification
+      : Response.json({ prefs: { web_port: 9443 } }) });
+    f.bootWithSavedToken();
+    assert.deepEqual(f.requests.map(request => request.url), ['/api/auth/verify']);
+    assert.equal(typeof f.element('set-wifi-connect').handlers.click, 'function');
+    finishVerification(new Response(null, { status }));
+    await flush();
+
+    if (status === 200) {
+      f.C.Store.emit('auth', { ok: true });
+      await flush();
+      assert.deepEqual(f.requests.map(request => request.url), ['/api/auth/verify', '/api/settings/prefs']);
+      assert.equal(f.requests[1].headers.get('Authorization'), 'Bearer web-token');
+      assert.equal(f.element('set-web-port').value, 9443);
+    } else {
+      assert.deepEqual(f.requests.map(request => request.url), ['/api/auth/verify']);
+      assert.equal(f.C.Store.getToken(), '');
+    }
+  });
+}
 
 for (const name of ['default', 'updated']) {
   test(`settings load the ${name} persisted preferences`, async () => {
@@ -98,9 +157,7 @@ test('authenticated fetch reads the current token and preserves the request and 
 });
 
 test('Wi-Fi settings send an authenticated JSON request and invalidate login for a 401', async () => {
-  const f = fixture({ respond: url => url === '/api/settings/prefs'
-    ? Response.json({ prefs: {} })
-    : Response.json({ message: 'Settings login expired' }, { status: 401 }) });
+  const f = fixture({ respond: () => Response.json({ message: 'Settings login expired' }, { status: 401 }) });
   f.load('app-settings.js');
   f.C.App.Settings.bind();
   f.element('set-wifi-ssid').value = ' robot ';
@@ -108,9 +165,8 @@ test('Wi-Fi settings send an authenticated JSON request and invalidate login for
   f.element('set-wifi-connect').handlers.click();
   await flush();
 
-  const [prefs, connect] = f.requests;
-  assert.equal(prefs.url, '/api/settings/prefs');
-  assert.equal(prefs.headers.get('Authorization'), 'Bearer web-token');
+  assert.equal(f.requests.length, 1);
+  const [connect] = f.requests;
   assert.equal(connect.url, '/api/settings/wifi/connect');
   assert.equal(connect.options.method, 'POST');
   assert.equal(connect.headers.get('Authorization'), 'Bearer web-token');
