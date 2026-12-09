@@ -43,7 +43,6 @@ import fnmatch
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tokenize
@@ -309,12 +308,15 @@ def _rust_production_code(text: str) -> str:
     return "".join(chunks)
 
 
-def _systemd_directives(lines: list[str]) -> Iterator[tuple[str, str, str]]:
+_SYSTEMD_WHITESPACE = " \t\n\r"
+
+
+def _systemd_directives(text: str) -> Iterator[tuple[str, str, str]]:
     """Yield (section, key, raw value) after joining systemd logical lines."""
     section = ""
     continuation = ""
-    for raw in [*lines, ""]:
-        if raw.lstrip().startswith(("#", ";")):
+    for raw in [*text.split('\n'), ""]:
+        if raw.lstrip(_SYSTEMD_WHITESPACE).startswith(("#", ";")):
             continue
         line = continuation + raw
         trailing_backslashes = len(line) - len(line.rstrip("\\"))
@@ -322,26 +324,80 @@ def _systemd_directives(lines: list[str]) -> Iterator[tuple[str, str, str]]:
             continuation = line[:-1] + " "
             continue
         continuation = ""
-        line = line.strip()
+        line = line.strip(_SYSTEMD_WHITESPACE)
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1]
         elif section:
             key, separator, value = line.partition("=")
             if separator:
-                yield section, key.strip(), value.strip()
+                yield section, key.strip(_SYSTEMD_WHITESPACE), value.strip(_SYSTEMD_WHITESPACE)
 
 
-def _systemd_install_words(value: str) -> Iterator[str]:
-    """Read [Install] list words with quotes removed and backslashes retained."""
-    lexer = shlex.shlex(value, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    lexer.escape = ""
-    try:
-        yield from lexer
-    except ValueError:
-        # systemd keeps words already consumed before an unterminated quote.
-        return
+_SYSTEMD_SIMPLE_ESCAPES = dict(zip("abfnrtv\\\"'s", b"\a\b\f\n\r\t\v\\\"' "))
+_SYSTEMD_NUMERIC_ESCAPE = re.compile(r"x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{3}")
+
+
+def _systemd_valid_codepoint(point: int) -> bool:
+    return (point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF
+            and not 0xFDD0 <= point <= 0xFDEF and (point & 0xFFFF) < 0xFFFE)
+
+
+def _systemd_c_escape(value: str, start: int) -> tuple[bytes, int] | None:
+    """Read one systemd C escape after the backslash, preserving byte escapes."""
+    if start < len(value) and value[start] in _SYSTEMD_SIMPLE_ESCAPES:
+        return bytes([_SYSTEMD_SIMPLE_ESCAPES[value[start]]]), start + 1
+    match = _SYSTEMD_NUMERIC_ESCAPE.match(value, start)
+    if match is None:
+        return None
+    kind = value[start]
+    point = int(match[0], 8) if kind in '01234567' else int(match[0][1:], 16)
+    if point == 0:
+        return None
+    if kind in 'uU':
+        # v249 decodes \u as 16-bit data even for an invalid codepoint. Such
+        # a word fails UTF-8 validation, but later words are still consumed.
+        if kind == 'U' and not _systemd_valid_codepoint(point):
+            return None
+        return chr(point).encode('utf-8', errors='surrogatepass'), match.end()
+    if point > 255:
+        return None
+    return bytes([point]), match.end()
+
+
+def _systemd_words(value: str, *, c_unescape: bool) -> Iterator[bytes]:
+    """Read systemd words up to the first malformed token.
+
+    Environment= decodes C escapes and [Install] lists retain backslashes.
+    Both consume complete words before a malformed word, including empty quotes.
+    """
+    quote = ''
+    word = bytearray()
+    started = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        index += 1
+        if not quote and char in _SYSTEMD_WHITESPACE:
+            if started:
+                yield bytes(word)
+                word.clear()
+                started = False
+            continue
+        started = True
+        if c_unescape and char == '\\':
+            escaped = _systemd_c_escape(value, index)
+            if escaped is None:
+                return
+            data, index = escaped
+            word.extend(data)
+        elif quote and char == quote:
+            quote = ''
+        elif not quote and char in "\"'":
+            quote = char
+        else:
+            word.extend(char.encode('utf-8'))
+    if started and not quote:
+        yield bytes(word)
 
 
 # ---------------------------------------------------------------------------
@@ -590,11 +646,11 @@ def _env_candidates(ctx: ScanContext, result: RuleResult, rel: str) -> set[str]:
         return set(_ENV_RUST_RE.findall(text))
     names = set(_ENV_SHELL_RE.findall(text))
     if rel.endswith(".service"):
-        names.update(_systemd_environment_names(text.splitlines()))
+        names.update(_systemd_environment_names(text))
     return names
 
 
-def _systemd_environment_names(lines: list[str]) -> set[str]:
+def _systemd_environment_names(text: str) -> set[str]:
     """Find every assignment name in systemd Environment= directives.
 
     systemd permits several quoted or unquoted assignments on one directive
@@ -602,16 +658,16 @@ def _systemd_environment_names(lines: list[str]) -> set[str]:
     so assignments inside a quoted value are not mistaken for new variables.
     """
     names: set[str] = set()
-    for section, key, value in _systemd_directives(lines):
+    for section, key, value in _systemd_directives(text):
         if (section, key) != ("Service", "Environment"):
             continue
-        try:
-            words = shlex.split(value, comments=False, posix=True)
-        except ValueError:
-            continue
-        for word in words:
-            name, separator, _value = word.partition("=")
-            if separator and _ENV_NAME.fullmatch(name):
+        for word in _systemd_words(value, c_unescape=True):
+            try:
+                name, separator, env_value = word.decode('utf-8').partition('=')
+            except UnicodeDecodeError:
+                continue
+            if (separator and _ENV_NAME.fullmatch(name)
+                    and all(_systemd_valid_codepoint(ord(char)) for char in env_value)):
                 names.add(name)
     return names
 
@@ -687,19 +743,20 @@ def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
     for unit, independent_unit in ((IIR_TARGET, OTA_AGENT_UNIT), (OTA_AGENT_UNIT, IIR_TARGET)):
         path = f"{SYSTEMD_DIR}/{unit}"
         res.checked += 1
-        lines = ctx.read_lines(path)
-        if lines is None:
+        text = ctx.read_text(path)
+        if text is None:
             res.errors.append(RuleError("R6", f"cannot read {path}"))
             continue
         unit_directives: dict[str, set[str]] = {}
         install_directives: dict[str, set[str]] = {}
-        for section, key, value in _systemd_directives(lines):
+        for section, key, value in _systemd_directives(text):
             if section == "Unit":
                 # Unit dependencies accumulate even when an assignment is empty.
                 unit_directives.setdefault(key, set()).update(value.split())
             elif section == "Install" and key in INSTALL_LIFECYCLE_DIRECTIVES:
                 if value:
-                    install_directives.setdefault(key, set()).update(_systemd_install_words(value))
+                    words = _systemd_words(value, c_unescape=False)
+                    install_directives.setdefault(key, set()).update(word.decode('utf-8') for word in words)
                 else:
                     install_directives.pop(key, None)
         for key in UNIT_LIFECYCLE_DIRECTIVES:

@@ -541,6 +541,11 @@ def test_r5_reads_legacy_names_from_registry_rows(tmp_path: Path) -> None:
     'Environment="OPI_FIRST=one" "WEB_SECOND=two words"',
     'Environment=OPI_FIRST=one \\\n    WEB_SECOND=two',
     'Environment = OPI_FIRST=one\\\n# comment between lines\nWEB_SECOND=two',
+    r'''Environment='\x4fPI_FIRST=one' "\127EB_SECOND=two"''',
+    r'Environment=\u004fPI_FIRST\x3done \U00000057EB_SECOND=two',
+    r'Environment=OPI_FIRST=one WEB_SECOND=one\stwo "unterminated',
+    r'Environment=OPI_FIRST=one WEB_SECOND=two IIR_BROKEN=\q OPI_IGNORED=three',
+    r'Environment=OPI_FIRST=one WEB_SECOND=two IIR_BROKEN=\U00110000 OPI_IGNORED=three',
 ])
 def test_r5_scans_all_systemd_environment_assignments(tmp_path: Path, directive: str) -> None:
     root = make_repo(tmp_path)
@@ -549,6 +554,7 @@ def test_r5_scans_all_systemd_environment_assignments(tmp_path: Path, directive:
     _assert_hit(result, 'R5')
     assert 'OPI_FIRST' in result.stdout
     assert 'WEB_SECOND' in result.stdout
+    assert 'OPI_IGNORED' not in result.stdout
 
 
 def test_r5_does_not_parse_assignment_text_inside_systemd_value(tmp_path: Path) -> None:
@@ -556,6 +562,32 @@ def test_r5_does_not_parse_assignment_text_inside_systemd_value(tmp_path: Path) 
     inject(root, 'deploy/systemd/example.service',
            '[Service]\nEnvironment="IIR_MESSAGE=text OPI_NOT_A_VARIABLE=value"\n')
     _assert_clean(run_gate(root))
+
+
+@pytest.mark.parametrize('directive', [
+    r'Environment=OPI_BAD=\x80 IIR_NEXT=ok',
+    r'Environment=IIR_BAD=\x00 OPI_IGNORED=one',
+    r'Environment=IIR_BAD=\400 OPI_IGNORED=one',
+    r'Environment=IIR_BAD=\U00110000 OPI_IGNORED=one',
+    r'Environment=IIR_MESSAGE=data\sOPI_HIDDEN=two',
+])
+def test_r5_matches_systemd_environment_escape_errors(tmp_path: Path, directive: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/example.service', '[Service]\n' + directive + '\n')
+    _assert_clean(run_gate(root))
+
+
+@pytest.mark.parametrize('invalid_value', [r'\x80', r'\ud800'])
+def test_r5_continues_after_invalid_systemd_environment_value(tmp_path: Path, invalid_value: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/example.service', '[Service]\n'
+           f'Environment=OPI_BAD={invalid_value} OPI_NEXT=ok\n'
+           r'Environment=OPI_MULTIBYTE=\xc3\xa9' '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R5')
+    assert 'OPI_BAD' not in result.stdout
+    assert 'OPI_NEXT' in result.stdout
+    assert 'OPI_MULTIBYTE' in result.stdout
 
 
 def test_r5_only_reads_environment_in_the_service_section(tmp_path: Path) -> None:
