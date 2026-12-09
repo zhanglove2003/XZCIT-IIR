@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-_DEFAULT_PREFS = '/opt/iir/shared/state/robot_prefs.json'
+from iir_common.robot_preferences import DEFAULT_PREFS_PATH
 
 
 def _env_int(name: str, default: int, minimum: int = 0) -> int:
@@ -36,7 +36,7 @@ class Settings:
     fw_version: str = ''
     band: str = 'bg'
     connect_timeout: float = 30.0
-    prefs_path: Path = Path(_DEFAULT_PREFS)
+    prefs_path: Path = Path(DEFAULT_PREFS_PATH)
 
     @classmethod
     def from_env(cls) -> 'Settings':
@@ -52,5 +52,5 @@ class Settings:
             fw_version=os.environ.get('IIR_BLE_FW_VERSION', '').strip(),
             band=os.environ.get('IIR_BLE_BAND', 'bg').strip() or 'bg',
             connect_timeout=float(_env_int('IIR_BLE_CONNECT_TIMEOUT', 30, minimum=1)),
-            prefs_path=Path(os.environ.get('IIR_PREFS_FILE', _DEFAULT_PREFS)).expanduser(),
+            prefs_path=Path(os.environ.get('IIR_PREFS_FILE', DEFAULT_PREFS_PATH)).expanduser(),
         )

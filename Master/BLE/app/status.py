@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import glob
 import ipaddress
-import json
 import logging
 import os
 import socket
@@ -23,18 +22,6 @@ _LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_WEB_PORT = 8443
 _DEFAULT_FORCE_HTTPS = True
-
-
-def read_prefs(path: str) -> dict:
-    """Read robot preferences; missing or invalid files yield ``{}``.
-    读取机器人偏好；文件缺失或非法时返回 ``{}``。
-    """
-    try:
-        with open(path, 'r', encoding='utf-8') as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _prefs_port(prefs: dict) -> int:

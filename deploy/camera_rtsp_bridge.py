@@ -22,13 +22,14 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 
 from camera_rotation import (
-    ffmpeg_filter_args, gst_flip_args, load_prefs, normalize_rotation, resolve_publish_url)
+    ffmpeg_filter_args, gst_flip_args, normalize_rotation, resolve_publish_url)
+from iir_common.robot_preferences import DEFAULT_PREFS_PATH, load_prefs
 
 TOPIC = '/image_raw/compressed'
 
 # Preference SSOT path shared with the Rust Web-Next backend.
 # 与 Rust Web-Next 后端共用的偏好 SSOT 路径。
-PREFS_PATH = os.environ.get('IIR_PREFS_FILE', '/opt/iir/shared/state/robot_prefs.json')
+PREFS_PATH = os.environ.get('IIR_PREFS_FILE', DEFAULT_PREFS_PATH)
 
 # Throttle: the bridge feeds 10 fps regardless of the camera publish rate.
 # 限速：无论相机发布频率如何，桥固定按 10 fps 喂帧。

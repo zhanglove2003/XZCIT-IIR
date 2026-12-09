@@ -78,6 +78,26 @@ def test_camera_launcher_forwards_device_and_dimensions(tmp_path):
                                          'video_device:=auto', 'width:=1280', 'height:=720']
 
 
+def test_camera_bridge_launcher_preserves_ros_and_shared_imports(tmp_path):
+    setup = tmp_path / 'setup'
+    setup.write_text('export PYTHONPATH=ros-overlay\n', encoding='utf-8')
+    interpreter = tmp_path / 'interpreter'
+    interpreter.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\n" "$1" "${PYTHONPATH##*:}"\n'
+        'test "${PYTHONPATH%:*}" -ef "$IIR_DEPLOY_DIR/../Master"\n',
+        encoding='utf-8',
+    )
+    interpreter.chmod(0o755)
+    env = os.environ | {'IIR_DEPLOY_DIR': DEPLOY.as_posix(), 'IIR_PYTHON': interpreter.as_posix(),
+                        'IIR_ROS_SETUP': setup.as_posix(), 'IIR_ROS_WS_SETUP': setup.as_posix()}
+    result = subprocess.run(['bash', str(DEPLOY / 'run-camera-bridge.sh')], env=env,
+                            capture_output=True, text=True, check=True)
+    script, overlay = result.stdout.splitlines()
+    assert Path(script) == DEPLOY / 'camera_rtsp_bridge.py'
+    assert overlay == 'ros-overlay'
+
+
 def test_camera_service_starts_with_target_without_navigation_dependency():
     unit = (DEPLOY / 'systemd/iir-camera.service').read_text()
     target = (DEPLOY / 'systemd/iir.target').read_text()

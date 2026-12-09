@@ -12,6 +12,7 @@ import pytest
 
 from BLE.app import status
 from BLE.app.state import Provisioner
+from iir_common.robot_preferences import load_prefs
 
 
 def _completed(returncode=0, stdout=''):
@@ -20,25 +21,25 @@ def _completed(returncode=0, stdout=''):
 
 
 def test_read_prefs_missing_file_returns_empty(tmp_path):
-    assert status.read_prefs(str(tmp_path / 'nope.json')) == {}
+    assert load_prefs(tmp_path / 'nope.json') == {}
 
 
 def test_read_prefs_invalid_json_returns_empty(tmp_path):
     path = tmp_path / 'prefs.json'
     path.write_text('not-json')
-    assert status.read_prefs(str(path)) == {}
+    assert load_prefs(path) == {}
 
 
 def test_read_prefs_non_dict_returns_empty(tmp_path):
     path = tmp_path / 'prefs.json'
     path.write_text('[1, 2, 3]')
-    assert status.read_prefs(str(path)) == {}
+    assert load_prefs(path) == {}
 
 
 def test_read_prefs_returns_object(tmp_path):
     path = tmp_path / 'prefs.json'
-    path.write_text(json.dumps({'web_port': 9000, 'force_https': False}))
-    assert status.read_prefs(str(path)) == {'web_port': 9000, 'force_https': False}
+    path.write_text('{"web_port":9000,"camera_name":"小车"}', encoding='utf-8')
+    assert load_prefs(str(path)) == {'web_port': 9000, 'camera_name': '小车'}
 
 
 @pytest.mark.parametrize(

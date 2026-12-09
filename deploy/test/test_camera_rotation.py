@@ -1,13 +1,12 @@
 """Unit tests for the pure camera rotation helpers in camera_rotation.py.
 
-These cover normalize/ffmpeg/gstreamer rotation mapping, publish-URL
-resolution, and preference loading fallbacks without requiring rclpy/ffmpeg.
+These cover normalize/ffmpeg/gstreamer rotation mapping and publish-URL
+resolution without requiring rclpy/ffmpeg.
 
 camera_rotation.py 纯函数单元测试：旋转归一化、ffmpeg/gstreamer 旋转映射、
-推流地址解析与偏好加载回退，全程无需 rclpy/ffmpeg。
+推流地址解析，全程无需 rclpy/ffmpeg。
 """
 
-import json
 import os
 import sys
 
@@ -22,7 +21,6 @@ from camera_rotation import (  # noqa: E402
     VALID_ROTATIONS,
     ffmpeg_filter_args,
     gst_flip_args,
-    load_prefs,
     normalize_rotation,
     resolve_publish_url,
 )
@@ -88,25 +86,3 @@ def test_resolve_publish_url():
     assert resolve_publish_url('   ') == DEFAULT_PUBLISH_URL
     assert resolve_publish_url(None) == DEFAULT_PUBLISH_URL
     assert resolve_publish_url('', default='rtsp://custom') == 'rtsp://custom'
-
-
-def test_load_prefs_valid(tmp_path):
-    path = tmp_path / 'robot_prefs.json'
-    path.write_text(json.dumps({'camera_rotation_deg': 90}), encoding='utf-8')
-    assert load_prefs(str(path)) == {'camera_rotation_deg': 90}
-
-
-def test_load_prefs_missing_returns_empty(tmp_path):
-    assert load_prefs(str(tmp_path / 'does-not-exist.json')) == {}
-
-
-def test_load_prefs_invalid_json_returns_empty(tmp_path):
-    path = tmp_path / 'bad.json'
-    path.write_text('{not valid json', encoding='utf-8')
-    assert load_prefs(str(path)) == {}
-
-
-def test_load_prefs_non_dict_returns_empty(tmp_path):
-    path = tmp_path / 'list.json'
-    path.write_text('[1, 2, 3]', encoding='utf-8')
-    assert load_prefs(str(path)) == {}

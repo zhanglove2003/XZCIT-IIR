@@ -16,6 +16,8 @@ import os
 import socket
 import threading
 
+from iir_common.robot_preferences import load_prefs
+
 from .protocol import (
     CHAR_PROV_RESULT_UUID,
     CHAR_STATUS_UUID,
@@ -34,7 +36,7 @@ from .protocol import (
 )
 from .settings import Settings
 from .state import Provisioner
-from .status import build_status, read_battery, read_ipv4, read_prefs
+from .status import build_status, read_battery, read_ipv4
 from .wifi import run_nmcli, scan_wifi
 
 _LOGGER = logging.getLogger(__name__)
@@ -358,7 +360,7 @@ class GattServer:
         return None
 
     def _read_status(self) -> bytes:
-        prefs = read_prefs(str(self._settings.prefs_path))
+        prefs = load_prefs(str(self._settings.prefs_path))
         status = build_status(
             socket.gethostname(),
             self._current_ssid(),

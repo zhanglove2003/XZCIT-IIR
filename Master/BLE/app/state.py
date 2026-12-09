@@ -11,7 +11,9 @@ from __future__ import annotations
 import logging
 import threading
 
-from .status import read_ipv4, read_prefs, web_endpoint_fields
+from iir_common.robot_preferences import load_prefs
+
+from .status import read_ipv4, web_endpoint_fields
 from .wifi import connect_wifi, validate_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,7 +37,7 @@ class Provisioner:
         """Return a consistent snapshot, merging current preferences.
         返回一致的状态快照，并合并当前偏好。
         """
-        prefs = read_prefs(self._prefs_path)
+        prefs = load_prefs(self._prefs_path)
         with self._lock:
             state = self._state
             ipv4 = self._ipv4

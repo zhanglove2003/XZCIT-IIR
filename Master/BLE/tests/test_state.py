@@ -427,7 +427,7 @@ def test_read_status_returns_encoded_summary(tmp_path):
     with patch('BLE.app.gatt.socket.gethostname', return_value='orangepi'), \
          patch.object(server, '_current_ssid', return_value='IIR-AP'), \
          patch('BLE.app.gatt.read_ipv4', return_value='192.168.1.42'), \
-         patch('BLE.app.gatt.read_prefs', return_value={'web_port': 9443, 'force_https': False}), \
+         patch('BLE.app.gatt.load_prefs', return_value={'web_port': 9443, 'force_https': False}), \
          patch('BLE.app.gatt.read_battery', return_value=(12.4, 87)):
         payload = server._read_status()
 

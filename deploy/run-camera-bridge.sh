@@ -13,4 +13,6 @@ set +u
 source "$IIR_ROS_SETUP"
 source "$IIR_ROS_WS_SETUP"
 set -u
+root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
+export PYTHONPATH="$root/Master:${PYTHONPATH:-}"
 exec "$IIR_PYTHON" "$IIR_DEPLOY_DIR/camera_rtsp_bridge.py"
