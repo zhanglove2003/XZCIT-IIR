@@ -367,3 +367,7 @@ ROS 桥使用 crate 根模块已有的 JSON 内容类型和禁止缓存响应头
 ## 092 · OTA 刷写后的版本回显由生产验证器判定
 
 `build_version_verifier` 校验刷写后新鲜版本回显，应用入口把失败写入 `FAILED_VERSION_VERIFY` 任务结果。删除互锁模块中只有单测使用的刷写后布尔分支。预检和状态接口继续按原顺序返回五项，`LOCK-5` 的详情仍为 `checked after flashing`。
+
+## 093 · Fleet 部署 MCP 的依赖和契约纳入 CI
+
+部署说明和 CI 共用 `deploy/fleet_mcp/requirements.txt` 声明的依赖范围。CI 为 MCP 测试创建独立 Python 环境，执行已有的 stdio、激活脚本和部署前置条件测试。测试使用临时目录、命令替身及本机进程。

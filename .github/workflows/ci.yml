@@ -199,6 +199,11 @@ jobs:
             deploy/test/test_fleet_ota.py deploy/test/test_camera_rotation.py \
             deploy/test/test_camera_service.py deploy/test/test_boot_selfcheck.py \
             deploy/test/test_bootstrap_github.py deploy/test/test_ros_workspace_build.py
+      - name: Verify the fleet deployment MCP contract
+        run: |
+          python -m venv "$RUNNER_TEMP/fleet-mcp"
+          "$RUNNER_TEMP/fleet-mcp/bin/python" -m pip install -r deploy/fleet_mcp/requirements.txt pytest
+          "$RUNNER_TEMP/fleet-mcp/bin/python" -m pytest -q deploy/fleet_mcp/test_server.py
       - name: Verify offline provisioning and site configuration
         run: |
           python -m pytest -q deploy/test/test_provision.py \
