@@ -1,0 +1,6 @@
+# HTTP runtime shared by the inspection Gateway and the OTA agent.
+# 巡检 Gateway 与 OTA 代理共用的 HTTP 运行时依赖。
+fastapi>=0.110
+# FastAPI telemetry uses positional get_logger arguments, removed in 1.46.
+opentelemetry-api<1.46
+uvicorn[standard]>=0.29
