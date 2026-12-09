@@ -16,7 +16,7 @@ import shutil
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
@@ -177,8 +177,7 @@ def create_app(settings: Settings | None = None, *,
         if state.upload is not selected:
             raise HTTPException(status_code=409, detail='package changed during precheck; upload again')
         package = selected.package
-        inputs.manifest_target = package.manifest.target.model_dump()
-        interlocks = evaluate_interlocks(inputs)
+        interlocks = evaluate_interlocks(replace(inputs, manifest_target=package.manifest.target.model_dump()))
         if not all_passed(interlocks):
             raise HTTPException(status_code=409, detail={'code': 'OTA_INTERLOCK_BLOCKED', 'interlocks': [item.model_dump() for item in interlocks]})
         state.busy = True

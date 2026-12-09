@@ -13,6 +13,23 @@ from .test_api import _package_bytes
 from .test_security_flow import Backend, HEADERS, client_for, safe_inputs
 
 
+def test_apply_does_not_attach_manifest_to_provider_snapshot(tmp_path):
+    inputs = safe_inputs()
+    with client_for(tmp_path, interlock_provider=lambda: inputs) as client:
+        upload = client.post('/api/ota/upload', headers=HEADERS,
+                             files={'file': ('release.tar.gz', _package_bytes(tmp_path))})
+        assert upload.status_code == 200, upload.text
+        applied = client.post('/api/ota/apply', headers=HEADERS,
+                              json={'package_id': upload.json()['package_id'], 'scope': 'firmware'})
+        assert applied.status_code == 200, applied.text
+
+        status = client.get('/api/ota/status', headers=HEADERS)
+        assert status.status_code == 200, status.text
+        manifest_check = next(lock for lock in status.json()['interlocks'] if lock['lock_id'] == 'LOCK-4')
+        assert not manifest_check['passed']
+        assert inputs.manifest_target is None
+
+
 def test_only_verified_upload_replaces_the_active_package(tmp_path):
     data = _package_bytes(tmp_path)
     empty = io.BytesIO()
