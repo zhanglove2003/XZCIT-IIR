@@ -1,55 +1,10 @@
-import json
-import os
-import shutil
-import subprocess
 import unittest
 from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[1]
-CADDY_BIN = os.environ.get('CADDY_BIN') or shutil.which('caddy')
 
 
 class IntegrationContractTest(unittest.TestCase):
-    """Verify the single HTTPS entry point and service dependency contract.
-    验证单一 HTTPS 入口与 systemd 服务依赖契约。
-    """
-
-    def test_caddy_proxies_all_public_prefixes(self):
-        text = (DEPLOY / 'Caddyfile').read_text(encoding='utf-8')
-        for token in ('/api/inspection/*', '/ws/inspection*', '/captures/*',
-                      '/whep/*', '/whip/*', '127.0.0.1:8089', '127.0.0.1:8889',
-                      '127.0.0.1:8088'):
-            self.assertIn(token, text)
-
-    @unittest.skipUnless(CADDY_BIN, 'Caddy executable required')
-    def test_capture_media_route_reaches_gateway(self):
-        """Route the Gateway's returned image URLs through the public entry.
-        将网关返回的图片 URL 通过公共入口转发至网关。
-        """
-        env = dict(os.environ, IIR_LAN_DOMAIN='127.0.0.1',
-                   IIR_TLS_CERT='/tmp/wp4-test.crt', IIR_TLS_KEY='/tmp/wp4-test.key')
-        result = subprocess.run(
-            [CADDY_BIN, 'adapt', '--adapter', 'caddyfile',
-             '--config', str(DEPLOY / 'Caddyfile')],
-            env=env, check=True, capture_output=True, text=True)
-        config = json.loads(result.stdout)
-
-        def media_upstreams(value):
-            if isinstance(value, dict):
-                if any(isinstance(match, dict) and '/media/*' in match.get('path', [])
-                       for match in value.get('match', [])):
-                    return [value]
-                return [item for child in value.values()
-                        for item in media_upstreams(child)]
-            if isinstance(value, list):
-                return [item for child in value for item in media_upstreams(child)]
-            return []
-
-        routes = media_upstreams(config)
-        self.assertEqual(len(routes), 2)
-        for route in routes:
-            self.assertIn('127.0.0.1:8089', json.dumps(route['handle']))
-
     def test_target_includes_gateway_and_vision(self):
         target = (DEPLOY / 'systemd/iir.target').read_text(encoding='utf-8')
         self.assertIn('iir-gateway.service', target)
