@@ -4,15 +4,14 @@
 """
 
 import argparse
-import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-
-def sha256_file(path: Path) -> str:
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+if __package__:
+    from .release_digest import sha256_file
+else:
+    from release_digest import sha256_file
 
 
 def main() -> int:

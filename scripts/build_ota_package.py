@@ -12,7 +12,6 @@ tar.gz consumed by the OTA agent.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shutil
 import tarfile
@@ -20,13 +19,10 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+if __package__:
+    from .release_digest import sha256_file
+else:
+    from release_digest import sha256_file
 
 
 def _artifact(staging: Path, source: Path, relative: str, version: str,
@@ -37,7 +33,7 @@ def _artifact(staging: Path, source: Path, relative: str, version: str,
     entry = {
         'path': relative,
         'version': version,
-        'sha256': _sha256(destination),
+        'sha256': sha256_file(destination),
         'size_bytes': destination.stat().st_size,
     }
     entry.update(extra)

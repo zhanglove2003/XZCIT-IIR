@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import os
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
 from typing import Iterable
+
+if __package__:
+    from .release_digest import sha256_file
+else:
+    from release_digest import sha256_file
 
 ASSET_NAME = 'xzcit-iir-assets-v1.tar.gz'
 SHA_NAME = ASSET_NAME + '.sha256'
@@ -36,17 +40,6 @@ class AssetError(RuntimeError):
     """Raised when the source store is incomplete or fails integrity checks.
     源资产仓不完整或完整性校验失败时抛出。
     """
-
-
-def sha256_file(path: Path) -> str:
-    """Return the lowercase hex SHA-256 digest of a file.
-    返回文件的十六进制 SHA-256 摘要。
-    """
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def resolve_caddy(store: Path) -> Path:

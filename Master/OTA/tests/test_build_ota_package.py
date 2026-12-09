@@ -11,31 +11,25 @@ updater. They complement, and never weaken, the existing backend tests.
 """
 
 import hashlib
-import importlib.util
 import json
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
-
-import pytest
 
 from OTA.app.backends import HostUpdater
 from OTA.app.manifest import load_package
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_BUILD_SCRIPT = _REPO_ROOT / 'scripts' / 'build_ota_package.py'
+
+BUILD_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts/build_ota_package.py'
 
 
-def _load_build_module():
-    """Load scripts/build_ota_package.py directly from its file path.
-    直接从文件路径加载 scripts/build_ota_package.py。
-    """
-    spec = importlib.util.spec_from_file_location('build_ota_package', _BUILD_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-build_ota_package = _load_build_module()
+def run_builder(output, version, master_bundle, master_deploy_dir=None):
+    command = [sys.executable, '-X', 'utf8', str(BUILD_SCRIPT), '--output', str(output),
+               '--version', version, '--master-bundle', str(master_bundle)]
+    if master_deploy_dir is not None:
+        command.extend(['--master-deploy-dir', str(master_deploy_dir)])
+    return subprocess.run(command, capture_output=True, text=True, encoding='utf-8')
 
 
 def _raw_binary(tmp_path):
@@ -61,8 +55,7 @@ def test_build_ota_package_wraps_raw_master_binary(tmp_path):
     deploy = _deploy_dir(tmp_path)
     output = tmp_path / 'ota.tar.gz'
 
-    build_ota_package.build_package(
-        output, '1.2.0', master_bundle=binary, master_deploy_dir=deploy)
+    run_builder(output, '1.2.0', binary, deploy).check_returncode()
 
     assert output.is_file()
     with tarfile.open(output, 'r:gz') as outer:
@@ -100,7 +93,7 @@ def test_build_ota_package_adopts_prebuilt_tar_gz(tmp_path):
     expected = prebuilt.read_bytes()
     output = tmp_path / 'ota.tar.gz'
 
-    build_ota_package.build_package(output, '1.3.0', master_bundle=prebuilt)
+    run_builder(output, '1.3.0', prebuilt).check_returncode()
 
     with tarfile.open(output, 'r:gz') as outer:
         inner_bytes = outer.extractfile('master/xzcit_iir_master.tar.gz').read()
@@ -118,9 +111,9 @@ def test_build_ota_package_rejects_raw_master_without_deploy_dir(tmp_path):
     binary = _raw_binary(tmp_path)
     output = tmp_path / 'ota.tar.gz'
 
-    with pytest.raises(ValueError):
-        build_ota_package.build_package(output, '1.2.0', master_bundle=binary)
-
+    result = run_builder(output, '1.2.0', binary)
+    assert result.returncode != 0
+    assert 'ValueError: --master-bundle must be a gzip tar' in result.stderr
     assert not output.exists()
 
 
@@ -128,13 +121,17 @@ def test_build_ota_package_rejects_missing_health_entry(tmp_path):
     """A deploy dir without deploy/health.sh is rejected.
     缺少 deploy/health.sh 的 deploy 目录被拒绝。
     """
+    tmp_path = tmp_path / '发布 样例'
+    tmp_path.mkdir()
     binary = _raw_binary(tmp_path)
     deploy = _deploy_dir(tmp_path, health=False)
     output = tmp_path / 'ota.tar.gz'
 
-    with pytest.raises(FileNotFoundError):
-        build_ota_package.build_package(
-            output, '1.2.0', master_bundle=binary, master_deploy_dir=deploy)
+    result = run_builder(output, '1.2.0', binary, deploy)
+    assert result.returncode != 0
+    assert 'FileNotFoundError: missing required deploy entry' in result.stderr
+    assert '发布 样例' in result.stderr
+    assert not output.exists()
 
 
 def test_built_package_installs_through_real_host_updater(tmp_path):
@@ -144,8 +141,7 @@ def test_built_package_installs_through_real_host_updater(tmp_path):
     binary = _raw_binary(tmp_path)
     deploy = _deploy_dir(tmp_path)
     output = tmp_path / 'ota.tar.gz'
-    build_ota_package.build_package(
-        output, '2.0.0', master_bundle=binary, master_deploy_dir=deploy)
+    run_builder(output, '2.0.0', binary, deploy).check_returncode()
 
     loaded = load_package(output, tmp_path / 'work' / 'extract')
     master_artifact = loaded.artifact_paths['master_bundle']
