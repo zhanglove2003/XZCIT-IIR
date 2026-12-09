@@ -454,37 +454,44 @@ class DeploymentTest(unittest.TestCase):
                       'Master/OTA/requirements.txt'):
             self.assertIn(token, deps)
 
-    def test_launchers_change_into_source_directories(self):
-        """Launchers supply the env-dependent cwd that systemd cannot expand.
-        启动脚本提供 systemd 无法展开的环境相关工作目录。
+    def test_launchers_resolve_qualified_services_from_source_directories(self):
+        """Resolve the same service packages in launchers and in Python tests.
+        启动脚本与 Python 测试使用相同的服务包名。
         """
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             fake = base / 'python'
             fake.write_text('#!/usr/bin/env bash\n'
-                            'printf "%s\\n" "$PWD"\n'
-                            'printf "%s\\n" "$*"\n')
+                            'printf "%s\\n" "$(pwd -W 2>/dev/null || pwd)" "$*"\n'
+                            'master=${PYTHONPATH%%:*}\n'
+                            'printf "%s\\n" "$(cd "$master" && (pwd -W 2>/dev/null || pwd))"\n'
+                            'printf "%s\\n" "${PYTHONPATH#*:}"\n')
             fake.chmod(0o755)
             ros_setup = base / 'ros_setup.sh'
-            ros_setup.write_text('export IIR_FAKE_ROS=1\n')
+            ros_setup.write_text('export PYTHONPATH=ros-packages\n')
             ws_setup = base / 'ws_setup.sh'
-            ws_setup.write_text('export IIR_FAKE_WS=1\n')
+            ws_setup.write_text('export PYTHONPATH="$PYTHONPATH:ros-workspace"\n')
             env = os.environ | {
                 'IIR_DEPLOY_DIR': str(DEPLOY),
                 'IIR_PYTHON': str(fake),
                 'IIR_ROS_SETUP': str(ros_setup),
                 'IIR_ROS_WS_SETUP': str(ws_setup),
+                'PYTHONPATH': 'external-packages',
             }
-            for script, expected in (
-                ('run-gateway.sh', DEPLOY.parent / 'Master' / 'Gateway'),
-                ('run-ota-agent.sh', DEPLOY.parent / 'Master' / 'OTA'),
+            for script, service, pythonpath_suffix in (
+                ('run-gateway.sh', 'Gateway', 'ros-packages:ros-workspace'),
+                ('run-ota-agent.sh', 'OTA', 'external-packages'),
+                ('run-ble-prov.sh', 'BLE', 'external-packages'),
             ):
-                result = subprocess.run(['bash', str(DEPLOY / script)], env=env,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                lines = result.stdout.splitlines()
-                self.assertEqual(Path(lines[0]).resolve(), expected.resolve())
-                self.assertEqual(lines[1], '-m app')
+                with self.subTest(service=service):
+                    result = subprocess.run(['bash', str(DEPLOY / script)], env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    cwd, command, master, suffix = result.stdout.splitlines()
+                    self.assertEqual(Path(cwd).resolve(), DEPLOY.parent / 'Master' / service)
+                    self.assertEqual(command, f'-m {service}.app')
+                    self.assertEqual(Path(master).resolve(), DEPLOY.parent / 'Master')
+                    self.assertEqual(suffix, pythonpath_suffix)
 
     def test_shipped_keywords_include_double_xiaoxia_wake(self):
         lines = [line.split() for line in

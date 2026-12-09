@@ -62,17 +62,6 @@ class IntegrationContractTest(unittest.TestCase):
         self.assertIn('OPI_GATEWAY_BACKEND=ros', gateway)
         self.assertIn('run-vision.sh', vision)
 
-    def test_gateway_sources_ros_for_real_ota_telemetry(self):
-        """The Gateway must load ROS before subscribing to OTA state topics.
-        Gateway 必须先加载 ROS，才能订阅 OTA 状态话题。
-        """
-        gateway = (DEPLOY / 'systemd/iir-gateway.service').read_text(encoding='utf-8')
-        script = (DEPLOY / 'run-gateway.sh').read_text(encoding='utf-8')
-        self.assertIn('run-gateway.sh', gateway)
-        self.assertIn('source "$IIR_ROS_SETUP"', script)
-        self.assertIn('source "$IIR_ROS_WS_SETUP"', script)
-        self.assertIn('exec "$IIR_PYTHON" -m app', script)
-
     def test_units_do_not_expand_env_in_working_directory(self):
         """systemd requires a literal absolute WorkingDirectory.
         systemd 要求 WorkingDirectory 是字面绝对路径，不能使用 ${...}。
@@ -106,20 +95,15 @@ class IntegrationContractTest(unittest.TestCase):
         self.assertFalse(any(line.startswith('PartOf=iir.target') for line in active))
         self.assertIn('WantedBy=default.target', active)
 
-    def test_service_launchers_change_into_source_directories(self):
-        """Launchers, not systemd, own the env-dependent working directory.
-        工作目录依赖环境变量，由启动脚本负责切换而不是 systemd。
-        """
-        gateway_unit = (DEPLOY / 'systemd/iir-gateway.service').read_text(encoding='utf-8')
-        ota_unit = (DEPLOY / 'systemd/iir-ota-agent.service').read_text(encoding='utf-8')
-        gateway = (DEPLOY / 'run-gateway.sh').read_text(encoding='utf-8')
-        ota = (DEPLOY / 'run-ota-agent.sh').read_text(encoding='utf-8')
-        self.assertIn('run-gateway.sh', gateway_unit)
-        self.assertIn('run-ota-agent.sh', ota_unit)
-        self.assertIn('cd "$root/Master/Gateway"', gateway)
-        self.assertIn('cd "$root/Master/OTA"', ota)
-        self.assertIn('exec "$IIR_PYTHON" -m app', gateway)
-        self.assertIn('exec "$IIR_PYTHON" -m app', ota)
+    def test_units_use_python_service_launchers(self):
+        for unit, script in (
+            ('iir-gateway.service', 'run-gateway.sh'),
+            ('iir-ota-agent.service', 'run-ota-agent.sh'),
+            ('iir-ble-prov.service', 'run-ble-prov.sh'),
+        ):
+            with self.subTest(unit=unit):
+                text = (DEPLOY / 'systemd' / unit).read_text(encoding='utf-8')
+                self.assertIn(f'ExecStart=/usr/bin/env ${{IIR_DEPLOY_DIR}}/{script}', text)
 
     def test_port_map_covers_control_inspection_and_media(self):
         text = (DEPLOY / 'PORT_MAP.md').read_text(encoding='utf-8')

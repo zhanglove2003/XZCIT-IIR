@@ -21,4 +21,4 @@ set -u
 # ROS setup scripts cannot drop it from PYTHONPATH.
 # 让共享的 iir_common 包可被导入；置于 source ROS 之后，避免被 ROS 环境覆盖。
 export PYTHONPATH="$root/Master:${PYTHONPATH:-}"
-exec "$IIR_PYTHON" -m app
+exec "$IIR_PYTHON" -m Gateway.app

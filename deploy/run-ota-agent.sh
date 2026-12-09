@@ -12,4 +12,4 @@ cd "$root/Master/OTA"
 # Make the shared iir_common package importable.
 # 让共享的 iir_common 包可被导入。
 export PYTHONPATH="$root/Master:${PYTHONPATH:-}"
-exec "$IIR_PYTHON" -m app
+exec "$IIR_PYTHON" -m OTA.app
