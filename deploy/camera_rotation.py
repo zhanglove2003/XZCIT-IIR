@@ -18,7 +18,7 @@ def normalize_rotation(deg):
     """
     try:
         value = int(deg)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return DEFAULT_ROTATION
     return value if value in VALID_ROTATIONS else DEFAULT_ROTATION
 

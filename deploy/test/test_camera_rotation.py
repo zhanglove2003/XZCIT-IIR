@@ -48,6 +48,12 @@ def test_normalize_rotation_defaults_on_invalid():
     assert normalize_rotation(None) == DEFAULT_ROTATION
 
 
+@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan')])
+def test_nonfinite_rotation_uses_both_default_encoder_transforms(value):
+    assert ffmpeg_filter_args(value) == ['-vf', 'hflip,vflip']
+    assert gst_flip_args(value) == ['videoflip', 'method=rotate-180']
+
+
 @pytest.mark.parametrize(
     'deg,expected',
     [

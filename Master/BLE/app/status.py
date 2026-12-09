@@ -27,7 +27,7 @@ _DEFAULT_FORCE_HTTPS = True
 def _prefs_port(prefs: dict) -> int:
     try:
         port = int(prefs.get('web_port', _DEFAULT_WEB_PORT))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _DEFAULT_WEB_PORT
     return port if 1 <= port <= 65535 else _DEFAULT_WEB_PORT
 

@@ -50,6 +50,9 @@ def test_read_prefs_returns_object(tmp_path):
         ({'web_port': '9443'}, 9443),
         ({'web_port': 'bad'}, 8443),
         ({'web_port': None}, 8443),
+        ({'web_port': float('inf')}, 8443),
+        ({'web_port': float('-inf')}, 8443),
+        ({'web_port': float('nan')}, 8443),
         ({'web_port': 0}, 8443),
         ({'web_port': 1}, 1),
         ({'web_port': 65535}, 65535),
@@ -62,6 +65,13 @@ def test_ble_payloads_report_normalized_web_port(tmp_path, prefs, expected):
 
     assert status.build_status('iir', None, None, prefs, (None, None), '')['web_port'] == expected
     assert Provisioner(str(prefs_path)).snapshot()['web_port'] == expected
+
+
+def test_ble_reads_overflowing_json_exponent_as_invalid_port(tmp_path):
+    path = tmp_path / 'prefs.json'
+    path.write_text('{"web_port": 1e999, "force_https": false}', encoding='utf-8')
+    snapshot = Provisioner(str(path)).snapshot()
+    assert (snapshot['web_port'], snapshot['force_https']) == (8443, False)
 
 
 @pytest.mark.parametrize(
