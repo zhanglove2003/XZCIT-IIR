@@ -5,7 +5,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.resolve(__dirname, '..', 'js', 'inspection.js'), 'utf8');
+const html = fs.readFileSync(path.resolve(__dirname, '..', 'js', 'html.js'), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function loadInspection(context) {
+  vm.createContext(context);
+  vm.runInContext(html, context, { filename: 'html.js' });
+  vm.runInContext(source, context, { filename: 'inspection.js' });
+}
 
 test('capture history displays a real image without detections', async () => {
   const elements = {
@@ -31,7 +38,7 @@ test('capture history displays a real image without detections', async () => {
           : { backend: { ready: true, backend: 'ros' } }) }),
     setInterval: () => 1, clearInterval: () => {},
   };
-  vm.runInNewContext(source, context);
+  loadInspection(context);
   context.window.C50C.Inspection.refresh();
   await flush();
   assert.equal(elements['ins-image'].src, 'https://robot.test/media/cap-1.jpg');
@@ -70,7 +77,7 @@ function socketFixture() {
     },
     clearTimeout: id => retries.delete(id),
   };
-  vm.runInNewContext(source, context);
+  loadInspection(context);
   return { inspection: context.window.C50C.Inspection, sockets, retries, image };
 }
 
@@ -155,7 +162,7 @@ function deferredReads({ withSocket = false } = {}) {
     } : undefined,
   };
   context.window.C50C = { Store: { getToken: () => 'token', fetchWithAdminToken: context.fetch } };
-  vm.runInNewContext(source, context);
+  loadInspection(context);
   return {
     inspection: context.window.C50C.Inspection, location, image, health, history, pending, status, button,
     reconnect() { sockets.at(-1).onclose(); reconnect(); },
@@ -168,6 +175,22 @@ function deferredReads({ withSocket = false } = {}) {
 function record(id) {
   return { capture_id: id, inspection_point: id, image_url: '/media/' + id + '.jpg' };
 }
+
+test('inspection history encodes capture IDs and point names as text', async () => {
+  const f = deferredReads();
+  f.inspection.setActive(true);
+  f.reply('/api/inspection/history', 0, {
+    items: [
+      { capture_id: '"<&>\'', inspection_point: '&amp; <点位>' },
+      { capture_id: null },
+    ],
+  });
+  await flush();
+  assert.ok(f.history.innerHTML.includes('data-id="&quot;&lt;&amp;&gt;&#39;"'));
+  assert.ok(f.history.innerHTML.includes('<span>&amp;amp; &lt;点位&gt;</span>'));
+  assert.ok(f.history.innerHTML.includes('data-id=""'));
+  assert.ok(f.history.innerHTML.includes('<span>未指定点位</span>'));
+});
 
 test('inspection reads from a previous activation cannot update the new view', async () => {
   const f = deferredReads();

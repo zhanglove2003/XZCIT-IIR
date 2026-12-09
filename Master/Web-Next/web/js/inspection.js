@@ -8,6 +8,7 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
+  var escapeHtml = C.escapeHtml;
   var MAX_UNMATCHED_CAPTURES = 32;
   var state = { active: false, ws: null, wsRetry: null, timer: 0, capture: null };
   var viewEpoch = 0;
@@ -16,12 +17,6 @@
   var historySelection = 0;
 
   function $(id) { return document.getElementById(id); }
-
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
 
   /** Resolve the gateway origin while keeping deployment override options.
    *  解析网关来源地址，同时保留部署时的覆盖选项。 */
@@ -92,9 +87,9 @@
       return;
     }
     list.innerHTML = items.map(function (item) {
-      return '<li data-id="' + esc(item.capture_id) + '">'
-        + '<b class="mono">' + esc(fmtTime(item.created_at)) + '</b>'
-        + '<span>' + esc(item.inspection_point || '未指定点位') + '</span></li>';
+      return '<li data-id="' + escapeHtml(item.capture_id) + '">'
+        + '<b class="mono">' + escapeHtml(fmtTime(item.created_at)) + '</b>'
+        + '<span>' + escapeHtml(item.inspection_point || '未指定点位') + '</span></li>';
     }).join('');
   }
 

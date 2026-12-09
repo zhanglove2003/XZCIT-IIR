@@ -8,12 +8,12 @@
   var C = window.C50C = window.C50C || {};
   var A = C.App = C.App || {};
   var Store = C.Store;
+  var escapeHtml = C.escapeHtml;
   var ui = Store.state.ui;
 
   function $(id) { return A.util.$(id); }
   function T(el, text) { return A.util.T(el, text); }
   function num(v, d, u) { return A.util.num(v, d, u); }
-  function esc(s) { return A.util.esc(s); }
   function led(el, st) { return A.util.led(el, st); }
   function setB(el, t, q) { return A.util.setB(el, t, q); }
   function midEllide(el, t) { return A.util.midEllide(el, t); }
@@ -94,7 +94,10 @@
     for (var i = items.length - 1; i >= 0; i--) seen[logTypeName(items[i])] = true;
     var names = Object.keys(seen).sort();
     var html = '<option value="">全部类型</option>';
-    for (i = 0; i < names.length; i++) html += '<option value="' + esc(names[i]) + '">' + esc(names[i]) + '</option>';
+    for (i = 0; i < names.length; i++) {
+      var name = escapeHtml(names[i]);
+      html += '<option value="' + name + '">' + name + '</option>';
+    }
     if (sel._lastHtml !== html) {
       sel._lastHtml = html;
       sel.innerHTML = html;
@@ -119,7 +122,7 @@
       shown++;
       html += '<li><span class="log-t">' + hhmmss(it.t) + '</span>' +
         '<span class="log-kind ' + (it.kind === 'tx' ? 'tx' : 'rx') + '">' + it.kind + '</span>' +
-        '<span class="log-detail">' + esc(JSON.stringify(it.detail)) + '</span></li>';
+        '<span class="log-detail">' + escapeHtml(String(JSON.stringify(it.detail))) + '</span></li>';
     }
     T($('log-count'), shown + '/' + data.items.length);
     T($('log-age'), data.lastFrameAge == null ? '无帧' : '最后帧 ' + data.lastFrameAge + 's 前');

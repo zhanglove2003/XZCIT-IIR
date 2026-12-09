@@ -49,12 +49,6 @@
     return s + (unit || '');
   }
 
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
-
   function led(el, state) {
     if (!el) return;
     var cls = 'led' + (state === 'on' ? ' on' : state === 'warn' ? ' warn' : state === 'bad' ? ' bad' : '');
@@ -532,7 +526,7 @@
   /* ================= 跨域共享工具出口 ================= */
 
   A.util = {
-    $: $, T: T, num: num, esc: esc, led: led, setB: setB, midEllide: midEllide,
+    $: $, T: T, num: num, led: led, setB: setB, midEllide: midEllide,
     ui_confirm: ui_confirm, toast: toast,
     requireAuth: requireAuth, openAuthDialog: openAuthDialog, onUnauthorized: onUnauthorized,
   };

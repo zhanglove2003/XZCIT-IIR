@@ -22,7 +22,7 @@ function loadOta(fetch) {
     setInterval(callback) { tick = callback; return 1; },
     clearInterval() { tick = null; },
   });
-  for (const script of ['store.js', 'ota.js']) {
+  for (const script of ['html.js', 'store.js', 'ota.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', script), 'utf8'), context);
   }
   return { ...C50C, elements, logoutCalls: () => logoutCalls, tick: () => tick() };
@@ -40,6 +40,19 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function status(firmware) {
   return { ok: true, json: async () => ({ versions: { firmware } }) };
 }
+
+test('OTA renders lock text with escaped characters and empty missing details', async () => {
+  const { OTA, elements, pending } = deferredStatus();
+  OTA.refresh();
+  pending[0].resolve({ ok: true, json: async () => ({ interlocks: [
+    { passed: false, lock_id: '"<&>\'', name: '&amp; <电量>', detail: null },
+    { passed: true, lock_id: 0, detail: false },
+  ] }) });
+  await flush();
+  assert.equal(elements['ota-interlocks'].innerHTML,
+    '<li class="bad"><b>&quot;&lt;&amp;&gt;&#39; &amp;amp; &lt;电量&gt;</b><span></span></li>' +
+    '<li class="ok"><b>0 </b><span>false</span></li>');
+});
 
 test('an OTA 401 reports its own error without logging out the control page', async () => {
   const { OTA, Store, elements, logoutCalls } = loadOta(async () => new Response(null, { status: 401 }));

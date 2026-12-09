@@ -10,6 +10,16 @@ const INDEX_HTML = path.resolve(__dirname, '..', 'index.html');
 const APP_JS = path.resolve(__dirname, '..', 'js', 'app.js');
 const INSPECTION_JS = path.resolve(__dirname, '..', 'js', 'inspection.js');
 
+test('the console loads HTML encoding before its rendering modules', () => {
+  const html = fs.readFileSync(INDEX_HTML, 'utf8');
+  const scripts = [...html.matchAll(/<script src="\/js\/([^"]+)">/g)].map(match => match[1]);
+  const encoder = scripts.indexOf('html.js');
+  assert.notEqual(encoder, -1);
+  for (const name of ['inspection.js', 'ota.js', 'app-status.js']) {
+    assert.ok(scripts.indexOf(name) > encoder, `${name} must load after html.js`);
+  }
+});
+
 test('ota.js exposes management page hooks', () => {
   const source = fs.readFileSync(OTA_JS, 'utf8');
   assert.match(source, /C\.OTA/);
@@ -40,6 +50,7 @@ test('OTA requests use unified session token without X-IIR-Role header', async (
     FormData, Headers,
   };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/html.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/store.js'), 'utf8'), context);
   const { Store } = context.window.C50C;
   vm.runInContext(fs.readFileSync(OTA_JS, 'utf8'), context);

@@ -58,7 +58,10 @@ function fixture({ micFailure, micStatus, withStatusRenderer = false } = {}) {
   load('app-audio.js');
   app.Audio.bind();
   app.Audio.bindDevices();
-  if (withStatusRenderer) load('app-status.js');
+  if (withStatusRenderer) {
+    load('html.js');
+    load('app-status.js');
+  }
   return {
     element, calls, events, app, ui: window.C50C.Store.state.ui, commands, messages, actions,
     emit(name, frame) { for (const listener of events[name] || []) listener(frame); },

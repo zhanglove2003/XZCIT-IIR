@@ -48,7 +48,7 @@ function fixture({ loadNavFirst = false } = {}) {
     setTimeout(callback, delay) { assert.equal(delay, 1000); callback(); },
   });
   const scripts = loadNavFirst ? ['app-nav-map'] : [];
-  for (const name of [...scripts, 'app-settings', 'app-status']) {
+  for (const name of ['html', ...scripts, 'app-settings', 'app-status']) {
     const file = path.resolve(__dirname, '../js', `${name}.js`);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
   }

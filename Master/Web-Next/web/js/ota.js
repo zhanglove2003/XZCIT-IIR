@@ -6,16 +6,12 @@
   'use strict';
   var C = (window.C50C = window.C50C || {});
   var Store = C.Store;
+  var escapeHtml = C.escapeHtml;
   var state = { active: false, timer: 0, packageId: '', busy: false };
   var statusSequence = 0;
   var lastStatusUpdate = 0;
 
   function $(id) { return document.getElementById(id); }
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
   function setText(id, value) { var el = $(id); if (el) el.textContent = value; }
   function percentText(value) { return String(Math.max(0, Math.min(100, Number(value) || 0))) + '%'; }
 
@@ -46,8 +42,8 @@
     var list = $('ota-interlocks');
     if (list) {
       list.innerHTML = (data.interlocks || []).map(function (item) {
-        return '<li class="' + (item.passed ? 'ok' : 'bad') + '"><b>' + esc(item.lock_id) +
-          ' ' + esc(item.name) + '</b><span>' + esc(item.detail) + '</span></li>';
+        return '<li class="' + (item.passed ? 'ok' : 'bad') + '"><b>' + escapeHtml(item.lock_id) +
+          ' ' + escapeHtml(item.name) + '</b><span>' + escapeHtml(item.detail) + '</span></li>';
       }).join('');
     }
     var allGreen = (data.interlocks || []).length === 5 && data.interlocks.every(function (i) { return i.passed; });

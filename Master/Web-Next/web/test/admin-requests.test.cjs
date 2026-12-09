@@ -45,6 +45,7 @@ function fixture({ search = '', savedGateway = '', respond }) {
     const file = path.join(__dirname, '../js', name);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
   }
+  load('html.js');
   load('store.js');
   C.Store.setToken('web-token');
   C.Store.state.ui.authed = true;

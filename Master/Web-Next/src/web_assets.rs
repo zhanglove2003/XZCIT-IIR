@@ -26,6 +26,7 @@ const STYLES: &[(&str, &[u8])] = assets!("styles";
 );
 
 const SCRIPTS: &[(&str, &[u8])] = assets!("js";
+    "html.js",
     "app.js",
     "store.js",
     "scheduler.js",

@@ -21,7 +21,8 @@ function fixture() {
     drive_safety: { allowed: false, ultrasonic: { ok: true, latched: false, m: 0.4 } },
     task: { state: 'idle', channel: false }, battery: {}, nav: {}, patrol: {}, network: null,
   };
-  const Store = { FLAGS: {}, state: { ui, status }, poseUsable: () => true };
+  const logs = { items: [], lastFrameAge: null };
+  const Store = { FLAGS: {}, state: { ui, status, logs }, poseUsable: () => true };
   const util = {
     $: element,
     T: (el, text) => { if (el) el.textContent = text; },
@@ -32,10 +33,30 @@ function fixture() {
   const App = { util, Audio: { render() {} }, Teleop: { syncPadHint() {} } };
   const window = { C50C: { Store, App } };
   const document = { querySelector: () => null, querySelectorAll: () => [] };
-  const file = path.resolve(__dirname, '..', 'js', 'app-status.js');
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), { window, document });
-  return { elements, element, ui, status, render: App.Status };
+  const scripts = path.resolve(__dirname, '..', 'js');
+  const context = vm.createContext({ window, document });
+  for (const script of ['html.js', 'app-status.js']) {
+    const file = path.join(scripts, script);
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+  }
+  return { elements, element, ui, status, logs, render: App.Status };
 }
+
+test('logs encode JSON and filter labels and preserve the missing detail display', () => {
+  const f = fixture();
+  f.logs.items = [
+    { kind: 'rx', t: 0, detail: { t: "<&>'" } },
+    { kind: 'tx', t: 0 },
+  ];
+  f.render.renderLogs();
+  assert.ok(f.element('log-type').innerHTML.includes(
+    '<option value="&lt;&amp;&gt;&#39;">&lt;&amp;&gt;&#39;</option>',
+  ));
+  assert.ok(f.element('log-list').innerHTML.includes(
+    '<span class="log-detail">{&quot;t&quot;:&quot;&lt;&amp;&gt;&#39;&quot;}</span>',
+  ));
+  assert.ok(f.element('log-list').innerHTML.includes('<span class="log-detail">undefined</span>'));
+});
 
 test('offline chassis displays offline ultrasonic without reporting a sensor fault', () => {
   const f = fixture();
