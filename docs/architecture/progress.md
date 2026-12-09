@@ -125,6 +125,7 @@
 | Android 主机连接别名 | 删除 `AppContainer.updateHost` 这一无调用方的单行兼容转发，保留 `connectHost` 作为主机持久化、旧客户端关闭及 HTTP/OTA 重建的唯一实现。架构门禁测试 87 项通过，独立复审确认同名 `HomeViewModel.updateHost` 属于不同职责。完整 APK 构建仍受板上依赖网络阻塞。 |
 | systemd 单元解析归属 | R5 和 R6 共用区段与续行读取，删除旧解析分支。两项回归先在旧版复现，覆盖等号周围空白、续行间注释及非 `[Service]` 区段误报。独立复审核对 systemd v249 的读取语义。仓库测试 114 项、R1–R6 和编码门禁通过。 |
 | systemd 安装列表 | R6 读取两个单元的最终 `[Install]` 列表，按 systemd 处理引号、反斜杠及空值清空。四项回归先在旧版复现。香橙派通过 `systemctl --root` 验证隔离目录中的软弱依赖链接、必需依赖链接和空值重置。独立复审、118 项仓库测试、R1–R6 和编码门禁通过。 |
+| Gateway 媒体路由 | `/media/{filename}` 与 `/captures/{filename}` 绑定同一媒体处理函数，删除旧转发层。旧版先通过媒体字节、类型和兼容路由的 OpenAPI 基线。独立复审比对完整 OpenAPI 文档、注册顺序、反向查找及 404 响应。Windows Gateway 59 项测试通过。 |
 
 ## 治理任务池
 

@@ -123,8 +123,20 @@ def test_capture_media_alias_serves_caddy_prefix(client):
     record = client.post('/api/inspection/capture', json={
         'inspection_point': 'C-03', 'source': 'patrol',
     }, headers=AUTH_HEADERS).json()
-    alias = record['annotated_url'].replace('/media/', '/captures/')
-    assert client.get(alias).status_code == 200
+    primary = client.get(record['annotated_url'])
+    alias = client.get(record['annotated_url'].replace('/media/', '/captures/'))
+    assert primary.status_code == alias.status_code == 200
+    assert primary.content == alias.content
+    assert primary.headers['content-type'] == alias.headers['content-type']
+
+    operation = client.get('/openapi.json').json()['paths']['/captures/{filename}']['get']
+    assert operation['operationId'] == 'capture_media_captures__filename__get'
+    assert operation['summary'] == 'Capture Media'
+    assert operation['description'] == (
+        "Compatibility alias for Caddy's /captures/* reverse-proxy prefix.\n"
+        'Caddy /captures/* 反代前缀的兼容媒体路由。'
+    )
+    assert client.app.url_path_for('capture_media', filename='capture.svg') == '/captures/capture.svg'
 
 
 def test_missing_capture_and_media_return_404(client):

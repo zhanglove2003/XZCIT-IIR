@@ -163,6 +163,11 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
             raise HTTPException(status_code=404, detail='capture not found')
         return item
 
+    @app.get(
+        '/captures/{filename}', name='capture_media',
+        description=("Compatibility alias for Caddy's /captures/* reverse-proxy prefix.\n"
+                     'Caddy /captures/* 反代前缀的兼容媒体路由。'),
+    )
     @app.get('/media/{filename}')
     async def media(filename: str):
         """Serve archived SVG/JPEG artefacts without allowing path traversal.
@@ -175,13 +180,6 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
             raise HTTPException(status_code=404, detail='not found')
         return FileResponse(
             path, media_type=_MEDIA_TYPES.get(path.suffix.lower(), 'application/octet-stream'))
-
-    @app.get('/captures/{filename}')
-    async def capture_media(filename: str):
-        """Compatibility alias for Caddy's /captures/* reverse-proxy prefix.
-        Caddy /captures/* 反代前缀的兼容媒体路由。
-        """
-        return await media(filename)
 
     @app.websocket('/ws/inspection')
     async def inspection_socket(websocket: WebSocket):
