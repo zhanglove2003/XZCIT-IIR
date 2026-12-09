@@ -7,6 +7,7 @@
   'use strict';
   var C = window.C50C = window.C50C || {};
   var A = C.App = C.App || {};
+  var Store = C.Store;
 
   function $(id) { return (A.util && A.util.$) ? A.util.$(id) : document.getElementById(id); }
   function toast(m, k) { return A.util ? A.util.toast(m, k) : undefined; }
@@ -14,25 +15,15 @@
 
   /* ================= 鉴权与请求 ================= */
 
-  /** Read the tab-scoped admin token from the shell's auth helper.
-   *  从外壳鉴权辅助读取当前标签页管理员令牌。 */
-  function getToken() {
-    if (C.Auth && typeof C.Auth.getToken === 'function') return C.Auth.getToken();
-    if (C.Store && typeof C.Store.getToken === 'function') return C.Store.getToken();
-    return '';
-  }
-
-  /** JSON request helper: injects Bearer token and normalizes errors.
-   *  JSON 请求辅助：注入 Bearer 令牌并归一化错误。 */
+  /** Handle JSON requests and settings-specific errors.
+   *  处理 JSON 请求和设置接口的错误。 */
   function api(method, url, payload) {
-    var opts = { method: method, headers: {} };
-    var token = getToken();
-    if (token) opts.headers['Authorization'] = 'Bearer ' + token;
+    var opts = { method: method };
     if (payload !== undefined) {
-      opts.headers['Content-Type'] = 'application/json';
+      opts.headers = { 'Content-Type': 'application/json' };
       opts.body = JSON.stringify(payload);
     }
-    return fetch(url, opts).then(function (r) {
+    return Store.fetchWithAdminToken(url, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 401) {
           if (A.util && A.util.onUnauthorized) A.util.onUnauthorized(j.message);
@@ -137,7 +128,7 @@
   }
 
   function load() {
-    if (!getToken()) return;
+    if (!Store.getToken()) return;
     api('GET', '/api/settings/prefs')
       .then(function (j) {
         var p = j.prefs || {};

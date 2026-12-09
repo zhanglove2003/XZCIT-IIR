@@ -71,9 +71,7 @@
       record.setAttribute('aria-pressed', recording ? 'true' : 'false');
     }
     function mappingRequest(method, path) {
-      return fetch(path, { method: method, headers: {
-        Authorization: 'Bearer ' + Store.getToken(),
-      } }).then(function (response) {
+      return Store.fetchWithAdminToken(path, { method: method }).then(function (response) {
         return response.json().then(function (body) {
           if (!response.ok) throw new Error(body.message || body.error || '地图录入请求失败');
           return body;

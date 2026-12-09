@@ -333,7 +333,6 @@
     require: requireAuth,
     logout: logout,
     onUnauthorized: onUnauthorized,
-    getToken: function () { return Store.getToken(); },
   };
 
   function verifyToken(token) {

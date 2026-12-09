@@ -34,16 +34,13 @@
   // 失败时不覆盖上一次的数据，避免界面闪空。
   function fetchLogs() {
     if (!ui.authed) return;
-    var token = Store.getToken();
-    if (!token) return;
+    if (!Store.getToken()) return;
     var btn = $('btn-log-refresh');
     if (btn) { btn.disabled = true; T(btn, '刷新中…'); }
     function done() {
       if (btn) { btn.disabled = false; T(btn, '刷新'); }
     }
-    fetch('/api/wslog', {
-      headers: { 'Authorization': 'Bearer ' + token },
-    })
+    Store.fetchWithAdminToken('/api/wslog')
       .then(function (r) {
         if (r.status === 401) onUnauthorized('日志接口未登录或令牌已失效');
         if (!r.ok) throw new Error('HTTP ' + r.status);

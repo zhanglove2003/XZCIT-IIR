@@ -5,6 +5,7 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
+  var Store = C.Store;
   var state = { active: false, timer: 0, packageId: '', busy: false };
 
   function $(id) { return document.getElementById(id); }
@@ -16,11 +17,6 @@
   function setText(id, value) { var el = $(id); if (el) el.textContent = value; }
   function percentText(value) { return String(Math.max(0, Math.min(100, Number(value) || 0))) + '%'; }
 
-  function currentToken() {
-    if (C.Store && typeof C.Store.getToken === 'function') return C.Store.getToken();
-    return '';
-  }
-
   function syncAuthUi(authed) {
     var loginBtn = $('ota-login-btn');
     if (loginBtn) loginBtn.hidden = !!authed;
@@ -28,21 +24,16 @@
 
   function requireAuth(action) {
     if (C.Auth && typeof C.Auth.require === 'function') return C.Auth.require(action || '系统升级');
-    return !!currentToken();
+    return !!Store.getToken();
   }
 
   function request(url, options) {
-    var token = currentToken();
-    if (!token) {
+    if (!Store.getToken()) {
       syncAuthUi(false);
       setText('ota-auth-status', '请先登录以查看升级状态并执行系统升级');
       return Promise.reject(new Error('请先登录'));
     }
-    options = options || {};
-    options.headers = Object.assign({}, options.headers, {
-      'Authorization': 'Bearer ' + token
-    });
-    return fetch(url, options);
+    return Store.fetchWithAdminToken(url, options);
   }
 
   function renderStatus(data) {
@@ -70,8 +61,7 @@
   }
 
   function refresh() {
-    var token = currentToken();
-    if (!token) {
+    if (!Store.getToken()) {
       syncAuthUi(false);
       setText('ota-auth-status', '请先登录以查看升级状态并执行系统升级');
       var list = $('ota-interlocks');

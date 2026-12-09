@@ -22,7 +22,6 @@ test('ota.js exposes management page hooks', () => {
 });
 
 test('OTA requests use unified session token without X-IIR-Role header', async () => {
-  let token = '';
   const elements = {
     'ota-login-btn': { hidden: false, addEventListener: () => {} },
     'ota-auth-status': { textContent: '' },
@@ -38,36 +37,38 @@ test('OTA requests use unified session token without X-IIR-Role header', async (
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ interlocks: [] }) });
     },
     setInterval: () => 1, clearInterval: () => {},
-    FormData: class { append() {} },
+    FormData, Headers,
   };
-  context.window.C50C = {
-    Store: { getToken: () => token },
-    Auth: { require: () => !!token, onUnauthorized: () => {}, openDialog: () => {} },
-  };
-  vm.runInNewContext(fs.readFileSync(OTA_JS, 'utf8'), context);
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/store.js'), 'utf8'), context);
+  const { Store } = context.window.C50C;
+  vm.runInContext(fs.readFileSync(OTA_JS, 'utf8'), context);
 
   // Without token: no status request fired, upload/rollback gated by auth.
   // 未登录时不发起状态请求，上传与回滚操作被鉴权拦截。
   context.window.C50C.OTA.refresh();
-  context.window.C50C.OTA.upload({ name: 'test.tar.gz' });
+  const archive = new File(['archive'], 'test.tar.gz');
+  context.window.C50C.OTA.upload(archive);
   context.window.C50C.OTA.rollback();
   assert.equal(requests.length, 0);
 
   // With unified token: requests carry Authorization: Bearer <token> and no X-IIR-Role.
   // 登录后所有 OTA 请求自动携带 Bearer 令牌，不再附带旧版 X-IIR-Role 头。
-  token = 'secret-token';
+  Store.setToken('secret-token');
   context.window.C50C.OTA.refresh();
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, '/api/ota/status');
-  assert.equal(requests[0].options.headers.Authorization, 'Bearer secret-token');
-  assert.equal(requests[0].options.headers['X-IIR-Role'], undefined);
+  assert.equal(requests[0].options.headers.get('Authorization'), 'Bearer secret-token');
+  assert.equal(requests[0].options.headers.has('X-IIR-Role'), false);
   await new Promise(resolve => setImmediate(resolve));
-  context.window.C50C.OTA.upload({ name: 'test.tar.gz' });
+  context.window.C50C.OTA.upload(archive);
   context.window.C50C.OTA.rollback();
   assert.deepEqual(requests.slice(1).map(request => request.url), ['/api/ota/upload', '/api/ota/rollback']);
+  assert.equal(requests[1].options.body.get('file'), archive);
+  assert.equal(requests[1].options.headers.has('Content-Type'), false);
   for (const request of requests) {
-    assert.equal(request.options.headers.Authorization, 'Bearer secret-token');
-    assert.equal(request.options.headers['X-IIR-Role'], undefined);
+    assert.equal(request.options.headers.get('Authorization'), 'Bearer secret-token');
+    assert.equal(request.options.headers.has('X-IIR-Role'), false);
     assert.doesNotMatch(request.url, /secret-token/);
   }
   await new Promise(resolve => setImmediate(resolve));
@@ -109,7 +110,6 @@ test('standalone student page files are removed and unified console layout is en
 
   const insJs = fs.readFileSync(INSPECTION_JS, 'utf8');
   assert.doesNotMatch(insJs, /人员识别|未检测到人员/);
-  assert.match(insJs, /Authorization/);
 
   const appJs = fs.readFileSync(APP_JS, 'utf8');
   assert.match(appJs, /\/api\/auth\/verify/);

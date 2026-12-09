@@ -133,6 +133,12 @@
     } catch (e) { /* sessionStorage unavailable */ }
   }
 
+  /** Read the current tab-scoped admin token. 读取当前标签页的管理员令牌。 */
+  function getToken() {
+    if (!state.ui.token) state.ui.token = readSessionToken();
+    return state.ui.token || '';
+  }
+
   state.ui.token = readSessionToken();
 
   var dirty = 0;
@@ -141,11 +147,15 @@
     FLAGS: F,
     state: state,
 
-    /** Return the current tab-scoped admin token from memory or sessionStorage.
-     *  读取当前标签页内存或 sessionStorage 中的管理员令牌。 */
-    getToken: function () {
-      if (!state.ui.token) state.ui.token = readSessionToken();
-      return state.ui.token || '';
+    getToken: getToken,
+
+    /** Send a request to a caller-selected admin endpoint and return its raw response.
+     *  向调用方指定的管理员端点发起请求，并返回原始响应。 */
+    fetchWithAdminToken: async function (url, options) {
+      var headers = new Headers(options && options.headers);
+      var token = getToken();
+      if (token) headers.set('Authorization', 'Bearer ' + token);
+      return fetch(url, Object.assign({}, options, { headers: headers }));
     },
 
     /** Persist or clear the tab-scoped admin token in memory and sessionStorage.

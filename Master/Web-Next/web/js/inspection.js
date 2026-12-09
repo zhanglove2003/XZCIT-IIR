@@ -117,8 +117,8 @@
       setStatus('请先登录', 'bad');
       return;
     }
-    var token = (C.Store && C.Store.getToken) ? C.Store.getToken() : '';
-    if (!token) {
+    var store = C.Store;
+    if (!store || !store.getToken()) {
       setStatus('请先登录', 'bad');
       return;
     }
@@ -127,12 +127,11 @@
     state.busy = true;
     if (button) button.disabled = true;
     setStatus('抓拍中…', 'warn');
-    fetch(gatewayBase() + '/api/inspection/capture', {
+    // An explicit Gateway override can use a different origin for authenticated writes.
+    // 显式指定 Gateway 时，带鉴权的抓拍写请求可以发往不同来源。
+    store.fetchWithAdminToken(gatewayBase() + '/api/inspection/capture', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + token,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         inspection_point: point ? point.value.trim() : '',
         source: 'manual',
