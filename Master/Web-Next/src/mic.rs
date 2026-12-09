@@ -19,14 +19,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::wav;
+
 /// 单次录音硬上限（秒），传递给 `arecord -d` 并配看护任务兜底。
 pub const MAX_RECORD_SECS: u64 = 60;
 
 const SAMPLE_RATE: u32 = 16_000;
-const CHANNELS: u16 = 1;
-const BITS_PER_SAMPLE: u16 = 16;
-const BYTES_PER_SEC: usize =
-    (SAMPLE_RATE as usize) * (CHANNELS as usize) * (BITS_PER_SAMPLE as usize / 8);
+const BYTES_PER_SEC: usize = SAMPLE_RATE as usize * wav::BYTES_PER_FRAME as usize;
 const STARTUP_CHECK_MS: u64 = 120;
 
 pub const NORM_MIN_PEAK: u16 = 800;
@@ -330,30 +329,6 @@ fn configure_usb_mic_capture(card: u32) {
     }
 }
 
-/// 将原始 S16_LE 单声道 PCM 字节封装为完整 RIFF/WAVE（奇数尾字节截断）。
-pub fn build_wav_pcm16_mono(raw_pcm: &[u8], sample_rate: u32) -> Vec<u8> {
-    let data_len = raw_pcm.len() & !1;
-    let data_u32 = data_len as u32;
-    let byte_rate = sample_rate * (CHANNELS as u32) * (BITS_PER_SAMPLE as u32 / 8);
-    let block_align = CHANNELS * (BITS_PER_SAMPLE / 8);
-
-    let mut wav = Vec::with_capacity(44 + data_len);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36u32.saturating_add(data_u32)).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&CHANNELS.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_u32.to_le_bytes());
-    wav.extend_from_slice(&raw_pcm[..data_len]);
-    wav
-}
-
 /// 返回麦克风实时状态快照（微秒级内存锁读，无 I/O）。
 pub fn status_snapshot() -> Value {
     match slot().lock() {
@@ -407,7 +382,7 @@ pub fn start_recording() -> Result<StartInfo, String> {
             "-r",
             &SAMPLE_RATE.to_string(),
             "-c",
-            &CHANNELS.to_string(),
+            &wav::CHANNELS.to_string(),
             "-d",
             &MAX_RECORD_SECS.to_string(),
             raw_path.to_str().unwrap_or("/tmp/wbnext-mic-raw.pcm"),
@@ -516,10 +491,11 @@ fn stop_inner(expected_gen: Option<u64>) -> Result<Option<StopInfo>, String> {
 
     let filtered = highpass_filter_pcm16(&raw[..pcm_len]);
     let (norm_pcm, peak) = analyze_and_normalize_pcm16(&filtered);
-    let wav_bytes = build_wav_pcm16_mono(&norm_pcm, SAMPLE_RATE);
     let wav_path = std::env::temp_dir().join(format!("wbnext-mic-rec-{}.wav", std::process::id()));
     let tmp_path = wav_path.with_extension("wav.tmp");
-    std::fs::write(&tmp_path, &wav_bytes).map_err(|e| format!("写入录音文件失败：{e}"))?;
+    std::fs::File::create(&tmp_path)
+        .and_then(|file| wav::write_pcm16_mono(file, &norm_pcm, SAMPLE_RATE))
+        .map_err(|e| format!("写入录音文件失败：{e}"))?;
     std::fs::rename(&tmp_path, &wav_path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
         format!("保存录音文件失败：{e}")
@@ -644,25 +620,6 @@ fn run_aplay(device: &str, wav_path: &std::path::Path, timeout: Duration) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wav_header_valid_and_truncates_odd_byte() {
-        let raw = [1u8, 2, 3, 4, 5]; // 奇数字节 -> 截断成 4 字节 PCM
-        let wav = build_wav_pcm16_mono(&raw, 16_000);
-        assert_eq!(wav.len(), 44 + 4);
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 36 + 4);
-        assert_eq!(&wav[8..16], b"WAVEfmt ");
-        assert_eq!(u16::from_le_bytes(wav[20..22].try_into().unwrap()), 1); // PCM
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1); // mono
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
-        assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), 32_000);
-        assert_eq!(u16::from_le_bytes(wav[32..34].try_into().unwrap()), 2);
-        assert_eq!(u16::from_le_bytes(wav[34..36].try_into().unwrap()), 16);
-        assert_eq!(&wav[36..40], b"data");
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
-        assert_eq!(&wav[44..48], &[1, 2, 3, 4]);
-    }
 
     #[test]
     fn mic_state_transitions_and_guards() {

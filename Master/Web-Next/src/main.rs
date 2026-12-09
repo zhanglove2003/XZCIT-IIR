@@ -19,6 +19,7 @@ mod selftest;
 mod speaker;
 mod state;
 mod sysinfo;
+mod wav;
 mod web_assets;
 mod ws_control;
 mod ws_video;

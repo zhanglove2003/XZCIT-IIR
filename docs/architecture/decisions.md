@@ -255,3 +255,7 @@ R4 拒绝 Gateway、OTA、BLE 和 `iir_common` 生产模块中的顶层 `app` �
 ## 064 · 手动控制诊断使用统一的类型化快照
 
 模拟与 ROS 状态均调用 `Manual::view` 生成 `task.manual`，沿用各自状态装配时采样的时钟。ROS 根据同一视图的 `active` 判断任务状态，模拟任务继续按命令来源判断。初始状态的 `manual` 和无期限模式的 `remaining` 保持为 JSON `null`，过期的 `remaining` 为零。
+
+## 065 · WAV 编码独立于录音和播放设备
+
+`wav::write_pcm16_mono` 定义单声道 S16_LE 的 RIFF 头和末尾不足一帧的处理规则，录音和提示音共用该写入接口。麦克风持有 16 kHz 采样、音频处理及原子更名流程，扬声器持有 48 kHz 波形、静音间隔和播放设备选择。
