@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -207,7 +208,7 @@ class BootstrapGithubTestCase(unittest.TestCase):
 
     def _env(self, extra: dict | None = None) -> dict:
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("IIR_")}
+               if not k.startswith("IIR_") and k != "BASH_ENV"}
         env.update({
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.cfg),
@@ -226,9 +227,10 @@ class BootstrapGithubTestCase(unittest.TestCase):
             env.update({k: str(v) for k, v in extra.items()})
         return env
 
-    def _run(self, *args: str, extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, extra_env: dict | None = None,
+             script: Path = BOOTSTRAP) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", str(BOOTSTRAP), *args],
+            ["bash", str(script), *args],
             cwd=str(self.tmp), env=self._env(extra_env),
             capture_output=True, text=True, timeout=120, check=False)
 
@@ -292,7 +294,9 @@ class BootstrapGithubTestCase(unittest.TestCase):
     def test_install_auto_assembles_bundle_and_launches(self) -> None:
         # Named-file checksum output escapes newlines on Unix and backslashes in Windows paths.
         self.work = self.tmp / ("work\ncache" if os.name == "posix" else "work cache")
-        result = self._run("--version", VERSION, "--mode", "auto")
+        standalone = self.tmp / BOOTSTRAP.name
+        shutil.copyfile(BOOTSTRAP, standalone)
+        result = self._run("--version", VERSION, "--mode", "auto", script=standalone)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("fake-provision-ok", result.stdout)
 
@@ -312,6 +316,7 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertEqual(manifest["bundle_format"], "iir-usb-bundle")
         self.assertEqual(manifest["release_version"], VERSION)
         self.assertEqual(manifest["entries"]["release_tree"], f"releases/{VERSION}")
+        self.assertEqual(manifest["entries"]["venv"], "")
         self.assertEqual(manifest["entries"]["wheelhouse"], "wheelhouse")
         self.assertEqual(
             manifest["entries"]["firmware"], f"firmware/{FIRMWARE_NAME}")
@@ -320,6 +325,15 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertIn("--bundle-dir", marker)
         marker_dir = marker[marker.index("--bundle-dir") + 1]
         self.assertEqual(Path(marker_dir), self.bundle)
+
+        check = subprocess.run(
+            ["bash", str(DEPLOY_DIR / "provision-robot.sh"), "--dry-run",
+             "--bundle-dir", str(self.bundle), "--root", str(self.root),
+             "--state-dir", str(self.tmp / "state"), "--config-dir", str(self.cfg)],
+            cwd=self.tmp, env=self._env(), capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn(f"release {VERSION})", check.stdout)
 
     def test_ros_source_skipped_when_package_already_installable(self) -> None:
         self._write_dep_shims("  Candidate: 1.4.2-1ubuntu1")

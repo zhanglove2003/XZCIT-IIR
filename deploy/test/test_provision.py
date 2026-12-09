@@ -25,6 +25,7 @@ from pathlib import Path
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 PROVISION = DEPLOY_DIR / "provision-robot.sh"
+EXPORT_USB = DEPLOY_DIR / "export-usb-bundle.sh"
 ENV_SCHEMA = DEPLOY_DIR / "ENV_SCHEMA.md"
 
 STEP_ORDER = ("precheck", "hostname", "network", "secrets_tls",
@@ -424,6 +425,43 @@ class ProvisionRobotDryRunTest(_ProvisionRobotCaseBase):
         with self.subTest(case="wheelhouse-fallback"):
             result = self._run(*self._dry_args(wheel_bundle, config))
             self._assert_exit(result, 0)
+
+    def test_usb_export_round_trips_through_provisioner(self):
+        source = self._make_bundle(bundle_dir=self.tmp / "export source")
+        bundle = self.tmp / "USB bundle"
+        config = self._write_config()
+        firmware = source / "firmware/xzcit_iir_diff.bin"
+        # An exporter input can contain both runtimes. Prefer the venv first,
+        # then re-export with wheels only to exercise replacement of the venv.
+        (source / "wheelhouse").mkdir()
+        (source / "wheelhouse/example.whl").write_bytes(b"wheel")
+        command = ["bash", str(EXPORT_USB), "--usb-dir", str(bundle),
+                   "--source-root", str(source), "--firmware", str(firmware)]
+        env = {key: value for key, value in self._base_env().items()
+               if not key.startswith("IIR_BUNDLE_")}
+        env["IIR_RELEASE_VERSION"] = "1.2.3"
+
+        for active, absent in (("venv", "wheelhouse"), ("wheelhouse", "venv")):
+            with self.subTest(runtime=active):
+                if active == "wheelhouse":
+                    shutil.rmtree(source / "venv")
+                plan = subprocess.run([*command, "--dry-run"], env=env,
+                                      capture_output=True, text=True, timeout=120)
+                self._assert_exit(plan, 0)
+                if active == "venv":
+                    self.assertFalse(bundle.exists())
+                export = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+                self._assert_exit(export, 0)
+                actual = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+                expected = self._manifest(with_venv=active == "venv")
+                del expected["entries"][absent]
+                self.assertRegex(actual.pop("created_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+                del expected["created_at"]
+                self.assertEqual(actual, expected)
+                self.assertIn(f"{bundle}/{active}", plan.stdout)
+                self.assertFalse((bundle / absent).exists())
+                self._assert_exit(self._run(*self._dry_args(bundle, config)), 0)
+                self._assert_no_writes()
 
     def test_help_exits_zero_and_documents_the_cli(self):
         for flag in ("--help", "-h"):
