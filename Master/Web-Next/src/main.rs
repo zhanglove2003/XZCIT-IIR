@@ -1,7 +1,7 @@
 //! C50C Web 控制台重写（方案 B）——Rust axum 后端装配。
 //!
 //! 蓝图：§4.1 启动参数与环境变量、§4.2 HTTP 端点、§4.3 双通道 WebSocket。
-//! 前端静态资源构建期经 include_str! 编进单一可执行文件，运行时零外部
+//! 前端静态资源构建期编入单一可执行文件，运行时零外部
 //! 网络依赖、离线局域网直开。
 
 mod audio;
@@ -19,11 +19,14 @@ mod selftest;
 mod speaker;
 mod state;
 mod sysinfo;
+mod web_assets;
 mod ws_control;
 mod ws_video;
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod web_asset_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +34,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 
 /// `OPI_WEB_PORT` 默认端口（蓝图 §4.1）。
@@ -122,64 +125,7 @@ impl Config {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 内置静态资源：构建期经 include_str! 编进单一可执行文件，离线局域网直开。
-// ---------------------------------------------------------------------------
-
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const TOKENS_CSS: &str = include_str!("../web/styles/tokens.css");
-const LAYOUT_CSS: &str = include_str!("../web/styles/layout.css");
-const MICRO_CSS: &str = include_str!("../web/styles/micro.css");
-const APP_JS: &str = include_str!("../web/js/app.js");
-const STORE_JS: &str = include_str!("../web/js/store.js");
-const SCHEDULER_JS: &str = include_str!("../web/js/scheduler.js");
-const WS_JS: &str = include_str!("../web/js/ws.js");
-const CANVAS_MAP_JS: &str = include_str!("../web/js/canvas-map.js");
-const CANVAS_RADAR_JS: &str = include_str!("../web/js/canvas-radar.js");
-const SPOTLIGHT_JS: &str = include_str!("../web/js/spotlight.js");
-// WP4 inspection centre assets (unified single-page console).
-// WP4 巡检中心资源（统一单页控制台）。
-const INSPECTION_CSS: &str = include_str!("../web/styles/inspection.css");
-const INSPECTION_JS: &str = include_str!("../web/js/inspection.js");
-// WP6 OTA management page assets.
-// WP6 OTA 管理页面资源。
-const OTA_CSS: &str = include_str!("../web/styles/ota.css");
-const OTA_JS: &str = include_str!("../web/js/ota.js");
-// Web-Next feature-domain frontend modules (zero-build, IIFE + C50C.App.*).
-// Web-Next 功能域前端模块（零构建，IIFE + C50C.App.*）。
-const APP_TELEOP_JS: &str = include_str!("../web/js/app-teleop.js");
-const APP_NAV_MAP_JS: &str = include_str!("../web/js/app-nav-map.js");
-const APP_AUDIO_JS: &str = include_str!("../web/js/app-audio.js");
-const APP_STATUS_JS: &str = include_str!("../web/js/app-status.js");
-const APP_SETTINGS_JS: &str = include_str!("../web/js/app-settings.js");
-
 const NO_STORE: &str = "no-store";
-
-const CSS_TYPE: &str = "text/css; charset=utf-8";
-const JS_TYPE: &str = "text/javascript; charset=utf-8";
-const FONT_TYPE: &str = "font/woff2";
-
-// 主字体 HarmonyOS Sans SC（免费商用）：全量 woff2 构建期编进二进制，
-// 经 /fonts/*.woff2 下发（内容随版本走，URL 不变 → immutable 长缓存）。
-const FONT_REGULAR: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Regular.woff2");
-const FONT_MEDIUM: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Medium.woff2");
-const FONT_BOLD: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Bold.woff2");
-
-async fn index() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        INDEX_HTML,
-    )
-}
-
-/// Redirect legacy `/student` entry points to the unified console `/`.
-/// 将旧 `/student` 入口统一重定向到单页控制台 `/`。
-async fn student_redirect() -> Redirect {
-    Redirect::temporary("/")
-}
 
 /// Extract an admin token from `Authorization: Bearer <token>` or JSON `{"token":"..."}`.
 /// 从 `Authorization: Bearer <token>` 请求头或 JSON `{"token":"..."}` 请求体中提取管理员令牌。
@@ -232,32 +178,6 @@ async fn api_auth_verify(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
             r#"{"ok":false,"error":"unauthorized"}"#,
         )
     }
-}
-
-async fn favicon() -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, NO_STORE)], StatusCode::NO_CONTENT)
-}
-
-fn static_asset(body: &'static str, content_type: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
-}
-
-/// 字体等版本化产物：immutable 长缓存（二进制更新 = 内容更新，浏览器按
-/// 强刷兜底即可）。
-fn static_bytes(body: &'static [u8], content_type: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        body,
-    )
 }
 
 /// `/api/state`：返回当前 `status_payload` 快照（与 `/ws` 推送的 `{t:"status"}` 同构）。
@@ -588,6 +508,28 @@ async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoRespo
     }
 }
 
+fn console_router() -> Router {
+    Router::new()
+        .merge(web_assets::router())
+        .route("/api/auth/verify", post(api_auth_verify))
+        .route("/api/state", get(api_state))
+        .route("/api/mapping", get(api_mapping_status))
+        .route("/api/mapping/start", post(api_mapping_start))
+        .route("/api/mapping/stop", post(api_mapping_stop))
+        .route("/api/wslog", get(api_wslog))
+        .route("/api/settings/prefs", get(api_prefs_get).put(api_prefs_put))
+        .route("/api/self-test", post(api_self_test))
+        .route("/api/settings/wifi/scan", get(api_wifi_scan))
+        .route("/api/settings/network", get(api_network_status))
+        .route("/api/settings/wifi/connect", post(api_wifi_connect))
+        .route(
+            "/api/settings/web",
+            axum::routing::put(api_web_settings_put),
+        )
+        .route("/ws", get(ws_control::endpoint))
+        .route("/ws/video", get(ws_video::endpoint))
+}
+
 #[tokio::main]
 async fn main() {
     logging::init_from_env();
@@ -624,118 +566,7 @@ async fn main() {
     // 系统占用采集（CPU/GPU/内存/磁盘；同 netinfo，fake 跳过）。
     sysinfo::maybe_start(&cfg).await;
 
-    let mut app = Router::new()
-        .route("/", get(index))
-        .route("/index.html", get(index))
-        .route("/student", get(student_redirect))
-        .route("/student/", get(student_redirect))
-        .route("/api/auth/verify", post(api_auth_verify))
-        .route("/api/state", get(api_state))
-        .route("/api/mapping", get(api_mapping_status))
-        .route("/api/mapping/start", post(api_mapping_start))
-        .route("/api/mapping/stop", post(api_mapping_stop))
-        .route("/api/wslog", get(api_wslog))
-        .route("/api/settings/prefs", get(api_prefs_get).put(api_prefs_put))
-        .route("/api/self-test", post(api_self_test))
-        .route("/api/settings/wifi/scan", get(api_wifi_scan))
-        .route("/api/settings/network", get(api_network_status))
-        .route("/api/settings/wifi/connect", post(api_wifi_connect))
-        .route(
-            "/api/settings/web",
-            axum::routing::put(api_web_settings_put),
-        )
-        .route("/favicon.ico", get(favicon))
-        .route(
-            "/styles/tokens.css",
-            get(|| async { static_asset(TOKENS_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/layout.css",
-            get(|| async { static_asset(LAYOUT_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/micro.css",
-            get(|| async { static_asset(MICRO_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/inspection.css",
-            get(|| async { static_asset(INSPECTION_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/ota.css",
-            get(|| async { static_asset(OTA_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/js/app.js",
-            get(|| async { static_asset(APP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/store.js",
-            get(|| async { static_asset(STORE_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/scheduler.js",
-            get(|| async { static_asset(SCHEDULER_JS, JS_TYPE) }),
-        )
-        .route("/js/ws.js", get(|| async { static_asset(WS_JS, JS_TYPE) }))
-        .route(
-            "/js/interaction.js",
-            get(|| async { static_asset(include_str!("../web/js/interaction.js"), JS_TYPE) }),
-        )
-        .route(
-            "/js/canvas-map.js",
-            get(|| async { static_asset(CANVAS_MAP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/canvas-radar.js",
-            get(|| async { static_asset(CANVAS_RADAR_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/spotlight.js",
-            get(|| async { static_asset(SPOTLIGHT_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/inspection.js",
-            get(|| async { static_asset(INSPECTION_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/ota.js",
-            get(|| async { static_asset(OTA_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-teleop.js",
-            get(|| async { static_asset(APP_TELEOP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-nav-map.js",
-            get(|| async { static_asset(APP_NAV_MAP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-audio.js",
-            get(|| async { static_asset(APP_AUDIO_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-status.js",
-            get(|| async { static_asset(APP_STATUS_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-settings.js",
-            get(|| async { static_asset(APP_SETTINGS_JS, JS_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Regular.woff2",
-            get(|| async { static_bytes(FONT_REGULAR, FONT_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Medium.woff2",
-            get(|| async { static_bytes(FONT_MEDIUM, FONT_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Bold.woff2",
-            get(|| async { static_bytes(FONT_BOLD, FONT_TYPE) }),
-        )
-        .route("/ws", get(ws_control::endpoint))
-        .route("/ws/video", get(ws_video::endpoint));
+    let mut app = console_router();
     // /bridge 两端点仅 ros 模式挂载：fake 模式路由零变化（契约
     // endpointContract：两 endpoint 挂既有 Router，仅 ros 模式暴露）。
     if !cfg.fake {
@@ -781,13 +612,6 @@ mod tests {
             Some("body-456".to_string())
         );
         assert_eq!(extract_verify_token(&empty, br#"{"token":"  "}"#), None);
-    }
-
-    #[tokio::test]
-    async fn test_student_redirect_points_to_root() {
-        let resp = student_redirect().await.into_response();
-        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/");
     }
 
     // The global test lock is a std Mutex intentionally held across `.await`;
