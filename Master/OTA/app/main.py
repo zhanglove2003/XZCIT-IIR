@@ -15,6 +15,7 @@ import logging
 import shutil
 import time
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -52,9 +53,14 @@ class OtaState:
         self.upload: VerifiedUpload | None = None
         self.busy = False
         self.last_job: dict | None = None
-        self.history: list[dict] = []
+        self.history: deque[dict] = deque(maxlen=20)
         self.progress = 0
         self.stage = 'IDLE'
+
+    def finish_job(self, job: dict) -> None:
+        self.last_job = job
+        self.history.append(dict(job))
+        self.busy = False
 
 
 def create_app(settings: Settings | None = None, *,
@@ -119,7 +125,7 @@ def create_app(settings: Settings | None = None, *,
             interlocks=await run_in_threadpool(evaluate_interlocks, inputs),
             busy=state.busy,
             last_job=state.last_job,
-            history=state.history[-20:],
+            history=list(state.history),
             stage=state.stage, percent=state.progress,
         )
 
@@ -247,9 +253,7 @@ def create_app(settings: Settings | None = None, *,
             job['code'] = job['status'] if job['status'] == 'FAILED_VERSION_VERIFY' else 'OTA_BACKEND_FAILED'
             state.stage = job['status']
         finally:
-            state.busy = False
-            state.last_job = job
-            state.history.append(dict(job))
+            state.finish_job(job)
             await manager.broadcast({'t': 'ota_progress', 'stage': state.stage,
                                      'percent': state.progress, 'job': job})
         if job['status'] != 'SUCCESS':
@@ -280,10 +284,8 @@ def create_app(settings: Settings | None = None, *,
         except Exception as exc:
             job.update(status='FAILED', code='OTA_ROLLBACK_FAILED', message=str(exc))
         finally:
-            state.busy = False
-            state.last_job = job
             state.stage = job['status']
-            state.history.append(dict(job))
+            state.finish_job(job)
         if job['status'] == 'FAILED':
             raise HTTPException(status_code=500, detail=job)
         await manager.broadcast({'t': 'ota_progress', 'stage': 'ROLLED_BACK', 'percent': 0, 'job': job})
