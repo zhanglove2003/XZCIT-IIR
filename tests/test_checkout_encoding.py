@@ -1,4 +1,6 @@
 from pathlib import Path
+import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -64,3 +66,41 @@ def test_encoding_gate_covers_current_first_party_source_and_configuration(tmp_p
     violations = [line.strip()[2:].partition(': ')[0] for line in result.stdout.splitlines()
                   if line.strip().startswith('- ')]
     assert {Path(filename).as_posix() for filename in violations} == set(files)
+
+
+def test_encoding_gate_checks_repositories_inside_a_build_directory(tmp_path: Path) -> None:
+    repo = tmp_path / 'build' / 'project'
+    scripts = repo / 'scripts'
+    scripts.mkdir(parents=True)
+    checker = scripts / 'check_encoding.py'
+    shutil.copyfile(Path(__file__).resolve().parents[1] / 'scripts' / checker.name, checker)
+    (repo / 'invalid.py').write_bytes(b'# CRLF\r\n')
+
+    for paths in ([], ['invalid.py']):
+        result = subprocess.run([sys.executable, '-B', str(checker), *paths], cwd=repo,
+                                capture_output=True, text=True)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert 'invalid.py: contains CR/CRLF line ending' in result.stdout
+
+
+def test_encoding_scan_prunes_excluded_subtrees(tmp_path, monkeypatch):
+    checker = Path(__file__).resolve().parents[1] / 'scripts' / 'check_encoding.py'
+    collect_files = runpy.run_path(str(checker))['collect_files']
+    repo = tmp_path / 'source'
+    included = repo / 'Drivers' / 'first_party.c'
+    included.parent.mkdir(parents=True)
+    included.touch()
+    excluded = [repo / 'Master' / 'Web-Next' / 'target', repo / 'Drivers' / 'CMSIS']
+    for directory in excluded:
+        directory.mkdir(parents=True)
+        (directory / 'ignored.py').touch()
+
+    scandir = os.scandir
+
+    def reject_excluded_scan(path):
+        assert Path(path) not in excluded, f'walk entered excluded directory {path}'
+        return scandir(path)
+
+    monkeypatch.setattr(os, 'scandir', reject_excluded_scan)
+    assert collect_files(repo, [], False) == [included]
+    assert collect_files(repo, ['Drivers', str(excluded[0])], False) == [included]
