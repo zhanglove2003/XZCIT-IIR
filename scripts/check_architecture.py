@@ -76,6 +76,7 @@ SKIP_DIRS: frozenset[str] = frozenset({
 # R4 体量棘轮阈值。
 ROS_RS_MAX_LINES = 800
 WEB_JS_MAX_LINES = 800
+GIT_INVENTORY_TIMEOUT_SECONDS = 60
 
 # R2 host-specific markers forbidden in test files.
 # R2 测试文件中禁止的宿主机硬编码路径标记。
@@ -175,31 +176,21 @@ def resolve_inventory(root: Path) -> tuple[str, list[str]]:
     使用已有内容的 Git 索引或遍历文件树（跳过缓存和构建目录）。返回来源及文件清单。
     """
     try:
-        top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, encoding="utf-8", timeout=3,
+        # Match the whole index even when root is a subdirectory. Git reports
+        # paths relative to root, including ../ for tracked entries outside it.
+        listing = subprocess.run(
+            ["git", "--no-literal-pathspecs", "-C", str(root), "ls-files", "-z", "--", ":/"],
+            capture_output=True, timeout=GIT_INVENTORY_TIMEOUT_SECONDS,
         )
-        if top.returncode == 0:
-            top_path = Path(top.stdout.rstrip("\r\n"))
-            listing = subprocess.run(
-                ["git", "-C", str(top_path), "ls-files", "-z"],
-                capture_output=True, timeout=3,
-            )
-            if listing.returncode == 0 and listing.stdout:
-                files: list[str] = []
-                for raw in listing.stdout.split(b"\x00"):
-                    if not raw:
-                        continue
-                    rel = os.path.relpath((top_path / raw.decode("utf-8")).as_posix(), root.as_posix())
-                    rel = rel.replace(os.sep, "/")
-                    if rel == ".." or rel.startswith("../"):
-                        continue
-                    if _is_skipped(rel):
-                        continue
-                    files.append(rel)
-                return "git", sorted(set(files))
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except OSError:
+        listing = None
+    if listing is not None and listing.returncode == 0 and listing.stdout:
+        indexed_paths = listing.stdout.decode("utf-8").split("\x00")
+        files = {
+            rel for rel in indexed_paths
+            if rel and not rel.startswith("../") and not _is_skipped(rel)
+        }
+        return "git", sorted(files)
 
     files = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -694,7 +685,12 @@ RULES = (
 # ---------------------------------------------------------------------------
 
 def run_checks(root: Path) -> tuple[str, list[RuleResult]]:
-    source, files = resolve_inventory(root)
+    try:
+        source, files = resolve_inventory(root)
+    except subprocess.TimeoutExpired as exc:
+        result = RuleResult("R1", "repository inventory")
+        result.errors.append(RuleError("R1", f"git ls-files timed out after {exc.timeout} seconds"))
+        return "git", [result]
     ctx = ScanContext(root=root, source=source, files=files)
     results: list[RuleResult] = []
     for func in RULES:

@@ -12,6 +12,7 @@ scripts/check_architecture.py 的负向与反误报测试。每条规则须（a�
 from __future__ import annotations
 
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,25 @@ def test_real_repo_passes_zero_violations() -> None:
     assert data["source"] == "git"
 
 
+def test_git_timeout_fails_the_gate_without_scanning_untracked_files(tmp_path, monkeypatch, capsys):
+    root = make_repo(tmp_path)
+    inject(root, 'Master/Web/untracked.py', 'x = 1\n')
+
+    def time_out(args, **options):
+        raise subprocess.TimeoutExpired(args, options['timeout'])
+
+    main = runpy.run_path(str(SCRIPT))['main']
+    monkeypatch.setattr(subprocess, 'run', time_out)
+    status = main(['--root', str(root), '--json'])
+
+    report = json.loads(capsys.readouterr().out)
+    assert status == report['exit_code'] == 2
+    assert report['source'] == 'git'
+    assert report['violations'] == []
+    assert report['errors'][0]['rule'] == 'R1'
+    assert 'git ls-files timed out' in report['errors'][0]['message']
+
+
 # ---------------------------------------------------------------------------
 # R1 — retired subsystems / 退役体系
 # ---------------------------------------------------------------------------
@@ -152,7 +172,11 @@ def test_r1_uses_git_index_when_files_are_tracked(tmp_path: Path) -> None:
     _assert_hit(run_gate(root), 'R1')
 
 
-def test_r1_keeps_git_inventory_for_an_untracked_subtree(tmp_path: Path) -> None:
+@pytest.mark.parametrize('literal_pathspecs', ['0', '1'])
+def test_r1_keeps_git_inventory_for_an_untracked_subtree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, literal_pathspecs: str,
+) -> None:
+    monkeypatch.setenv('GIT_LITERAL_PATHSPECS', literal_pathspecs)
     subprocess.run(['git', 'init', '--quiet', str(tmp_path)], check=True)
     inject(tmp_path, 'tracked.txt', 'indexed outside the scan scope\n')
     subprocess.run(['git', '-C', str(tmp_path), 'add', 'tracked.txt'], check=True)
