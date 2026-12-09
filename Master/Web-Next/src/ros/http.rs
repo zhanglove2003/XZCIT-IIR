@@ -125,7 +125,7 @@ pub(crate) async fn poll_commands(headers: HeaderMap, Query(q): Query<CmdQuery>)
 }
 
 // ---------------------------------------------------------------------------
-// 帧落库（契约 frameMap：img/scan/map/pose → media_slot；状态类 → Raw）
+// 帧落库（契约 frameMap：img/scan/map/pose → MediaStore；状态类 → Raw）
 // ---------------------------------------------------------------------------
 
 pub(crate) fn mime_static(mime: &str) -> &'static str {

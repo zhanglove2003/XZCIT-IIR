@@ -5,10 +5,10 @@
 //! 网络依赖、离线局域网直开。
 
 mod audio;
-mod fake;
 mod interaction;
 mod logging;
 mod mapping;
+mod media;
 mod mic;
 mod netcfg;
 mod netinfo;
@@ -613,6 +613,8 @@ async fn main() {
     // --fake 时启动 FakeEngine 仿真源（20Hz 底盘 / 10Hz 雷达 / 5Hz 相机 /
     // 1Hz 地图 / 5Hz 位姿）；ros 模式启动 /bridge 桥接层与 20Hz 看护装配
     // 任务（蓝图 §3 实线：ROS 2 Bridge 经垫片上报帧）。
+    #[path = "fake.rs"]
+    mod fake;
     fake::maybe_start(&cfg).await;
     ros::maybe_start(&cfg).await;
     // WiFi/网络信息采集器（ros 模式启动后台任务，fake 模式内部跳过）。

@@ -20,43 +20,44 @@
 
 use std::f64::consts::PI;
 use std::io::Write;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::Config;
+use crate::media::{self, GridSnapshot};
 use crate::safety::{self, Hub};
 use crate::state::{
-    BatteryView, BootView, ChassisView, CmdView, CmdViews, CruiseView, DriveSafetyView, ImuView,
-    NodesView, StateStore, StatusPayload, TaskState, TaskView,
+    BatteryView, ChassisView, CmdView, CmdViews, CruiseView, DriveSafetyView, ImuView, NodesView,
+    StateStore, StatusPayload, TaskState, TaskView, boot_view, wheel_view,
 };
 
 /// 仿真循环周期（fake_source.py:18 `CYCLE_S = 24.0`）。
-pub const CYCLE_S: f64 = 24.0;
+const CYCLE_S: f64 = 24.0;
 /// 假房间尺寸（m）；雷达原点在房间中心（fake_source.py:21-22）。
-pub const ROOM_W_M: f64 = 6.4;
-pub const ROOM_H_M: f64 = 4.6;
+const ROOM_W_M: f64 = 6.4;
+const ROOM_H_M: f64 = 4.6;
 /// 房间内柱子（fake_source.py:23-25）。
-pub const POLE_X_M: f64 = 1.9;
-pub const POLE_Y_M: f64 = 0.7;
-pub const POLE_R_M: f64 = 0.22;
+const POLE_X_M: f64 = 1.9;
+const POLE_Y_M: f64 = 0.7;
+const POLE_R_M: f64 = 0.22;
 /// 合成画面尺寸（fake_source.py:27-29）。
-pub const CAM_W: u32 = 384;
-pub const CAM_H: u32 = 216;
+const CAM_W: u32 = 384;
+const CAM_H: u32 = 216;
 /// 引擎节拍：20Hz（蓝图 §6 阶段 2「20Hz 底盘状态」）。
-pub const TICK_MS: u64 = 50;
+const TICK_MS: u64 = 50;
 /// 雷达 10Hz（fake_source.py 注释：与常见 RPLIDAR 一致）。
-pub const SCAN_HZ: f64 = 10.0;
+const SCAN_HZ: f64 = 10.0;
 /// 相机 5Hz（旧 IMG_HZ = 5.0）。
-pub const IMAGE_HZ: f64 = 5.0;
+const IMAGE_HZ: f64 = 5.0;
 /// 占据栅格分辨率（蓝图 §4.3 序列图示例值 0.05）。
-pub const GRID_RES: f64 = 0.05;
+const GRID_RES: f64 = 0.05;
 /// 行驶墙壁安全边距（m）：车体半径 + 余量。
-pub const WALL_MARGIN_M: f64 = 0.35;
+const WALL_MARGIN_M: f64 = 0.35;
 /// 超声波近距闩值（m）：低于此值置位近距闩，需显式恢复。
-pub const US_NEAR_M: f64 = 0.35;
+const US_NEAR_M: f64 = 0.35;
 /// 自动任务（巡航/航点/导航）行驶速度（m/s）。
-pub const AUTO_SPEED_M_S: f64 = 0.30;
+const AUTO_SPEED_M_S: f64 = 0.30;
 
 // ---------------------------------------------------------------------------
 // PNG 编码（fake_source.py::png_bytes 的移植；zlib 用 flate2）
@@ -186,21 +187,7 @@ fn camera_rows(width: u32, height: u32, phase: f64) -> Vec<Vec<u8>> {
 // 占据栅格（旧实现从 /map 取；Fake 模式按假房间合成一张静态栅格）
 // ---------------------------------------------------------------------------
 
-/// 静态栅格快照（含一次性 zlib+base64 编码结果，地图页 1Hz 推送直接引用）。
-pub struct GridPub {
-    pub seq: u64,
-    pub w: usize,
-    pub h: usize,
-    pub res: f64,
-    pub ox: f64,
-    pub oy: f64,
-    /// zlib 压缩 + base64（浏览器 DecompressionStream('deflate') 原生解压，
-    /// 与旧 _map_frame_json 同一套编码，web_debug.py:2903-2924）。
-    pub data_b64: Arc<str>,
-    pub grid_t_unix: f64,
-}
-
-fn build_grid() -> (String, GridPub) {
+fn build_grid() -> (String, GridSnapshot) {
     let w = (ROOM_W_M / GRID_RES).round() as usize;
     let h = (ROOM_H_M / GRID_RES).round() as usize;
     let half_w = ROOM_W_M / 2.0;
@@ -234,7 +221,7 @@ fn build_grid() -> (String, GridPub) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let pub_grid = GridPub {
+    let pub_grid = GridSnapshot {
         seq: 1, // 静态地图（AMCL 场景下栅格 seq 不再变，位姿走独立 5Hz 帧）
         w,
         h,
@@ -245,63 +232,6 @@ fn build_grid() -> (String, GridPub) {
         grid_t_unix,
     };
     (map_id, pub_grid)
-}
-
-// ---------------------------------------------------------------------------
-// 媒体快照中心（/ws/video 的数据源，与状态快照分离）
-// ---------------------------------------------------------------------------
-
-pub struct Media {
-    pub image_b64: Arc<str>,
-    pub image_w: u32,
-    pub image_h: u32,
-    pub image_seq: u64,
-    pub image_mime: &'static str,
-    pub image_fps: f64,
-    /// 雷达实测频率（Hz）。Fake 引擎写常量 SCAN_HZ（fake.rs:637 的常量位）；
-    /// ros 模式由桥接层按 2s 窗口实测写入（契约 frameMap /scan 行修订点），
-    /// ws_video.rs 的 scan 帧读这里，不再读常量。
-    pub scan_hz: f64,
-    pub scan: Arc<Vec<(f64, f64)>>,
-    pub scan_valid: usize,
-    pub scan_seq: u64,
-    pub grid: Arc<GridPub>,
-    /// 仿真车位姿 (x, y, th)，房间坐标系（与栅格/点云同系）。
-    pub pose: (f64, f64, f64),
-    /// 最近一次位姿更新的单调毫秒。
-    pub pose_mono_ms: u64,
-}
-
-static MEDIA: OnceLock<RwLock<Media>> = OnceLock::new();
-
-/// 媒体快照中心（/ws/video 数据源）。
-pub fn media_slot() -> &'static RwLock<Media> {
-    MEDIA.get_or_init(|| {
-        RwLock::new(Media {
-            image_b64: Arc::from(""),
-            image_w: 0,
-            image_h: 0,
-            image_seq: 0,
-            image_mime: "image/png",
-            image_fps: 0.0,
-            scan_hz: 0.0,
-            scan: Arc::new(Vec::new()),
-            scan_valid: 0,
-            scan_seq: 0,
-            grid: Arc::new(GridPub {
-                seq: 0,
-                w: 0,
-                h: 0,
-                res: GRID_RES,
-                ox: 0.0,
-                oy: 0.0,
-                data_b64: Arc::from(""),
-                grid_t_unix: 0.0,
-            }),
-            pose: (0.0, 0.0, 0.0),
-            pose_mono_ms: 0,
-        })
-    })
 }
 
 /// 世界系射线求交：矩形房间四面墙 + 圆柱，取最近正交点
@@ -353,7 +283,7 @@ fn round3(v: f64) -> f64 {
 // FakeEngine
 // ---------------------------------------------------------------------------
 
-pub struct FakeEngine {
+struct FakeEngine {
     hub: &'static Hub,
     store: &'static StateStore,
     mode: &'static str,
@@ -377,7 +307,7 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
-    pub fn new(store: &'static StateStore, hub: &'static Hub, mode: &'static str) -> Self {
+    fn new(store: &'static StateStore, hub: &'static Hub, mode: &'static str) -> Self {
         let srv_epoch = store.snapshot().srv_epoch;
         let t0_ms = safety::now_ms();
         Self {
@@ -402,7 +332,7 @@ impl FakeEngine {
     }
 
     /// 主循环：20Hz。永不返回（tokio 任务）。
-    pub async fn run(mut self) {
+    async fn run(mut self) {
         let mut tick_interval = tokio::time::interval(std::time::Duration::from_millis(TICK_MS));
         tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -633,11 +563,7 @@ impl FakeEngine {
                 }
                 pts.push((round2(deg), round3(rng)));
             }
-            let mut media = media_slot().write().expect("media poisoned");
-            media.scan = Arc::new(pts);
-            media.scan_valid = valid;
-            media.scan_seq += 1;
-            media.scan_hz = SCAN_HZ;
+            media::global().publish_scan(pts, valid, SCAN_HZ);
         }
         // 相机 5Hz：每 4 拍一帧
         if self.cycle % 4 == 0 {
@@ -645,20 +571,10 @@ impl FakeEngine {
             let png = png_bytes(CAM_W, CAM_H, &rows);
             use base64::Engine as _;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
-            let mut media = media_slot().write().expect("media poisoned");
-            media.image_b64 = Arc::from(b64.as_str());
-            media.image_w = CAM_W;
-            media.image_h = CAM_H;
-            media.image_seq += 1;
-            media.image_mime = "image/png";
-            media.image_fps = IMAGE_HZ;
+            media::global().publish_image(&b64, CAM_W, CAM_H, "image/png", IMAGE_HZ);
         }
         // 位姿 20Hz 内部更新（ws_video 按 5Hz 推帧）
-        {
-            let mut media = media_slot().write().expect("media poisoned");
-            media.pose = self.pose;
-            media.pose_mono_ms = now;
-        }
+        media::global().publish_pose(self.pose, || now);
     }
 
     /// 构建并写入状态快照（20Hz）。
@@ -790,7 +706,7 @@ impl FakeEngine {
         }
 
         let (scan_valid, scan_frames, image_fps) = {
-            let media = media_slot().read().expect("media poisoned");
+            let media = media::global().snapshot();
             (media.scan_valid, media.scan_seq, media.image_fps)
         };
 
@@ -901,75 +817,8 @@ fn wrap_pi(a: f64) -> f64 {
     a
 }
 
-/// 四驱反解轮组速度（chassis.py::true_wheel_speed / wheel_view 的移植；
-/// 车轮速度是推算值，不是实测值）。ros 模式的底盘卡片复用同一实现
-/// （chassis.py:125-140 同源），故 pub(crate)。
-pub(crate) fn wheel_view(vx_m_s: f64, wz_rad_s: f64) -> Value {
-    const HALF_WHEEL_SPACING_M: f64 = 0.230;
-    const HALF_AXLE_SPACING_M: f64 = 0.200;
-    const WHEEL_DIAMETER_M: f64 = 0.152;
-    const TURN_LEVER_M: f64 = HALF_WHEEL_SPACING_M + HALF_AXLE_SPACING_M;
-    const WHEEL_CIRCUMFERENCE_M: f64 = PI * WHEEL_DIAMETER_M;
-    let lever = wz_rad_s * TURN_LEVER_M;
-    let left = vx_m_s - lever;
-    let right = vx_m_s + lever;
-    let rpm = |v: f64| {
-        if WHEEL_CIRCUMFERENCE_M <= 0.0 {
-            0.0
-        } else {
-            v / WHEEL_CIRCUMFERENCE_M * 60.0
-        }
-    };
-    json!({
-        "left_m_s": round4(left),
-        "right_m_s": round4(right),
-        "left_rpm": (rpm(left) * 10.0).round() / 10.0,
-        "right_rpm": (rpm(right) * 10.0).round() / 10.0,
-        "per_wheel": false,
-        "estimated": true,
-        "turn_lever_m": TURN_LEVER_M,
-        "wheel_diameter_m": WHEEL_DIAMETER_M,
-        "half_wheel_spacing_m": HALF_WHEEL_SPACING_M,
-        "half_axle_spacing_m": HALF_AXLE_SPACING_M,
-        "note": "车轮速度由车体速度反解，参数未现场标定",
-    })
-}
-
-/// 开机静止倒计时（console_views.py::boot_view 的移植）：
-/// 标记文件是墙上时钟秒（浮点）；文件不存在/读不出/已超时 → 已结束。
-/// ros 模式的状态装配复用同一实现，故 pub(crate)。
-pub(crate) fn boot_view(marker: &std::path::Path) -> BootView {
-    let mut view = BootView {
-        initializing: false,
-        remain_s: 0.0,
-        hold_s: crate::state::BOOT_HOLD_S,
-    };
-    let Ok(text) = std::fs::read_to_string(marker) else {
-        return view;
-    };
-    let Ok(boot_epoch) = text.trim().parse::<f64>() else {
-        return view;
-    };
-    let wall_now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
-    let elapsed = wall_now - boot_epoch;
-    if elapsed < 0.0 {
-        // 时钟对不上（上次开机留下的）：当成已结束，不显示负数
-        return view;
-    }
-    let remain = crate::state::BOOT_HOLD_S - elapsed;
-    if remain <= 0.0 {
-        return view;
-    }
-    view.initializing = true;
-    view.remain_s = (remain * 10.0).round() / 10.0;
-    view
-}
-
 /// `--fake` 时启动 FakeEngine：建栅格、登记地图标识、spawn 20Hz 任务。
-pub async fn maybe_start(cfg: &Arc<Config>) {
+pub(super) async fn maybe_start(cfg: &Arc<Config>) {
     if !cfg.fake {
         crate::log_info!("ros 模式：ROS 2 Bridge 为预留接口层，暂无数据源（蓝图 §3）");
         return;
@@ -977,10 +826,7 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
     let store = crate::state::global();
     let hub = safety::global();
     let (map_id, grid) = build_grid();
-    {
-        let mut media = media_slot().write().expect("media poisoned");
-        media.grid = Arc::new(grid);
-    }
+    media::global().publish_grid(grid);
     hub.control.lock().expect("control poisoned").current_map_id = Some(map_id);
     let engine = FakeEngine::new(store, hub, "fake");
     tokio::spawn(engine.run());

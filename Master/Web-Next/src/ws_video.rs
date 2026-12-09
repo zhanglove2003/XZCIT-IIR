@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::fake;
+use crate::media::{self, MediaSnapshot};
 use crate::safety;
 
 /// 状态轮询周期（ms）：与旧实现一致的主循环节拍。
@@ -150,7 +150,7 @@ fn build_frames(
     next_img: &mut u64,
 ) -> Vec<String> {
     let hub = safety::global();
-    let media = fake::media_slot().read().expect("media poisoned");
+    let media = media::global().snapshot();
     let mut out = Vec::with_capacity(4);
 
     // Always stream 5 Hz JPEG preview when live control is open; Web UI hides #cam once WHEP connects.
@@ -184,7 +184,7 @@ fn build_frames(
             json!({
                 "t": "scan",
                 "p": pts,
-                "hz": media_scan_hz(&media),
+                "hz": media.scan_hz,
                 "n": media.scan_valid,
                 "all": media.scan.len(),
             })
@@ -236,14 +236,7 @@ fn build_frames(
     out
 }
 
-fn media_scan_hz(media: &fake::Media) -> f64 {
-    // 契约 frameMap /scan 行修订点：读 media.scan_hz 实测值——Fake 引擎写
-    // 常量 SCAN_HZ（声明 fake.rs:49、写入位 fake.rs:629，行为不变）；ros
-    // 模式由桥接层按 2s 窗口实测写入，不再恒报 10.0 假值。
-    media.scan_hz
-}
-
-fn pose_value(media: &fake::Media) -> serde_json::Value {
+fn pose_value(media: &MediaSnapshot) -> serde_json::Value {
     let (x, y, th) = media.pose;
     json!({
         "x": (x * 1000.0).round() / 1000.0,
@@ -252,7 +245,7 @@ fn pose_value(media: &fake::Media) -> serde_json::Value {
     })
 }
 
-fn pose_age_value(media: &fake::Media, now: u64) -> serde_json::Value {
+fn pose_age_value(media: &MediaSnapshot, now: u64) -> serde_json::Value {
     if media.pose_mono_ms == 0 {
         return serde_json::Value::Null;
     }

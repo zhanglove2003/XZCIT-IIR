@@ -1,4 +1,5 @@
 use super::*;
+use crate::media;
 use serde_json::json;
 
 /// 测试共享进程级静态（OnceLock 全局 + 命令队列 + 媒体槽），必须串行。
@@ -108,7 +109,7 @@ fn test_media_frames_last_wins() {
         json!({ "p": [[0.0, 1.5], [90.0, 0.0], [180.0, 2.25]], "n": 2, "all": 3 })
     )));
     {
-        let media = fake::media_slot().read().unwrap();
+        let media = media::global().snapshot();
         assert_eq!(media.scan_seq, 1);
         assert_eq!(media.scan_valid, 2);
         assert_eq!(media.scan.len(), 3);
@@ -119,7 +120,7 @@ fn test_media_frames_last_wins() {
         json!({ "pose": { "x": 1.234, "y": -0.5, "th": std::f64::consts::FRAC_PI_2 } })
     )));
     {
-        let media = fake::media_slot().read().unwrap();
+        let media = media::global().snapshot();
         assert_eq!(media.pose, (1.234, -0.5, std::f64::consts::FRAC_PI_2));
         // now_ms() 在进程头几毫秒就是合法的 0，只判「不超过当前时刻」。
         assert!(media.pose_mono_ms <= safety::now_ms());
@@ -129,7 +130,7 @@ fn test_media_frames_last_wins() {
         json!({ "d": "aGVsbG8=", "w": 384, "h": 216, "mime": "image/jpeg" })
     )));
     {
-        let media = fake::media_slot().read().unwrap();
+        let media = media::global().snapshot();
         assert_eq!(media.image_seq, 1);
         assert_eq!(media.image_w, 384);
         assert_eq!(media.image_mime, "image/jpeg");
@@ -160,10 +161,22 @@ fn test_map_applier_decodes_and_binds_map_id() {
         let ctl = hub.control.lock().unwrap();
         assert_eq!(ctl.current_map_id.as_deref(), Some(expect_id.as_str()));
     }
-    let media = fake::media_slot().read().unwrap();
+    let media = media::global().snapshot();
     assert_eq!(media.grid.seq, 5);
     assert_eq!(media.grid.w, 3);
     assert_eq!(media.grid.data_b64.as_ref(), d);
+
+    // The bridge may restart with a lower sequence and omit the resolution.
+    assert!(apply_frame(&frame(
+        "map",
+        json!({ "seq": 1, "w": 1, "h": 3, "d": d })
+    )));
+    let after_restart = media::global().snapshot();
+    assert_eq!(after_restart.grid.seq, 6);
+    assert_eq!((after_restart.grid.w, after_restart.grid.h), (1, 3));
+    assert_eq!(after_restart.grid.res, 0.05);
+    assert_eq!(media.grid.seq, 5);
+    assert_eq!((media.grid.w, media.grid.h), (3, 1));
 }
 
 #[test]

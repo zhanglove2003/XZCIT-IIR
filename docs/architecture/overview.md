@@ -45,7 +45,7 @@ flowchart LR
 | 串口命令仲裁、里程计、导航和电量 | `c50c_uart3` 持有会话与命令来路，`c50c_odom` 提供里程计模型，Nav2/EKF 提供导航定位，`nav_relay.py` 发布导航心跳 | Gateway 与 Web Bridge 是订阅者。OTA 只消费 Gateway 的新鲜度和版本快照。 |
 | 巡检记录与文件 | Gateway `history.py` 管理 JSONL 与有界内存集合，抓拍后端和视觉服务写媒体 | 浏览器和 Android 通过接口读取。 |
 | OTA 应用任务与已激活版本 | OTA `main.py` 的 `OtaState` 管理进程内作业，`backends.py` 管理主机和模型的版本目录、`current`/`previous` 链接与回滚 | Web 和 Android 显示远端进度，Android `OtaCoordinator` 另持有手机中转任务。 |
-| Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。真实和 fake 模式共用媒体状态，目前归在 `fake.rs`。浏览器 `store.js` 持显示层快照，`ws.js` 持媒体连接与重试，`app-status.js` 持相机预览、状态展示和日志筛选。遥控与地图各自持有按键、心跳和地图显示缓存。 |
+| Web 原始观测、命令与公共状态 | `ros/model.rs` 持原始观测，`ros/queue.rs` 持命令、意图与确认，`state.rs` 持公共状态快照，`safety.rs` 持 Web 控制授权和 WS 日志 | `ros/status.rs` 或模拟器产出公共视图。`media.rs` 接收两种模式发布的图像、扫描、栅格和位姿，读方获取独立快照。浏览器 `store.js` 持显示层快照，`ws.js` 持媒体连接与重试，`app-status.js` 持相机预览、状态展示和日志筛选。遥控与地图各自持有按键、心跳和地图显示缓存。 |
 | 现场运行配置和用户设置 | systemd 读取 `wp5.env`；`prefs.rs` 写入 `robot_prefs.json`，`netcfg.rs` 协调 Web 设置与 Caddy 环境 | 相机桥与 BLE 通过 `iir_common/robot_preferences.py` 从磁盘读取偏好。`ensure-site-env.sh` 补齐特定现场变量。浏览器主题与展示偏好在本机存储。 |
 | 配网状态和移动端凭据 | BLE `Provisioner` 管理配网结果，`wifi.py` 解释 BLE 的 nmcli 配置，NetworkManager 持网络连接，Android `SecureStore` 持加密主机凭据 | Android Home、Settings、Control 的 ViewModel 持页面状态。 |
 | 鉴权和可观测性 | `iir_common/auth.py` 读取管理员令牌并校验 Bearer，`http_auth.py` 将失败映射为 HTTP 401。Web-Next 自行实现 HTTP、WS 与桥接授权。Rust `logging.rs` 与 Python `logging` 输出到服务日志 | 令牌格式、网络部署边界和真实调用方见 `deploy/ENV_SCHEMA.md`、`deploy/Caddyfile` 及邻近契约测试。 |

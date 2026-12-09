@@ -1,4 +1,5 @@
 use super::*;
+use crate::media;
 
 /// 目标被 Nav2 接受：巡逻 sending→pending（patrol.py:542-544）；锁停/
 /// 停止中的迟到/未知接受一律立即取消（patrol.py:521-541）。
@@ -140,7 +141,8 @@ pub(crate) fn set_nav_state(ctl: &mut safety::Control, status: &str, text: &str)
 /// 必须有独立 20Hz tokio 任务，否则 350ms 许可超时锁停/手动超时归零/
 /// 会话失效在实车模式全部失效——安全项不是优化项）。
 pub(crate) async fn tick_task() {
-    let mut ticker = tokio::time::interval(Duration::from_millis(crate::fake::TICK_MS));
+    const WATCHDOG_TICK: Duration = Duration::from_millis(50);
+    let mut ticker = tokio::time::interval(WATCHDOG_TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
@@ -512,9 +514,9 @@ pub fn request_nav_goal(mut x: f64, mut y: f64, mut th: Option<f64>) -> (bool, V
         return (false, nav_view_locked(&ctl));
     }
     // 与车距校验（nav_goal.py:31 的意图常量落成真校验；太近 DWB 直接
-    // 判定到达或振荡）。车位姿来自 TF pose 帧（media_slot）。
+    // 判定到达或振荡）。车位姿来自最新的 TF pose 帧。
     {
-        let media = fake::media_slot().read().expect("media poisoned");
+        let media = media::global().snapshot();
         if media.pose_mono_ms > 0 {
             let (px, py, _) = media.pose;
             let dist = ((x - px).powi(2) + (y - py).powi(2)).sqrt();

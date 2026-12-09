@@ -1,4 +1,6 @@
 use super::*;
+use crate::media;
+use crate::state::{boot_view, wheel_view};
 
 /// 持锁版导航视图（镜像 safety.rs:994-1009 nav_view_locked；ros.rs 在已
 /// 持有 control 锁的校验路径上需要带错误文案的视图，std Mutex 不可重入，
@@ -163,7 +165,7 @@ pub(crate) fn chassis_view_of(raw: &Raw, now: u64) -> ChassisView {
         }
     }
     if let (Some(vx), Some(wz)) = (view.vx_m_s, view.wz_rad_s) {
-        view.wheels = Some(fake::wheel_view(vx, wz));
+        view.wheels = Some(wheel_view(vx, wz));
     }
     view
 }
@@ -287,10 +289,7 @@ pub(crate) fn assemble_status() {
             .and_then(|s| s.get("online"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let scan_frames = {
-            let media = fake::media_slot().read().expect("media poisoned");
-            media.scan_seq
-        };
+        let scan_frames = media::global().snapshot().scan_seq;
         let nodes = NodesView {
             camera_node: if seen_recent(raw.nodes_seen.camera_node)
                 && freshness(raw.image_rate.last_frame_ms, now, IMAGE_TIMEOUT_S).0 == "fresh"
@@ -417,10 +416,10 @@ pub(crate) fn assemble_status() {
     };
 
     let media_stat = {
-        let media = fake::media_slot().read().expect("media poisoned");
+        let media = media::global().snapshot();
         (media.scan_valid, media.scan_seq)
     };
-    let boot = fake::boot_view(&marker);
+    let boot = boot_view(&marker);
     let srv_epoch = *SRV_EPOCH.get_or_init(|| store.snapshot().srv_epoch);
 
     let payload = StatusPayload {
