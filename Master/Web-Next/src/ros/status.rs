@@ -178,20 +178,9 @@ pub(crate) fn assemble_status() {
     // 控制域快照（注意：patrol_status_frame / nav_view 会再锁 control，
     // 必须先在本作用域内取完所需值再放开，std Mutex 不可重入——
     // fake.rs:696-699 同款注释）。
-    let (cruise_on, manual_dbg, marker) = {
+    let (cruise_on, manual, marker) = {
         let ctl = hub.control.lock().expect("control poisoned");
-        let manual = &ctl.manual;
-        let manual_dbg = json!({
-            "active": manual.owner.is_some(),
-            "input": manual.speed,
-            "direction": manual.direction,
-            "remaining": manual
-                .deadline_ms
-                .map(|d| ((d as f64 - now as f64) / 1000.0).max(0.0)),
-            "beats": manual.beats,
-            "stops": manual.stops,
-        });
-        (ctl.cruise_on, manual_dbg, ctl.boot_marker.clone())
+        (ctl.cruise_on, ctl.manual.view(now), ctl.boot_marker.clone())
     };
 
     // 注意：patrol_status_frame / nav_view 内部会再锁 control。
@@ -367,17 +356,13 @@ pub(crate) fn assemble_status() {
     let nav_vx = cmds.nav.vx_m_s.unwrap_or(0.0);
     let nav_wz = cmds.nav.wz_rad_s.unwrap_or(0.0);
     let nav_age = if nav_fresh { cmds.nav.age } else { None };
-    let manual_active = manual_dbg
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let patrol_fresh = patrol_frame.get("status").and_then(Value::as_str) == Some("running");
     let task_state = TaskState::decide(
         nav_fresh,
         nav_vx,
         nav_wz,
         nav_age,
-        manual_active,
+        manual.active,
         false,
         patrol_fresh,
     );
@@ -392,7 +377,7 @@ pub(crate) fn assemble_status() {
         cmd_vx: if nav_fresh { cmds.nav.vx_m_s } else { None },
         cmd_wz: if nav_fresh { cmds.nav.wz_rad_s } else { None },
         channel,
-        manual: manual_dbg,
+        manual: Some(manual),
     };
 
     let media_stat = {

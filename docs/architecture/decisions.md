@@ -251,3 +251,7 @@ R4 拒绝 Gateway、OTA、BLE 和 `iir_common` 生产模块中的顶层 `app` �
 ## 063 · 导航状态对象生成基础公开视图
 
 `NavGoal::view` 统一生成导航目标、持续时间、结果、错误、动作服务就绪状态与序号。ROS 拒绝请求时使用当前锁中的导航状态，状态帧沿用 `Hub::nav_view` 取快照。读取动作服务就绪状态沿用先锁 `control` 再锁 ROS `raw` 的顺序。周期状态帧继续叠加各运行模式的反馈和安全信息。
+
+## 064 · 手动控制诊断使用统一的类型化快照
+
+模拟与 ROS 状态均调用 `Manual::view` 生成 `task.manual`，沿用各自状态装配时采样的时钟。ROS 根据同一视图的 `active` 判断任务状态，模拟任务继续按命令来源判断。初始状态的 `manual` 和无期限模式的 `remaining` 保持为 JSON `null`，过期的 `remaining` 为零。

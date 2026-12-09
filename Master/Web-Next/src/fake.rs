@@ -602,28 +602,19 @@ impl FakeEngine {
         let us_raw = ray_hit(self.pose.0, self.pose.1, self.pose.2).min(3.99);
         let us_m = round3(us_raw);
 
-        let (locked, lock_reason, cruise_on, us_latched, licensed, manual_dbg) = {
+        let (locked, lock_reason, cruise_on, us_latched, licensed, manual) = {
             let ctl = self.hub.control.lock().expect("control poisoned");
             let licensed = match ctl.license.last_rx_ms {
                 Some(t) => now.saturating_sub(t) <= safety::LICENSE_TTL_MS,
                 None => false,
             };
-            let manual = &ctl.manual;
-            let manual_dbg = json!({
-                "active": manual.owner.is_some(),
-                "input": manual.speed,
-                "direction": manual.direction,
-                "remaining": manual.deadline_ms.map(|d| ((d as f64 - now as f64) / 1000.0).max(0.0)),
-                "beats": manual.beats,
-                "stops": manual.stops,
-            });
             (
                 ctl.locked,
                 ctl.lock_reason.clone(),
                 ctl.cruise_on,
                 ctl.us_latched,
                 licensed,
-                manual_dbg,
+                ctl.manual.view(now),
             )
         };
         // 注意：patrol_status_frame / nav_view 内部会再锁 control，
@@ -669,7 +660,7 @@ impl FakeEngine {
             cmd_vx: if nav_fresh { Some(round4(vx)) } else { None },
             cmd_wz: if nav_fresh { Some(round4(wz)) } else { None },
             channel: true,
-            manual: manual_dbg,
+            manual: Some(manual),
         };
 
         // /drive_safety 展示视图：Fake 模式下由许可+锁停+超声门直接合成。

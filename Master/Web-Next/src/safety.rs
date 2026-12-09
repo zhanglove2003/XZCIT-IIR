@@ -29,6 +29,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::Config;
+use crate::state::ManualView;
 
 // ---------------------------------------------------------------------------
 // 时间基准：进程内单调时钟（旧实现 time.monotonic 的对应物）。
@@ -192,6 +193,19 @@ impl Manual {
             steal_warned: false,
             login_takeover_at: None,
             login_takeover_session: None,
+        }
+    }
+
+    pub(crate) fn view(&self, now_ms: u64) -> ManualView {
+        ManualView {
+            active: self.owner.is_some(),
+            beats: self.beats,
+            direction: self.direction.clone(),
+            input: self.speed,
+            remaining: self
+                .deadline_ms
+                .map(|deadline| ((deadline as f64 - now_ms as f64) / 1000.0).max(0.0)),
+            stops: self.stops,
         }
     }
 }

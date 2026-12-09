@@ -754,6 +754,62 @@ fn test_assemble_status_from_raw() {
 }
 
 #[test]
+fn test_manual_task_status_preserves_the_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let initial = serde_json::to_value(StatusPayload::initial("ros", 0)).unwrap();
+    assert_eq!(initial.pointer("/task/manual"), Some(&Value::Null));
+
+    let nav_frame = frame("cmd", json!({ "which": "nav", "vx": 0.3, "wz": 0.0 }));
+    assert!(apply_frame(&nav_frame));
+    let store = crate::state::global();
+    assemble_status();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["state"], "nav");
+    assert_eq!(
+        task["manual"],
+        json!({
+            "active": false, "input": 0.0, "direction": "forward",
+            "remaining": null, "beats": 0, "stops": 0
+        })
+    );
+
+    let hub = safety::global();
+    let deadline = safety::now_ms() + 10_123;
+    {
+        let mut ctl = hub.control.lock().unwrap();
+        let manual = &mut ctl.manual;
+        manual.owner = Some(42);
+        manual.speed = 0.25;
+        manual.direction = "left".to_string();
+        manual.deadline_ms = Some(deadline);
+        manual.beats = 5;
+        manual.stops = 2;
+    }
+    assert!(apply_frame(&nav_frame));
+    let before = safety::now_ms();
+    assemble_status();
+    let after = safety::now_ms();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["state"], "manual");
+    let remaining = task["manual"]["remaining"].as_f64().unwrap();
+    let remaining_at = |now| deadline.saturating_sub(now) as f64 / 1_000.0;
+    assert!((remaining_at(after)..=remaining_at(before)).contains(&remaining));
+    assert_eq!(
+        task["manual"],
+        json!({
+            "active": true, "input": 0.25, "direction": "left",
+            "remaining": remaining, "beats": 5, "stops": 2
+        })
+    );
+
+    hub.control.lock().unwrap().manual.deadline_ms = Some(0);
+    assemble_status();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["manual"]["remaining"], 0.0);
+}
+
+#[test]
 fn test_battery_display_filter_monotonic_discharge() {
     let mut f = BatteryDisplayFilter::default();
     // Start at 23.16 V -> 23.2 V (90% on [20.5, 23.5]).

@@ -164,6 +164,17 @@ impl TaskState {
     }
 }
 
+/// 状态帧里的手动控制诊断。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualView {
+    pub active: bool,
+    pub beats: u64,
+    pub direction: String,
+    pub input: f64,
+    pub remaining: Option<f64>,
+    pub stops: u64,
+}
+
 /// 状态帧里的任务卡片（`view['task'] = _task_view(...)`，web_debug.py:2076-2104）。
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskView {
@@ -178,7 +189,7 @@ pub struct TaskView {
     /// 命令通道是否就绪：底盘状态帧新鲜，或安全心跳在线。
     pub channel: bool,
     /// 手动控制诊断（manual_forward.snapshot* 字段）。
-    pub manual: serde_json::Value,
+    pub manual: Option<ManualView>,
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +496,7 @@ impl StatusPayload {
                 cmd_vx: None,
                 cmd_wz: None,
                 channel: false,
-                manual: serde_json::Value::Null,
+                manual: None,
             },
             battery: BatteryView::no_data(),
             cruise: CruiseView {
