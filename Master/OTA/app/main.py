@@ -19,6 +19,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
@@ -140,19 +141,17 @@ def create_app(settings: Settings | None = None, *,
             raise HTTPException(status_code=400, detail='package must be a .tar.gz')
         package_id = uuid.uuid4().hex[:16]
         archive = settings.package_dir / f'{package_id}.tar.gz'
-        with archive.open('wb') as stream:
-            shutil.copyfileobj(file.file, stream)
         work = settings.work_dir / package_id
         state.busy = True
         try:
-            loaded = await run_in_threadpool(load_package, archive, work)
+            loaded = await run_in_threadpool(_store_and_load_package, file.file, archive, work)
+            if state.upload is not None:
+                remove_tree(state.upload.package.package_dir)
+            state.upload = VerifiedUpload(package_id, loaded)
         except PackageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             state.busy = False
-        if state.upload is not None:
-            remove_tree(state.upload.package.package_dir)
-        state.upload = VerifiedUpload(package_id, loaded)
         artifacts = {
             name: {'path': str(path), 'version': loaded.manifest.artifacts[name].version}
             for name, path in loaded.artifact_paths.items()
@@ -308,6 +307,12 @@ def create_app(settings: Settings | None = None, *,
         await manager.serve(websocket, snapshot)
 
     return app
+
+
+def _store_and_load_package(source: BinaryIO, archive: Path, work: Path) -> LoadedPackage:
+    with archive.open('wb') as stream:
+        shutil.copyfileobj(source, stream)
+    return load_package(archive, work)
 
 
 def _require_success(result: dict, job: dict, code: str) -> None:

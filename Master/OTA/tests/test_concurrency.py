@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
+import pytest
+
 import OTA.app.main as ota_main
 from .test_api import _package_bytes
 from .test_security_flow import Backend, HEADERS, client_for, safe_inputs
@@ -71,30 +73,71 @@ def test_only_verified_upload_replaces_the_active_package(tmp_path):
         assert backend.calls == ['flash', 'flash']
 
 
-def test_upload_precheck_blocks_other_mutations(tmp_path, monkeypatch):
+def test_archive_write_failure_releases_upload_and_keeps_active_package(tmp_path, monkeypatch):
+    data = _package_bytes(tmp_path)
+    with client_for(tmp_path) as client:
+        initial = client.post('/api/ota/upload', headers=HEADERS,
+                              files={'file': ('initial.tar.gz', data)})
+        assert initial.status_code == 200, initial.text
+
+        def fail_copy(_source, _target):
+            raise OSError('archive write failed')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ota_main.shutil, 'copyfileobj', fail_copy)
+            with pytest.raises(OSError, match='archive write failed'):
+                client.post('/api/ota/upload', headers=HEADERS,
+                            files={'file': ('failed.tar.gz', data)})
+
+        status = client.get('/api/ota/status', headers=HEADERS)
+        assert status.status_code == 200, status.text
+        assert status.json()['busy'] is False
+        applied = client.post('/api/ota/apply', headers=HEADERS,
+                              json={'package_id': initial.json()['package_id'], 'scope': 'firmware'})
+        assert applied.status_code == 200, applied.text
+
+
+@pytest.mark.parametrize('paused_phase', ['archive copy', 'package verification'])
+def test_upload_precheck_blocks_other_mutations(tmp_path, monkeypatch, paused_phase):
     entered = Event()
     release = Event()
-    original_load = ota_main.load_package
     data = _package_bytes(tmp_path)
     backend = Backend()
 
-    with client_for(tmp_path, flasher=backend) as client:
+    with client_for(tmp_path, flasher=backend, host_updater=backend, model_updater=backend) as client:
         initial = client.post('/api/ota/upload', headers=HEADERS,
                               files={'file': ('initial.tar.gz', data)})
         assert initial.status_code == 200
         package_id = initial.json()['package_id']
 
-        def blocked_load(archive, work):
-            entered.set()
-            assert release.wait(5), 'upload was not released'
-            return original_load(archive, work)
+        if paused_phase == 'archive copy':
+            original_copy = ota_main.shutil.copyfileobj
 
-        monkeypatch.setattr(ota_main, 'load_package', blocked_load)
-        with ThreadPoolExecutor(max_workers=1) as executor:
+            def blocked_copy(source, target, *args, **kwargs):
+                name = getattr(target, 'name', None)
+                if isinstance(name, str) and Path(name).parent == tmp_path / 'packages':
+                    entered.set()
+                    assert release.wait(10), 'archive copy was not released'
+                return original_copy(source, target, *args, **kwargs)
+
+            monkeypatch.setattr(ota_main.shutil, 'copyfileobj', blocked_copy)
+        else:
+            original_load = ota_main.load_package
+
+            def blocked_load(archive, work):
+                entered.set()
+                assert release.wait(10), 'package verification was not released'
+                return original_load(archive, work)
+
+            monkeypatch.setattr(ota_main, 'load_package', blocked_load)
+        with ThreadPoolExecutor(max_workers=2) as executor:
             pending = executor.submit(client.post, '/api/ota/upload', headers=HEADERS,
                                       files={'file': ('pending.tar.gz', data)})
             try:
-                assert entered.wait(5), 'upload did not enter package precheck'
+                assert entered.wait(5), f'upload did not enter {paused_phase}'
+                status = executor.submit(client.get, '/api/ota/status', headers=HEADERS).result(timeout=3)
+                assert status.status_code == 200, status.text
+                assert status.json()['busy'] is True
                 other_upload = client.post('/api/ota/upload', headers=HEADERS,
                                            files={'file': ('other.tar.gz', data)})
                 apply = client.post('/api/ota/apply', headers=HEADERS,
