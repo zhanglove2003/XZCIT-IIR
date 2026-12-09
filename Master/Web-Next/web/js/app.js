@@ -13,7 +13,7 @@
  *   C50C.App.Teleop  = app-teleop.js  （遥控与接管）
  *   C50C.App.NavMap  = app-nav-map.js （导航/地图控制）
  *   C50C.App.Audio   = app-audio.js   （音频/对讲）
- *   C50C.App.Status  = app-status.js  （系统状态渲染）
+ *   C50C.App.Status / App.Camera = app-status.js  （系统状态与相机渲染）
  * 本文件只保留 shell 职责：C50C.App.util（跨域工具）+ 鉴权 + 路由 + 启动。
  * ===================================================================== */
 (function () {
@@ -558,8 +558,9 @@
     A.NavMap.bind();
     A.Audio.bindDevices();
     A.Status.bind();
+    A.Camera.bind();
 
-    Scheduler.frame(A.Status.camFrame);
+    Scheduler.frame(A.Camera.frame);
     Scheduler.frame(C.Radar.create($('radar'), ['control'], renderedScheme).frame);
     Scheduler.frame(A.Status.watchPose);
     Scheduler.frame(A.NavMap.watchMap);
@@ -572,7 +573,7 @@
     Scheduler.task(F.CONN, A.Status.renderConn);
     Scheduler.task(F.ROUTE, A.Status.renderRoute);
     Scheduler.task(F.LOGS, A.Status.renderLogs);
-    Scheduler.task(F.IMG, A.Status.onImgFrame);
+    Scheduler.task(F.IMG, A.Camera.receive);
 
     Store.on('toast', function (d) { toast(d.message, d.kind); });
     Store.on('manual_started', function () { toast('手动控制已接管', 'ok'); });

@@ -12,7 +12,8 @@
   var Store = C.Store;
   var F = Store.FLAGS;
   var ui = Store.state.ui;
-  var state = A.state = A.state || {};
+  var mapStaleWas = null;
+  var mapAgeShown = -1;
 
   function $(id) { return A.util.$(id); }
   function T(el, text) { return A.util.T(el, text); }
@@ -40,15 +41,15 @@
     var stale = age !== null && age * 1000 > Store.MAP_STALE_MS;
     var el = $('map-age');
     if (!el) return;
-    if (stale !== state.mapStaleWas) {
-      state.mapStaleWas = stale;
+    if (stale !== mapStaleWas) {
+      mapStaleWas = stale;
       el.hidden = !stale;
-      if (!stale) state.mapAgeShown = -1;
+      if (!stale) mapAgeShown = -1;
     }
     if (!stale) return;
     var sec = Math.round(age);
-    if (sec === state.mapAgeShown) return;
-    state.mapAgeShown = sec;
+    if (sec === mapAgeShown) return;
+    mapAgeShown = sec;
     // Static map /map publishes once via transient_local QoS; label it clearly as loaded age.
     // 静态底图由 map_server 持久化单次发布，提示为静态栅格已加载时长而非错误断流。
     T(el, '静态底图已就绪（' + sec + ' 秒前加载）');

@@ -115,18 +115,6 @@
 
   /* ================= 装载与绑定 ================= */
 
-  /** Populate the settings controls from the current preference snapshot.
-   *  用当前偏好快照填充设置控件。 */
-  function applyCamRotation(deg) {
-    var d = Number(deg);
-    if (d !== 0 && d !== 90 && d !== 180 && d !== 270) d = 0;
-    if (A.state) {
-      A.state.camRotationDeg = d;
-      A.state.camDirty = true;
-    }
-    try { localStorage.setItem('iir_cam_rot', String(d)); } catch (e) { /* ignore */ }
-  }
-
   function load() {
     if (!Store.getToken()) return;
     api('GET', '/api/settings/prefs')
@@ -138,7 +126,7 @@
         var forceEl = $('set-force-https');
         if (steerEl) steerEl.checked = !!p.manual_steer_invert;
         if (camEl) camEl.value = String(p.camera_rotation_deg);
-        if (p.camera_rotation_deg !== undefined) applyCamRotation(p.camera_rotation_deg);
+        if (p.camera_rotation_deg !== undefined) A.Camera.setRotation(p.camera_rotation_deg);
         if (portEl) portEl.value = p.web_port;
         if (forceEl) forceEl.checked = !!p.force_https;
       })
@@ -165,7 +153,7 @@
     if (camEl) {
       camEl.addEventListener('change', function () {
         var deg = Number(camEl.value);
-        applyCamRotation(deg);
+        A.Camera.setRotation(deg);
         savePrefs({ camera_rotation_deg: deg });
       });
     }

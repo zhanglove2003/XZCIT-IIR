@@ -1,7 +1,7 @@
 /* =====================================================================
- * app-teleop.js — 遥控与接管域：WASD/方向键、三档、急停、心跳、相机辅助线
- * Teleop domain: WASD/arrow keys, gears, e-stop, heartbeat, camera guides.
- * 零构建原生 IIFE：注册到 window.C50C.App.Teleop；并初始化共享 App.state。
+ * app-teleop.js — 遥控与接管域：WASD/方向键、三档、急停、心跳
+ * Teleop domain: WASD/arrow keys, gears, e-stop and heartbeat.
+ * 零构建原生 IIFE：注册到 window.C50C.App.Teleop。
  * ===================================================================== */
 (function () {
   'use strict';
@@ -10,20 +10,8 @@
   var Store = C.Store;
   var ui = Store.state.ui;
 
-  /* Shared mutable domain state (initialized once here; other domain files load after). */
-  A.state = A.state || {
-    pressed: [],
-    hbTimer: 0,
-    camImg: (function () { var im = new Image(); im.onload = function () { A.state.camDirty = true; }; return im; })(),
-    camDirty: false,
-    camRotationDeg: (function () { try { return Number(localStorage.getItem('iir_cam_rot')) || 0; } catch (e) { return 0; } })(),
-    mapStaleWas: null,
-    mapAgeShown: -1,
-    logFilter: { time: 'all', type: '', dir: '', q: '' },
-    logErr: '',
-    poseWasUsable: null,
-  };
-  var state = A.state;
+  var pressed = [];
+  var hbTimer = 0;
 
   function $(id) { return A.util.$(id); }
   function T(el, text) { return A.util.T(el, text); }
@@ -65,7 +53,7 @@
       gears[i].classList.toggle('active', Math.abs(gv - v) < 1e-9);
     }
     if (!(v > 0)) releaseAll();
-    else if (state.pressed.length) syncManual();
+    else if (pressed.length) syncManual();
     syncPadHint();
   }
 
@@ -74,7 +62,7 @@
       requireAuth('手动控制');
       return;
     }
-    if (DIR_BTN[id].disabled || state.pressed.indexOf(id) >= 0) return;
+    if (DIR_BTN[id].disabled || pressed.indexOf(id) >= 0) return;
     if (isManualLocked()) {
       toast('请先点击「恢复」解除锁停', 'bad');
       return;
@@ -83,21 +71,21 @@
       toast('当前为空档，请先挂入巡航档或运动档', 'bad');
       return;
     }
-    state.pressed.push(id);
+    pressed.push(id);
     DIR_BTN[id].classList.add('pressed');
     syncManual();
   }
 
   function release(id) {
-    var i = state.pressed.indexOf(id);
+    var i = pressed.indexOf(id);
     if (i < 0) return;
-    state.pressed.splice(i, 1);
+    pressed.splice(i, 1);
     DIR_BTN[id].classList.remove('pressed');
     syncManual();
   }
 
   function releaseAll() {
-    while (state.pressed.length) release(state.pressed[state.pressed.length - 1]);
+    while (pressed.length) release(pressed[pressed.length - 1]);
   }
 
   /** Trigger emergency stop unconditionally even when unauthenticated (safety fallback).
@@ -113,15 +101,15 @@
   /** 按键集合变化 → manual_start / 心跳 / stop（蓝图 §4.3(1) 手动协议） */
   function syncManual() {
     if (!ui.authed) return;
-    if (!state.pressed.length) {
-      if (state.hbTimer) { clearInterval(state.hbTimer); state.hbTimer = 0; }
+    if (!pressed.length) {
+      if (hbTimer) { clearInterval(hbTimer); hbTimer = 0; }
       C.WS.send({ t: 'manual_stop' });
       return;
     }
-    var dir = DIR_NAME[state.pressed[state.pressed.length - 1]];
+    var dir = DIR_NAME[pressed[pressed.length - 1]];
     // 持续模式即唯一驱动方式（定时/巡航 UI 已裁撤）；hold 不得携带 duration（带值即被拒）
     C.WS.send({ t: 'manual_start', id: 1, speed: ui.gear, mode: 'hold', direction: dir });
-    if (!state.hbTimer) state.hbTimer = setInterval(function () { C.WS.send({ t: 'manual_heartbeat' }); }, 150);
+    if (!hbTimer) hbTimer = setInterval(function () { C.WS.send({ t: 'manual_heartbeat' }); }, 150);
   }
 
   function bindManual() {
@@ -189,21 +177,6 @@
       });
     }
     syncPadHint();
-
-    // 定时/巡航控件已裁撤：手动驾驶 = 方向键 + 三档 + 急停
-
-    $('btn-snap').addEventListener('click', function () {
-      var cv = $('cam');
-      if (!state.camImg.src || !state.camImg.complete || !state.camImg.naturalWidth) { toast('暂无相机帧', 'bad'); return; }
-      cv.toBlob(function (blob) {
-        if (!blob) { toast('截图失败', 'bad'); return; }
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'c50c-' + Date.now() + '.png';
-        a.click();
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-      }, 'image/png');
-    });
   }
 
   A.Teleop = {

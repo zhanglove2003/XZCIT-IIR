@@ -1,16 +1,14 @@
 /* =====================================================================
  * app-status.js — 系统状态域：日志页、相机帧、概览/连接/控制/位姿/路线渲染
  * Status domain: logs page, camera frames, overview/conn/ctrl/pose/route renderers.
- * 零构建原生 IIFE：注册到 window.C50C.App.Status，由 app.js 启动时注册脏位渲染。
+ * 零构建原生 IIFE：提供 App.Status 与 App.Camera，由 app.js 注册渲染任务。
  * ===================================================================== */
 (function () {
   'use strict';
   var C = window.C50C = window.C50C || {};
   var A = C.App = C.App || {};
   var Store = C.Store;
-  var F = Store.FLAGS;
   var ui = Store.state.ui;
-  var state = A.state = A.state || {};
 
   function $(id) { return A.util.$(id); }
   function T(el, text) { return A.util.T(el, text); }
@@ -29,7 +27,8 @@
 
   // 筛选状态：时间 / 类型 / 方向 / 关键字。服务端环形缓冲 ≤50 条（<500），
   // 全部在前端即时过滤渲染——无分页、无加载动画。
-  var logFilter = state.logFilter = state.logFilter || { time: 'all', type: '', dir: '', q: '' };
+  var logFilter = { time: 'all', type: '', dir: '', q: '' };
+  var logErr = '';
   // 日志抓取：失败不再静默吞掉——页顶挂一行错误 + 「重试」，成功自动撤掉。
   // 失败时不覆盖上一次的数据，避免界面闪空。
   function fetchLogs() {
@@ -47,12 +46,12 @@
         return r.json();
       })
       .then(function (d) {
-        state.logErr = '';
+        logErr = '';
         Store.applyLogs(d);
         renderLogErr();
       })
       .catch(function (e) {
-        state.logErr = '控制帧读取失败（' + (e && e.message ? e.message : '网络不可达') + '）';
+        logErr = '控制帧读取失败（' + (e && e.message ? e.message : '网络不可达') + '）';
         renderLogErr();
       })
       .then(done, done);
@@ -61,10 +60,10 @@
   function renderLogErr() {
     var box = $('log-err');
     if (!box) return;
-    if (!state.logErr) { box.hidden = true; box.innerHTML = ''; return; }
+    if (!logErr) { box.hidden = true; box.innerHTML = ''; return; }
     box.hidden = false;
     box.innerHTML = '<div class="err-row"><span></span><button class="btn ghost" type="button">重试</button></div>';
-    box.firstChild.firstChild.textContent = state.logErr;
+    box.firstChild.firstChild.textContent = logErr;
     box.querySelector('button').addEventListener('click', fetchLogs);
   }
 
@@ -197,18 +196,50 @@
 
   /* ================= 相机 ================= */
 
+  var ROTATION_KEY = 'iir_cam_rot';
+  var camRotationDeg = 0;
+  try { camRotationDeg = Number(localStorage.getItem(ROTATION_KEY)) || 0; } catch (e) { /* ignore */ }
+  var camImg;
+  var camDirty = false;
+
+  function bindCamera() {
+    camImg = new Image();
+    camImg.onload = function () { camDirty = true; };
+    $('btn-snap').addEventListener('click', captureSnapshot);
+  }
+
+  function setCameraRotation(value) {
+    var deg = Number(value);
+    if (deg !== 0 && deg !== 90 && deg !== 180 && deg !== 270) deg = 0;
+    camRotationDeg = deg;
+    camDirty = true;
+    try { localStorage.setItem(ROTATION_KEY, String(deg)); } catch (e) { /* ignore */ }
+  }
+
+  function captureSnapshot() {
+    if (!camImg.src || !camImg.complete || !camImg.naturalWidth) { toast('暂无相机帧', 'bad'); return; }
+    $('cam').toBlob(function (blob) {
+      if (!blob) { toast('截图失败', 'bad'); return; }
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'c50c-' + Date.now() + '.png';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    }, 'image/png');
+  }
+
   function onImgFrame() {
     var img = Store.state.img;
     if (!img || !img.d) return;
-    state.camImg.src = 'data:' + (img.mime || 'image/png') + ';base64,' + img.d;
+    camImg.src = 'data:' + (img.mime || 'image/png') + ';base64,' + img.d;
   }
 
   function camFrame() {
-    if (!state.camDirty || ui.page !== 'control') return;
-    state.camDirty = false;
+    if (!camDirty || ui.page !== 'control') return;
+    camDirty = false;
     var cv = $('cam');
     var cx = cv.getContext('2d');
-    var deg = ((Number(state.camRotationDeg) || 0) % 360 + 360) % 360;
+    var deg = ((camRotationDeg % 360) + 360) % 360;
     var swap = (deg === 90 || deg === 270);
     var tw = swap ? 480 : 640;
     var th = swap ? 640 : 480;
@@ -217,7 +248,7 @@
       cv.height = th;
     }
     if (deg === 0) {
-      cx.drawImage(state.camImg, 0, 0, tw, th);
+      cx.drawImage(camImg, 0, 0, tw, th);
     } else {
       cx.save();
       cx.clearRect(0, 0, tw, th);
@@ -225,7 +256,7 @@
       cx.rotate(deg * Math.PI / 180);
       var dw = swap ? th : tw;
       var dh = swap ? tw : th;
-      cx.drawImage(state.camImg, -dw / 2, -dh / 2, dw, dh);
+      cx.drawImage(camImg, -dw / 2, -dh / 2, dw, dh);
       cx.restore();
     }
     // 辅助线（九宫格 + 十字细线）叠在视频上，默认关；只在开启时画
@@ -243,6 +274,8 @@
       cx.beginPath(); cx.moveTo(0, cv.height / 2); cx.lineTo(cv.width, cv.height / 2); cx.stroke();
     }
   }
+
+  A.Camera = { bind: bindCamera, frame: camFrame, receive: onImgFrame, setRotation: setCameraRotation };
 
   /* ================= DOM 渲染器（rAF 里按脏位批量执行） ================= */
 
@@ -637,12 +670,13 @@
     }
   }
 
+  var poseWasUsable = null;
   /** 位姿新鲜度不在脏位上（断流是「没有新帧」），每帧 rAF 比对一次状态，
    *  只在新鲜↔过期翻转时补一次卡片与画布重绘。 */
   function watchPose() {
     var now = Store.poseUsable();
-    if (now === state.poseWasUsable) return;
-    state.poseWasUsable = now;
+    if (now === poseWasUsable) return;
+    poseWasUsable = now;
     renderPose();
     C.MapView.invalidate();
   }
@@ -666,8 +700,6 @@
     renderPose: renderPose,
     renderRoute: renderRoute,
     renderLogs: renderLogs,
-    onImgFrame: onImgFrame,
-    camFrame: camFrame,
     watchPose: watchPose,
     overviewSkeleton: overviewSkeleton,
     navStateText: navStateText,
