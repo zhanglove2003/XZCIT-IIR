@@ -365,10 +365,10 @@ def _in_ranges(lineno: int, ranges: list[tuple[int, int]]) -> bool:
     return any(lo <= lineno <= hi for lo, hi in ranges)
 
 
-def systemd_unit_directives(text: str) -> dict[str, set[str]]:
-    """Read literal, whitespace-separated dependencies in the [Unit] section."""
+def _systemd_section_directives(text: str, section: str) -> dict[str, set[str]]:
+    """Read literal, whitespace-separated directives from one systemd section."""
     directives: dict[str, set[str]] = {}
-    in_unit = False
+    in_section = False
     continuation = ""
     for raw in [*text.splitlines(), ""]:
         if raw.lstrip().startswith(("#", ";")):
@@ -381,13 +381,24 @@ def systemd_unit_directives(text: str) -> dict[str, set[str]]:
         continuation = ""
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
-            in_unit = line == "[Unit]"
-        elif in_unit:
+            in_section = line == f"[{section}]"
+        elif in_section:
             key, separator, value = line.partition("=")
             if separator:
-                # Unit dependencies accumulate. An empty assignment cannot clear them.
+                # Dependency/install directives accumulate. Empty assignments do not
+                # remove values already observed by this architecture gate.
                 directives.setdefault(key.strip(), set()).update(value.split())
     return directives
+
+
+def systemd_unit_directives(text: str) -> dict[str, set[str]]:
+    """Read literal, whitespace-separated dependencies in the [Unit] section."""
+    return _systemd_section_directives(text, "Unit")
+
+
+def systemd_install_directives(text: str) -> dict[str, set[str]]:
+    """Read literal, whitespace-separated install relationships in [Install]."""
+    return _systemd_section_directives(text, "Install")
 
 
 # ---------------------------------------------------------------------------
@@ -754,6 +765,13 @@ def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
                 res.violations.append(Violation("R6", path, None, "OTA must not use PartOf="))
             elif independent_unit in dependencies:
                 res.violations.append(Violation("R6", path, None, f"{key}= must not include {independent_unit}"))
+        if unit == OTA_AGENT_UNIT:
+            install_directives = systemd_install_directives(text)
+            for key in ("WantedBy", "RequiredBy"):
+                if IIR_TARGET in install_directives.get(key, ()):
+                    res.violations.append(
+                        Violation("R6", path, None, f"[Install] {key}= must not include {IIR_TARGET}")
+                    )
         if unit == IIR_TARGET:
             if CHASSIS_UNIT not in directives.get("Wants", ()):
                 res.violations.append(Violation("R6", path, None, f"Wants= must include {CHASSIS_UNIT}"))

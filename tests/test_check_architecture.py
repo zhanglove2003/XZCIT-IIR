@@ -600,6 +600,27 @@ def test_r6_uses_unit_section_and_ordering_is_allowed(tmp_path: Path) -> None:
     _assert_clean(run_gate(root))
 
 
+@pytest.mark.parametrize('directive', [
+    'WantedBy=iir.target',
+    'RequiredBy=default.target iir.target',
+])
+def test_r6_rejects_ota_install_link_to_target(tmp_path: Path, directive: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/iir-ota-agent.service',
+           '[Unit]\nDescription=OTA\n[Install]\n' + directive + '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R6')
+    assert 'iir-ota-agent.service' in result.stdout
+    assert '[Install]' in result.stdout
+
+
+def test_r6_ignores_install_directive_in_unit_section(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/iir-ota-agent.service',
+           '[Unit]\nDescription=OTA\n[Install]\nRequires=iir.target\nWantedBy=default.target\n')
+    _assert_clean(run_gate(root))
+
+
 def test_r6_comment_and_continuation_are_clean(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(
