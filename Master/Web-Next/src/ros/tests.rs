@@ -831,6 +831,51 @@ fn test_cmd_ack_preserves_detail() {
 }
 
 #[test]
+fn test_nav_rejections_preserve_the_public_view() {
+    let _guard = guard();
+    init_all();
+    let hub = safety::global();
+
+    let (ok, view) = cancel_nav_goal();
+    assert!(!ok);
+    assert_eq!(
+        view,
+        json!({
+            "state": "idle", "goal": null, "age": null,
+            "feedback": null, "feedback_age": null, "result": "",
+            "error": "当前没有导航目标", "plan_error": "", "client": false, "seq": 0
+        })
+    );
+
+    assert!(apply_frame(&frame("bridge_hello", json!({ "topics": {} }))));
+    assert!(apply_frame(&frame("probe", json!({ "nav_ready": true }))));
+    {
+        let mut ctl = hub.control.lock().unwrap();
+        ctl.nav.state = "active";
+        ctl.nav.goal = Some(safety::Goal {
+            x: 1.25,
+            y: -0.5,
+            yaw: None,
+        });
+        ctl.nav.goal_t_ms = Some(u64::MAX);
+        ctl.nav.seq = 7;
+        ctl.nav.result = "accepted".to_string();
+    }
+    let (ok, view) = request_nav_goal(f64::NAN, 1.0, None);
+    assert!(!ok);
+    assert_eq!(
+        view,
+        json!({
+            "state": "active", "goal": {"x": 1.25, "y": -0.5, "yaw": null}, "age": 0.0,
+            "feedback": null, "feedback_age": null, "result": "accepted",
+            "error": "目标坐标不是数字", "plan_error": "", "client": true, "seq": 7
+        })
+    );
+    assert_eq!(hub.nav_view(), view);
+    assert!(queue_slot().st.lock().unwrap().ring.is_empty());
+}
+
+#[test]
 fn test_cancel_nav_goal_clears_failed_and_active_goal() {
     let _guard = guard();
     init_all();

@@ -2,26 +2,6 @@ use super::*;
 use crate::media;
 use crate::state::{boot_view, wheel_view};
 
-/// 持锁版导航视图（镜像 safety.rs:994-1009 nav_view_locked；ros.rs 在已
-/// 持有 control 锁的校验路径上需要带错误文案的视图，std Mutex 不可重入，
-/// 不能走 Hub::nav_view）。
-pub(crate) fn nav_view_locked(ctl: &safety::Control) -> Value {
-    let nav = &ctl.nav;
-    let now = safety::now_ms();
-    json!({
-        "state": nav.state,
-        "goal": nav.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
-        "age": nav.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
-        "feedback": Value::Null,
-        "feedback_age": Value::Null,
-        "result": nav.result,
-        "error": nav.error,
-        "plan_error": "",
-        "client": ota_nav_evidence(now).1,
-        "seq": nav.seq,
-    })
-}
-
 /// 新鲜度三态（sensors.py:23-36 freshness 的移植）：None=从未收到→unknown。
 pub(crate) fn freshness(
     last_t_ms: Option<u64>,
