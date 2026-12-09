@@ -11,8 +11,8 @@ Rules / 规则:
   R1  Retired subsystems must not be resurrected (retired paths/globs).
   R2  Test hygiene: deploy/test only test files; no host-specific paths in tests.
   R3  Logging discipline: no raw eprintln!/println! in Web-Next Rust production
-      (excluding #[cfg(test)] and logging.rs); no direct print or builtins.print
-      calls in Gateway, OTA, BLE, ROS packages or iir_common. The opi_robot CLI
+      (excluding inline #[cfg(test)] modules, test files and logging.rs);
+      no direct print or builtins.print calls in Gateway, OTA, BLE, ROS packages or iir_common. The opi_robot CLI
       scripts and the interaction ASR adapter keep their output contracts.
   R4  Module boundary + size ratchet: production Python services are independent;
       iir_common must not import Gateway/OTA/BLE; no unqualified app imports;
@@ -233,138 +233,80 @@ def resolve_inventory(root: Path) -> tuple[str, list[str]]:
     return "filesystem", sorted(set(files))
 
 
-def strip_rust(lines: list[str]) -> tuple[list[str], list[tuple[int, int]]]:
-    """Return (code_lines, cfg_test_ranges) for a Rust source.
+_RUST_NON_CODE = re.compile(
+    r'''//|/\*|(?<!\w)(?:br|cr|r)(?P<hashes>#{0,255})"|"'''
+    r"|'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^\n])|[^\\'\n])'"
+)
+_RUST_COMMENT_DELIMITER = re.compile(r"/\*|\*/")
+_RUST_STRING_DELIMITER = re.compile(r'\\[\s\S]|"')
+_RUST_CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*,?\s*\)\s*\]")
+_RUST_OUTER_ATTRIBUTE = re.compile(r"\s*#\s*\[")
+_RUST_MODULE_BODY = re.compile(r"\s*(?:pub\s+|pub\s*\([^)]*\)\s*)?mod\s+(?:r#)?\w+\s*\{")
+_RUST_BRACKETS = re.compile(r"[\[\]]")
+_RUST_BRACES = re.compile(r"[{}]")
+_NON_NEWLINE = re.compile(r"[^\n]")
 
-    Single-pass character state machine removes //, /* */ comments and string
-    literals (replacing with spaces, preserving columns), and records the line
-    ranges covered by `#[cfg(test)]` (both `mod x;` and `mod x { ... }` forms).
-    返回 (code_lines, cfg_test_ranges)。单遍字符状态机移除 //、/* */ 注释与字符串
-    字面量（替换为空格、保持列宽），并记录 `#[cfg(test)]` 覆盖的行区间（`mod x;`
-    与 `mod x { ... }` 两种形式）。
-    """
-    text = "\n".join(lines)
-    n = len(text)
-    out = list(text)
-    cfg_ranges: list[tuple[int, int]] = []
-    i = 0
-    state = "code"  # code | line_comment | block_comment | str | char
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if state == "code":
-            if ch == "/" and nxt == "/":
-                state = "line_comment"
-                out[i] = out[i + 1] = " "
-                i += 2
-                continue
-            if ch == "/" and nxt == "*":
-                state = "block_comment"
-                block_depth = 1
-                out[i] = out[i + 1] = " "
-                i += 2
-                continue
-            if ch == '"':
-                state = "str"
-                out[i] = " "
-                i += 1
-                continue
-            if ch == "'":
-                # Treat as char literal only for simple 'x' / '\n' forms; else apostrophe.
-                m = re.match(r"'(?:\\.|[^\\'])'", text[i:])
-                if m:
-                    for k in range(i, i + m.end()):
-                        out[k] = " "
-                    i += m.end()
-                    continue
-                i += 1
-                continue
-            i += 1
+
+def _balanced_end(delimiters: re.Pattern[str], text: str, start: int, opener: str) -> int | None:
+    depth = 1
+    for token in delimiters.finditer(text, start):
+        depth += 1 if token[0] == opener else -1
+        if depth == 0:
+            return token.end()
+    return None
+
+
+def _rust_code(text: str) -> str:
+    """Mask Rust comments and literals, preserving offsets and line breaks."""
+    chunks = []
+    start = 0
+    while match := _RUST_NON_CODE.search(text, start):
+        chunks.append(text[start:match.start()])
+        token = match[0]
+        end = match.end()
+        if token == "//":
+            newline = text.find("\n", end)
+            end = newline if newline != -1 else len(text)
+        elif token == "/*":
+            end = _balanced_end(_RUST_COMMENT_DELIMITER, text, end, "/*") or len(text)
+        elif match["hashes"] is not None:
+            closing = '"' + match["hashes"]
+            close_at = text.find(closing, end)
+            end = close_at + len(closing) if close_at != -1 else len(text)
+        elif token == '"':
+            end = next((close.end() for close in _RUST_STRING_DELIMITER.finditer(text, end)
+                        if close[0] == '"'), len(text))
+        chunks.append(_NON_NEWLINE.sub(" ", text[match.start():end]))
+        start = end
+    chunks.append(text[start:])
+    return "".join(chunks)
+
+
+def _rust_production_code(text: str) -> str:
+    """Mask inline test modules using the same lexical view as the log check."""
+    code = _rust_code(text)
+    chunks = []
+    start = 0
+    for cfg in _RUST_CFG_TEST.finditer(code):
+        if cfg.start() < start:
             continue
-        if state == "line_comment":
-            if ch == "\n":
-                state = "code"
-            else:
-                out[i] = " "
-            i += 1
+        item = cfg.end()
+        while attribute := _RUST_OUTER_ATTRIBUTE.match(code, item):
+            item = _balanced_end(_RUST_BRACKETS, code, attribute.end(), "[")
+            if item is None:
+                break
+        if item is None:
             continue
-        if state == "block_comment":
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                out[i] = out[i + 1] = " "
-                i += 2
-                continue
-            if ch == "*" and nxt == "/":
-                block_depth -= 1
-                out[i] = out[i + 1] = " "
-                i += 2
-                if block_depth == 0:
-                    state = "code"
-                continue
-            if ch != "\n":
-                out[i] = " "
-            i += 1
+        module = _RUST_MODULE_BODY.match(code, item)
+        if module is None:
             continue
-        if state == "str":
-            if ch == "\\":
-                if i + 1 < n and text[i + 1] != "\n":
-                    out[i] = out[i + 1] = " "
-                i += 2
-                continue
-            if ch == '"':
-                out[i] = " "
-                state = "code"
-                i += 1
-                continue
-            if ch != "\n":
-                out[i] = " "
-            i += 1
-            continue
-    code_lines = "".join(out).split("\n")
-
-    # cfg(test) ranges: find '#[cfg(test)]' then the following mod item body.
-    # cfg(test) 区间：定位 '#[cfg(test)]' 之后 mod 项的体范围。
-    for idx, line in enumerate(lines):
-        if "#[cfg(test)]" not in line:
-            continue
-        # Look from this line onward for 'mod' + '{' (block) or ';' (semicolon form).
-        j = idx
-        brace_seen = False
-        depth = 0
-        start_line = idx
-        while j < len(lines):
-            seg = strip_rust_single_line(lines[j])
-            if not brace_seen and re.search(r"\bmod\b", seg):
-                if "{" in seg:
-                    brace_seen = True
-                    depth += seg.count("{") - seg.count("}")
-                    if depth <= 0:
-                        cfg_ranges.append((start_line, j))
-                        break
-                elif ";" in seg:
-                    cfg_ranges.append((start_line, j))
-                    break
-            elif brace_seen:
-                depth += seg.count("{") - seg.count("}")
-                if depth <= 0:
-                    cfg_ranges.append((start_line, j))
-                    break
-            j += 1
-        else:
-            cfg_ranges.append((start_line, len(lines) - 1))
-    return code_lines, cfg_ranges
-
-
-def strip_rust_single_line(line: str) -> str:
-    """Remove // comments from a single line for keyword scanning. 单行去 // 注释。"""
-    idx = line.find("//")
-    return line if idx < 0 else line[:idx]
-
-
-def _in_ranges(lineno: int, ranges: list[tuple[int, int]]) -> bool:
-    # ranges are 0-based inclusive indices; lineno is 0-based.
-    return any(lo <= lineno <= hi for lo, hi in ranges)
+        end = _balanced_end(_RUST_BRACES, code, module.end(), "{")
+        if end is not None:
+            chunks.append(code[start:module.end()])
+            chunks.append(_NON_NEWLINE.sub(" ", code[module.end():end]))
+            start = end
+    chunks.append(code[start:])
+    return "".join(chunks)
 
 
 def _systemd_directives(lines: list[str]) -> Iterator[tuple[str, str, str]]:
@@ -483,16 +425,13 @@ def rule_r3_log_discipline(ctx: ScanContext) -> RuleResult:
             continue
         if _basename(rel) == RUST_LOG_FILE or _is_test_file(rel):
             continue
-        lines = ctx.read_lines(rel)
-        if lines is None:
+        text = ctx.read_text(rel)
+        if text is None:
             res.errors.append(RuleError("R3", f"cannot read {rel}"))
             continue
-        code_lines, cfg_ranges = strip_rust(lines)
-        for i, code in enumerate(code_lines):
-            if _in_ranges(i, cfg_ranges):
-                continue
+        for i, code in enumerate(_rust_production_code(text).split("\n"), start=1):
             if _EPRINTLN_RE.search(code):
-                res.violations.append(Violation("R3", rel, i + 1, "raw eprintln!/println! in production"))
+                res.violations.append(Violation("R3", rel, i, "raw eprintln!/println! in production"))
     for rel in ctx.files:
         if not rel.endswith(".py") or not rel.startswith(PYTHON_LOG_SCOPES):
             continue

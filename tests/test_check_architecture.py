@@ -262,6 +262,35 @@ def test_r3_comment_cfg_test_and_pprint_are_clean(tmp_path: Path) -> None:
     _assert_clean(run_gate(root))
 
 
+@pytest.mark.parametrize(('rust', 'line'), [
+    ('// #[cfg(test)]\nmod live { fn run() { println!("live"); } }\n', 2),
+    ('#[cfg(test)]\nfn setup() {}\nmod live { fn run() { println!("live"); } }\n', 3),
+    ('#[cfg(test)]\nmod tests { fn t() { let _ = "{"; } }\nfn live() { println!("live"); }\n', 3),
+    ('#[cfg(test)] mod tests {} fn live() { println!("live"); }\n', 1),
+])
+def test_r3_rust_test_module_exemption_stops_at_its_boundary(tmp_path: Path, rust: str, line: int) -> None:
+    root = make_repo(tmp_path)
+    filename = 'Master/Web-Next/src/example.rs'
+    inject(root, filename, rust)
+    result = run_gate(root)
+    _assert_hit(result, 'R3')
+    assert f'{filename}:{line}: raw eprintln!/println! in production' in result.stdout
+
+
+def test_r3_rust_ignores_raw_strings_and_non_code_braces(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    rust = (
+        'const DOC: &str = r##"A quote " then println!("sample")"##;\n'
+        '# [ cfg ( test ) ]\n'
+        'pub(crate)mod tests {\n'
+        '    /* } */ const EXAMPLE: &str = r#"// }"#;\n'
+        '    fn t() { let _ = \'\\u{7d}\'; println!("test"); }\n'
+        '}\n'
+    )
+    inject(root, 'Master/Web-Next/src/example.rs', rust)
+    _assert_clean(run_gate(root))
+
+
 # ---------------------------------------------------------------------------
 # R4 — module boundary + size ratchet / 模块边界与体量棘轮
 # ---------------------------------------------------------------------------
