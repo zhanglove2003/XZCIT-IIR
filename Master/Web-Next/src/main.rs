@@ -606,7 +606,9 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{Body, to_bytes};
     use axum::http::header;
+    use tower::ServiceExt;
 
     #[test]
     fn test_extract_verify_token_accepts_bearer_or_json() {
@@ -645,7 +647,7 @@ mod tests {
     // 运行时，不会死锁，并让此全局态用例与其他模块用例串行。
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn test_api_auth_verify_enforces_token() {
+    async fn admin_routes_enforce_token_and_serve_prefs_contract() {
         let _guard = crate::test_support::lock_globals();
         let cfg = Config {
             fake: true,
@@ -687,6 +689,26 @@ mod tests {
         let wslog_ok = api_wslog(log_headers).await.into_response();
         assert_eq!(wslog_ok.status(), StatusCode::OK);
 
+        let store = prefs::global();
+        let original = store.snapshot();
+        let fixture = include_str!("../deploy/fixtures/robot-prefs/updated.json");
+        let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        store.set_in_memory_for_test(serde_json::from_str(fixture).unwrap());
+        let response = console_router()
+            .oneshot(
+                axum::http::Request::get("/api/settings/prefs")
+                    .header(header::AUTHORIZATION, "Bearer verify-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        store.set_in_memory_for_test(original);
         hub.control.lock().unwrap().admin_token = prev;
+
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(actual, serde_json::json!({ "ok": true, "prefs": expected }));
     }
 }

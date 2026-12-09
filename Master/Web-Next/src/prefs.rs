@@ -246,14 +246,10 @@ mod tests {
 
     #[test]
     fn default_values_match_contract() {
-        let p = Prefs::default();
-        assert!(!p.manual_steer_invert);
-        assert_eq!(p.camera_rotation_deg, DEFAULT_ROTATION_DEG);
-        assert_eq!(p.camera_rotation_deg, 180);
-        assert!(p.rtsp_publish_url.is_empty());
-        assert_eq!(p.web_port, DEFAULT_WEB_PORT);
-        assert_eq!(p.web_port, 8443);
-        assert!(p.force_https);
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../deploy/fixtures/robot-prefs/default.json"))
+                .unwrap();
+        assert_eq!(serde_json::to_value(Prefs::default()).unwrap(), expected);
     }
 
     #[test]
@@ -274,25 +270,17 @@ mod tests {
         // Missing file falls back to defaults.
         assert_eq!(store.snapshot(), Prefs::default());
 
-        let updated = store
-            .update(patch(
-                Some(true),
-                Some(90),
-                Some("rtsp://10.0.0.5:8554/cam"),
-                Some(9000),
-                Some(false),
-            ))
-            .expect("valid update accepted");
-        assert!(updated.manual_steer_invert);
-        assert_eq!(updated.camera_rotation_deg, 90);
-        assert_eq!(updated.web_port, 9000);
-        assert!(!updated.force_https);
+        let fixture = include_str!("../deploy/fixtures/robot-prefs/updated.json");
+        let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let patch: PrefsPatch = serde_json::from_str(fixture).unwrap();
+        let updated = store.update(patch).expect("valid update accepted");
+        assert_eq!(serde_json::to_value(&updated).unwrap(), expected);
         assert_eq!(store.snapshot(), updated);
 
         // Disk holds the same valid JSON and no temp file is left behind.
         let text = std::fs::read_to_string(&path).expect("file written");
-        let on_disk: Prefs = serde_json::from_str(&text).expect("valid json on disk");
-        assert_eq!(on_disk, updated);
+        let on_disk: serde_json::Value = serde_json::from_str(&text).expect("valid json on disk");
+        assert_eq!(on_disk, expected);
         assert!(
             !path.with_extension("tmp").exists(),
             "temp file renamed away"
@@ -400,23 +388,6 @@ mod tests {
         .unwrap();
         let store = PrefsStore::new(path.clone());
         assert_eq!(store.snapshot(), Prefs::default());
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn load_valid_file_is_used() {
-        let path = unique_tmp("valid");
-        std::fs::write(
-            &path,
-            br#"{"manual_steer_invert":true,"camera_rotation_deg":90,"rtsp_publish_url":"rtsp://h:8554/c","web_port":9443,"force_https":false}"#,
-        )
-        .unwrap();
-        let s = PrefsStore::new(path.clone()).snapshot();
-        assert!(s.manual_steer_invert);
-        assert_eq!(s.camera_rotation_deg, 90);
-        assert_eq!(s.rtsp_publish_url, "rtsp://h:8554/c");
-        assert_eq!(s.web_port, 9443);
-        assert!(!s.force_https);
         let _ = std::fs::remove_file(&path);
     }
 

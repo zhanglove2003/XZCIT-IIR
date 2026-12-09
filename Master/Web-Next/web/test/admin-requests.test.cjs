@@ -54,6 +54,29 @@ function fixture({ search = '', savedGateway = '', respond }) {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+for (const name of ['default', 'updated']) {
+  test(`settings load the ${name} persisted preferences`, async () => {
+    const file = path.join(__dirname, '../../deploy/fixtures/robot-prefs', `${name}.json`);
+    const prefs = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const f = fixture({ respond: () => Response.json({ ok: true, prefs }) });
+    const rotations = [];
+    f.C.App.Camera = { setRotation: rotation => rotations.push(rotation) };
+    f.load('app-settings.js');
+    f.C.App.Settings.load();
+    await flush();
+
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].url, '/api/settings/prefs');
+    assert.equal(f.requests[0].options.method, 'GET');
+    assert.equal(f.requests[0].headers.get('Authorization'), 'Bearer web-token');
+    assert.equal(f.element('set-steer-invert').checked, prefs.manual_steer_invert);
+    assert.equal(f.element('set-camera-rotation').value, String(prefs.camera_rotation_deg));
+    assert.deepEqual(rotations, [prefs.camera_rotation_deg]);
+    assert.equal(f.element('set-web-port').value, prefs.web_port);
+    assert.equal(f.element('set-force-https').checked, prefs.force_https);
+  });
+}
+
 test('authenticated fetch reads the current token and preserves the request and response', async () => {
   const response = Response.json({ detail: 'unauthorized' }, { status: 401 });
   const f = fixture({ respond: () => response });

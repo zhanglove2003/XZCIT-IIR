@@ -15,6 +15,7 @@ on:
     paths:
       - 'Master/Android/**'
       - 'Master/BLE/tests/fixtures/ble-fragments.tsv'
+      - 'Master/Web-Next/deploy/fixtures/robot-prefs/**'
       - '.github/workflows/android-build.yml'
   pull_request:
     branches:
@@ -23,6 +24,7 @@ on:
     paths:
       - 'Master/Android/**'
       - 'Master/BLE/tests/fixtures/ble-fragments.tsv'
+      - 'Master/Web-Next/deploy/fixtures/robot-prefs/**'
       - '.github/workflows/android-build.yml'
 
 permissions:

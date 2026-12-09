@@ -1,0 +1,7 @@
+{
+  "manual_steer_invert": false,
+  "camera_rotation_deg": 180,
+  "rtsp_publish_url": "",
+  "web_port": 8443,
+  "force_https": true
+}

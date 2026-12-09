@@ -36,6 +36,7 @@ android {
     }
 
     sourceSets.getByName("test").resources.srcDir("../../BLE/tests/fixtures")
+    sourceSets.getByName("test").resources.srcDir("../../Web-Next/deploy/fixtures/robot-prefs")
 
     buildFeatures {
         compose = true

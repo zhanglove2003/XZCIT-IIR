@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -40,6 +41,18 @@ def test_read_prefs_returns_object(tmp_path):
     path = tmp_path / 'prefs.json'
     path.write_text('{"web_port":9000,"camera_name":"小车"}', encoding='utf-8')
     assert load_prefs(str(path)) == {'web_port': 9000, 'camera_name': '小车'}
+
+
+@pytest.mark.parametrize('name', ['default', 'updated'])
+def test_ble_payloads_use_persisted_web_preferences(name):
+    fixture = (Path(__file__).resolve().parents[2]
+               / 'Web-Next/deploy/fixtures/robot-prefs' / f'{name}.json')
+    expected = json.loads(fixture.read_text(encoding='utf-8'))
+    summary = status.build_status('iir', None, None, load_prefs(fixture), (None, None), '')
+    snapshot = Provisioner(str(fixture)).snapshot()
+    for payload in (summary, snapshot):
+        assert payload['web_port'] == expected['web_port']
+        assert payload['force_https'] is expected['force_https']
 
 
 @pytest.mark.parametrize(
