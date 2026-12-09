@@ -123,7 +123,7 @@ test('a late snapshot cannot replace an alert from the same inspection connectio
   assert.match(image.src, /new\.jpg$/);
 });
 
-function deferredReads() {
+function deferredReads({ withSocket = false } = {}) {
   const pending = new Map();
   const image = { src: '' };
   const health = { textContent: '' };
@@ -136,20 +136,26 @@ function deferredReads() {
     'ins-status': status, 'ins-capture-btn': button,
   };
   const location = { search: '', origin: 'https://robot.test' };
+  const sockets = [];
   const context = {
     window: {}, location, localStorage: { getItem: () => null }, URLSearchParams,
     document: { readyState: 'complete', getElementById: id => elements[id] },
     fetch(url) {
       const key = new URL(url).pathname;
       if (!pending.has(key)) pending.set(key, []);
-      return new Promise((resolve, reject) => pending.get(key).push({ resolve, reject, url }));
+      return new Promise((resolve, reject) => pending.get(key).push({ resolve, reject }));
     },
     setInterval: () => 1, clearInterval() {}, clearTimeout() {},
+    WebSocket: withSocket ? class {
+      constructor() { sockets.push(this); }
+      close() {}
+    } : undefined,
   };
   context.window.C50C = { Store: { getToken: () => 'token', fetchWithAdminToken: context.fetch } };
   vm.runInNewContext(source, context);
   return {
     inspection: context.window.C50C.Inspection, location, image, health, history, pending, status, button,
+    alert(id) { sockets.at(-1).onmessage({ data: JSON.stringify({ t: 'inspection_alert', record: record(id) }) }); },
     select(id) { click({ target: { closest: () => ({ getAttribute: () => id }) } }); },
     reply(key, index, data) { pending.get(key)[index].resolve({ ok: true, json: async () => data }); },
   };
@@ -259,4 +265,29 @@ test('a capture can update the record without a WebSocket alert', async () => {
   assert.match(f.image.src, /manual\.jpg$/);
   assert.equal(f.pending.get('/api/inspection/history').length, 2);
   assert.equal(f.button.disabled, false);
+});
+
+test('a capture delivered by the socket cannot replace a newer alert when HTTP completes', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  f.inspection.capture();
+  f.alert('manual');
+  f.alert('next');
+  f.reply('/api/inspection/capture', 0, record('manual'));
+  await flush();
+
+  assert.match(f.image.src, /next\.jpg$/);
+  assert.equal(f.status.textContent, '抓拍完成');
+  assert.equal(f.button.disabled, false);
+});
+
+test('a matching alert from a different gateway cannot consume a capture result', async () => {
+  const f = deferredReads({ withSocket: true });
+  f.inspection.setActive(true);
+  f.location.search = '?gateway=https://other.test';
+  f.inspection.capture();
+  f.alert('manual');
+  f.reply('/api/inspection/capture', 0, record('manual'));
+  await flush();
+  assert.equal(f.image.src, 'https://other.test/media/manual.jpg');
 });

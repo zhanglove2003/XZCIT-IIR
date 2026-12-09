@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
-  var state = { active: false, ws: null, wsRetry: null, timer: 0, busy: false };
+  var state = { active: false, ws: null, wsRetry: null, timer: 0, capture: null };
   var viewEpoch = 0;
   var requestSequence = 0;
   var displayed = { record: 0, history: 0, health: 0 };
@@ -133,7 +133,7 @@
   }
 
   function capture() {
-    if (state.busy) return;
+    if (state.capture) return;
     // Require administrator login before triggering inspection capture writes.
     // 触发巡检抓拍写操作前校验管理员登录态，未登录时引导打开登录弹窗。
     if (C.Auth && !C.Auth.require('巡检抓拍')) {
@@ -149,7 +149,8 @@
     var point = $('ins-point');
     var base = gatewayBase();
     var epoch = viewEpoch;
-    state.busy = true;
+    var operation = { base: base, alerts: new Set() };
+    state.capture = operation;
     if (button) button.disabled = true;
     setStatus('抓拍中…', 'warn');
     // An explicit Gateway override can use a different origin for authenticated writes.
@@ -173,12 +174,14 @@
     }).then(function (record) {
       setStatus('抓拍完成', 'ok');
       if (epoch !== viewEpoch) return;
-      showRecord(viewUpdate('record'), record, base);
+      if (record && !operation.alerts.has(record.capture_id)) {
+        showRecord(viewUpdate('record'), record, base);
+      }
       refreshHistory(base);
     }).catch(function (error) {
       setStatus('抓拍失败：' + error.message, 'bad');
     }).then(function () {
-      state.busy = false;
+      state.capture = null;
       if (button) button.disabled = false;
     });
   }
@@ -197,7 +200,13 @@
       if (message.t === 'inspection_snapshot') {
         if (message.items) showRecord(snapshot, message.items[0], base);
       } else if (message.t === 'inspection_alert') {
-        showRecord(viewUpdate('record'), message.record, base);
+        var record = message.record;
+        var operation = state.capture;
+        // Gateway broadcasts a capture before returning its HTTP response.
+        if (operation && operation.base === base && record && record.capture_id) {
+          operation.alerts.add(record.capture_id);
+        }
+        showRecord(viewUpdate('record'), record, base);
         refreshHistory(base);
       }
     };
