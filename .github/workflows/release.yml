@@ -78,8 +78,8 @@ jobs:
           cp "$musl_bin" "$dst"
           # Fail instead of producing a broken package when required entries are missing.
           # 缺少必需条目时直接失败，禁止生成坏包。
-          test -f release_tree/deploy/health.sh \
-            || { echo "missing required entry: deploy/health.sh" >&2; exit 1; }
+          test -f release_tree/deploy/health.sh && test -x release_tree/deploy/health.sh \
+            || { echo "missing executable entry: deploy/health.sh" >&2; exit 1; }
           test -f release_tree/Master/iir_common/__init__.py \
             || { echo "missing required entry: Master/iir_common/__init__.py" >&2; exit 1; }
           test -f release_tree/Master/BLE/requirements.txt \

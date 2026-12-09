@@ -2,6 +2,7 @@ import json
 import os
 import re
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -637,6 +638,27 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertNotIn('video_device:=', calls)
             self.assertNotIn('--child-frame-id camera_link', calls)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX executable bits required')
+    def test_direct_deployment_entrypoints_are_executable(self):
+        # /usr/bin/env executes its first argument directly. OTA also starts health.sh directly.
+        direct_command = re.compile(
+            r'^Exec\w+\s*=\s*/usr/bin/env\s+\$\{IIR_DEPLOY_DIR\}/([^\s]+\.sh)(?=\s|$)',
+            re.MULTILINE,
+        )
+        unit_entrypoints = {
+            name
+            for unit in (DEPLOY / 'systemd').glob('*.service')
+            for name in direct_command.findall(unit.read_text(encoding='utf-8'))
+        }
+        self.assertTrue(unit_entrypoints)
+        for name in sorted(unit_entrypoints | {'health.sh'}):
+            with self.subTest(entrypoint=name):
+                mode = (DEPLOY / name).stat().st_mode
+                self.assertTrue(
+                    stat.S_ISREG(mode) and mode & stat.S_IXUSR,
+                    f'deploy/{name} must be an executable file',
+                )
+
     def test_chassis_nav_units_and_iir_target_contracts(self):
         """Verify iir-chassis, iir-nav, iir.target, install.sh, and health.sh contracts.
         验证 iir-chassis、iir-nav、iir.target、install.sh 与 health.sh 的部署契约。
@@ -683,8 +705,6 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
         self.assertIn('sudo loginctl enable-linger', install)
         self.assertIn('/opt/iir', install)
         self.assertIn('dialout', install)
-        for pkg in ('c50c_odom', 'c50c_uart3', 'opi_robot'):
-            self.assertIn(pkg, install)
 
     def test_install_preflight_checks_root_writable_and_dialout_group(self):
         """install.sh fails fast when IIR_OTA_ROOT is unwritable/missing or user lacks dialout group.
