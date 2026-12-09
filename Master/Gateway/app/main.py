@@ -8,7 +8,7 @@ import ipaddress
 import logging
 import threading
 
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
@@ -59,21 +59,21 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
         """Release backend resources when the server shuts down.
         服务器关闭时释放后端资源。
         """
-        try:
-            if ota_state_factory is not None:
-                app.state.ota_state = ota_state_factory()
-            else:
-                app.state.ota_state = RosStateCollector(
+        with ExitStack() as cleanup:
+            cleanup.callback(capture_backend.close)
+            try:
+                if ota_state_factory is not None:
+                    collector = ota_state_factory()
+                else:
+                    collector = RosStateCollector(
+                        require_charging_status=resolved.require_charging_status)
+            except (ImportError, RuntimeError) as exc:
+                logging.getLogger(__name__).error('OTA ROS state unavailable: %s', exc)
+                collector = StateCollector(
                     require_charging_status=resolved.require_charging_status)
-        except (ImportError, RuntimeError) as exc:
-            logging.getLogger(__name__).error('OTA ROS state unavailable: %s', exc)
-            app.state.ota_state = StateCollector(
-                require_charging_status=resolved.require_charging_status)
-        try:
+            cleanup.callback(collector.close)
+            app.state.ota_state = collector
             yield
-        finally:
-            app.state.ota_state.close()
-            capture_backend.close()
 
     app = FastAPI(
         title='XZCIT-IIR Inspection Gateway',

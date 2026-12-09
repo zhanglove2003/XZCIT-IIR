@@ -87,6 +87,35 @@ def test_capture_rejects_unencodable_configured_admin_token(tmp_path):
         assert client.get('/api/inspection/history').json() == {'items': [], 'count': 0}
 
 
+@pytest.mark.parametrize('failure', ['collector startup', 'collector shutdown'])
+def test_capture_backend_closes_when_telemetry_lifecycle_fails(tmp_path, failure):
+    events = []
+
+    class CaptureBackend:
+        def close(self):
+            events.append('capture closed')
+
+    class Collector(StateCollector):
+        def close(self):
+            events.append('collector closed')
+            raise ValueError(failure)
+
+    def create_collector():
+        if failure == 'collector startup':
+            raise ValueError(failure)
+        return Collector()
+
+    app = create_app(Settings(media_dir=tmp_path), backend_factory=lambda _: CaptureBackend(),
+                     ota_state_factory=create_collector)
+    with pytest.raises(ValueError, match=failure), TestClient(app):
+        pass
+
+    expected = ['capture closed']
+    if failure == 'collector shutdown':
+        expected.insert(0, 'collector closed')
+    assert events == expected
+
+
 def test_capture_media_alias_serves_caddy_prefix(client):
     """Serve archived media through the Caddy /captures/* compatibility prefix.
     通过 Caddy /captures/* 兼容前缀提供归档媒体。
