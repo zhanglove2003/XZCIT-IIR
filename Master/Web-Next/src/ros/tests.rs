@@ -101,7 +101,7 @@ fn test_token_check_constant_time() {
 }
 
 #[test]
-fn test_media_frames_last_wins() {
+fn test_pose_applier_publishes_latest_pose() {
     let _guard = guard();
     init_all();
     assert!(apply_frame(&frame(
@@ -114,15 +114,22 @@ fn test_media_frames_last_wins() {
         // now_ms() 在进程头几毫秒就是合法的 0，只判「不超过当前时刻」。
         assert!(media.pose_mono_ms <= safety::now_ms());
     }
-    assert!(apply_frame(&frame(
-        "img",
-        json!({ "d": "aGVsbG8=", "w": 384, "h": 216, "mime": "image/jpeg" })
-    )));
-    {
+}
+
+#[test]
+fn test_image_applier_accepts_the_ros_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let frames: Vec<Value> =
+        serde_json::from_str(include_str!("../../deploy/fixtures/image-frames.json")).unwrap();
+    for (index, sample) in frames.iter().enumerate() {
+        assert!(apply_frame(sample));
         let media = media::global().snapshot();
-        assert_eq!(media.image_seq, 1);
-        assert_eq!(media.image_w, 384);
-        assert_eq!(media.image_mime, "image/jpeg");
+        assert_eq!(media.image_seq as usize, index + 1);
+        assert_eq!(media.image_b64.as_ref(), sample["d"].as_str().unwrap());
+        assert_eq!(u64::from(media.image_w), sample["w"].as_u64().unwrap_or(0));
+        assert_eq!(u64::from(media.image_h), sample["h"].as_u64().unwrap_or(0));
+        assert_eq!(media.image_mime, sample["mime"].as_str().unwrap());
     }
     // 坏帧跳过不拒整批
     assert!(!apply_frame(&frame("img", json!({}))));

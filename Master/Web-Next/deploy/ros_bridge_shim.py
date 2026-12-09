@@ -265,22 +265,14 @@ def _decode_level(level):
 # 图像嗅探（web_debug.py:2104-2135 _sniff_mime/_image_size/_jpeg_size）
 # ---------------------------------------------------------------------------
 
-def sniff_mime(data: bytes) -> str:
-    if data[:8] == b'\x89PNG\r\n\x1a\n':
-        return 'image/png'
-    return 'image/jpeg'
-
-
-def image_size(data: bytes):
-    """按魔数读宽高，JPEG 与 PNG 都支持；读不出如实置 null。"""
-    try:
-        if data[:8] == b'\x89PNG\r\n\x1a\n' and len(data) >= 24:
-            w = int.from_bytes(data[16:20], 'big')
-            h = int.from_bytes(data[20:24], 'big')
-            return w, h
-        return _jpeg_size(data)
-    except Exception:
-        return None, None
+def image_metadata(data: bytes) -> tuple[str, int | None, int | None]:
+    """Read the preview MIME type and dimensions from the encoded bytes."""
+    is_png = data.startswith(b'\x89PNG\r\n\x1a\n')
+    mime = 'image/png' if is_png else 'image/jpeg'
+    if is_png and len(data) >= 24:
+        return mime, int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+    width, height = _jpeg_size(data)
+    return mime, width, height
 
 
 def _jpeg_size(data: bytes):
@@ -501,8 +493,6 @@ class BridgeShim(Node):
                 self._tf_buffer = None
 
         # 雷达/相机/IMU 实测计数（web_debug.py:1281-1292,1316-1346 同构）
-        self._img_n = 0
-        self._img_t0 = time.time()
         # Throttle image base64 encoding to ~20 Hz (0.05 s) for responsive Web preview without overloading CPU.
         # 将相机图像 base64 编码节流至约 20 Hz（0.05 s），既保证前端 15+ fps 流畅画面又避免满帧编码浪费 CPU。
         self._img_last_emit = 0.0
@@ -620,23 +610,18 @@ class BridgeShim(Node):
 
     # ---- 订阅回调：仅做 web_debug.py 已验证的字节级变换 ----
     def on_image(self, msg) -> None:
-        """Throttle image forwarding (~0.05 s) and base64-encode raw compressed frames without re-encoding.
-        对压缩图像帧按 ~0.05 s 节流并透传原始字节 base64，在保证流畅预览的同时避免无谓 CPU 消耗。"""
+        """Throttle previews and base64-encode the selected compressed bytes.
+        预览按配置节流，并对选定的压缩图像字节做 base64 编码。"""
         now = time.time()
         if now - self._img_last_emit < WEB_IMG_INTERVAL_S:
             return
         self._img_last_emit = now
         data = _reencode_jpeg(bytes(msg.data), WEB_IMG_QUALITY)
-        w, h = image_size(data)
+        mime, w, h = image_metadata(data)
         b64 = base64.b64encode(data).decode('ascii')
-        self._img_n += 1
-        dt = now - self._img_t0
-        if dt > 2.0:
-            self._img_n = 0
-            self._img_t0 = now
         # 大帧直通不攒批（契约 shimOutline⑤）
         self.emit({'t': 'img', 'd': b64, 'w': w, 'h': h,
-                   'mime': sniff_mime(data)}, direct=len(data) > IMG_PASSTHROUGH_BYTES)
+                   'mime': mime}, direct=len(data) > IMG_PASSTHROUGH_BYTES)
 
     def on_scan(self, msg) -> None:
         """deg=round(degrees(angle_min+inc*i),2)，nan/inf/超程点记 0.0 保证
