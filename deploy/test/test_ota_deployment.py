@@ -93,7 +93,7 @@ class OtaDeploymentContractTest(unittest.TestCase):
         self.assertIn('Swatinem/rust-cache@v2', workflow)
         self.assertIn('workspaces: Master/Web-Next', workflow)
         self.assertIn('rustup target add aarch64-unknown-linux-musl', workflow)
-        self.assertIn('cargo build --release --target aarch64-unknown-linux-musl', workflow)
+        self.assertIn('cargo build --locked --release --target aarch64-unknown-linux-musl', workflow)
         self.assertIn('file target/aarch64-unknown-linux-musl/release/web_next', workflow)
         # Only PRs whose base is feat/feat/** (or a manual dispatch) perform the
         # cross build; dev/** pushes keep the shorter loop.

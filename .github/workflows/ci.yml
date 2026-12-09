@@ -241,9 +241,9 @@ jobs:
       - name: Rust format and lint
         run: |
           cargo fmt --check
-          cargo clippy --all-targets -- -W dead_code -W unused_imports -W unused_variables
+          cargo clippy --locked --all-targets -- -W dead_code -W unused_imports -W unused_variables
       - name: Rust tests
-        run: cargo test -- --test-threads=1
+        run: cargo test --locked -- --test-threads=1
       - name: Cross-compile Web-Next (aarch64 musl)
         # Release ships an aarch64-unknown-linux-musl binary; building it here
         # keeps the ci-gate green before a v* tag reaches release.yml.
@@ -256,7 +256,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-unknown-linux-musl
-          cargo build --release --target aarch64-unknown-linux-musl
+          cargo build --locked --release --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/web_next
       - name: Browser tests
         # Run each browser test file in its own process to avoid shared-state interference.

@@ -52,10 +52,9 @@ jobs:
           cmake --build --preset stm32-diff-release
 
       - name: Build Web-Next (aarch64 musl)
-
         run: |
           set -euo pipefail
-          cargo build --release \
+          cargo build --locked --release \
             --target aarch64-unknown-linux-musl \
             --manifest-path Master/Web-Next/Cargo.toml
 

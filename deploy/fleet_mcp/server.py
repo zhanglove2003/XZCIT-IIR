@@ -120,7 +120,7 @@ def prepare_release(rockchip_runtime: str, output_dir: str) -> dict:
     if changed:
         raise ValueError("部署源码有未提交修改；请先提交后再制作部署包：\n" + changed)
     sha = _run(["git", "rev-parse", "HEAD"], cwd=REPO).strip()
-    _run(["cargo", "build", "--offline", "--release", "--target",
+    _run(["cargo", "build", "--offline", "--locked", "--release", "--target",
           "aarch64-unknown-linux-musl"], cwd=REPO / "Master/Web-Next")
     binary = REPO / "Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
     output.mkdir(mode=0o700, parents=False)

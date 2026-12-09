@@ -75,7 +75,7 @@ set -u
 bash "$IIR_DEPLOY_DIR/build-ros-workspace.sh" "$root/Master/ROS/ros2_ws"
 prebuilt_web="$root/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
 if command -v cargo >/dev/null 2>&1; then
-    cargo build --offline --release --manifest-path "$root/Master/Web-Next/Cargo.toml"
+    cargo build --offline --locked --release --manifest-path "$root/Master/Web-Next/Cargo.toml"
 elif [ -x "$prebuilt_web" ] || { [ -n "${IIR_WEB_BIN:-}" ] && [ -x "${IIR_WEB_BIN}" ]; }; then
     printf 'cargo not installed on target; using prebuilt web_next binary\n' >&2
 else

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -65,3 +66,24 @@ def test_gate_fails_when_no_job_results_are_available():
     actual = run_gate(source, {}, 'pull_request')
     assert actual.returncode == 1
     assert 'no required job results' in actual.stderr
+
+
+@pytest.mark.parametrize('workflow_name,job,steps', [
+    ('ci.yml', 'web-next-test', {
+        'Rust format and lint': 'clippy',
+        'Rust tests': 'test',
+        'Cross-compile Web-Next (aarch64 musl)': 'build',
+    }),
+    ('release.yml', 'build-release', {'Build Web-Next (aarch64 musl)': 'build'}),
+])
+def test_web_next_ci_and_release_use_the_committed_cargo_lock(workflow_name, job, steps):
+    workflow = yaml.safe_load(WORKFLOW.with_name(workflow_name).read_text(encoding='utf-8'))
+    job_steps = {step.get('name'): step for step in workflow['jobs'][job]['steps']}
+    for name, verb in steps.items():
+        commands = job_steps[name]['run'].replace('\\\n', ' ').splitlines()
+        cargo = [shlex.split(line, comments=True) for line in commands
+                 if line.strip().startswith(f'cargo {verb} ')]
+        assert len(cargo) == 1, name
+        args = cargo[0][2:]
+        cargo_args = args[:args.index('--')] if '--' in args else args
+        assert '--locked' in cargo_args, name
