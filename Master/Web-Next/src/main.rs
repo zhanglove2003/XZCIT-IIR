@@ -126,7 +126,10 @@ impl Config {
     }
 }
 
-const NO_STORE: &str = "no-store";
+const JSON_HEADERS: [(header::HeaderName, &str); 2] = [
+    (header::CONTENT_TYPE, "application/json"),
+    (header::CACHE_CONTROL, "no-store"),
+];
 
 /// Extract an admin token from `Authorization: Bearer <token>` or JSON `{"token":"..."}`.
 /// 从 `Authorization: Bearer <token>` 请求头或 JSON `{"token":"..."}` 请求体中提取管理员令牌。
@@ -158,40 +161,17 @@ fn extract_verify_token(headers: &HeaderMap, body: &[u8]) -> Option<String> {
 /// Verify an administrator token for the frontend login dialog (`POST /api/auth/verify`).
 /// 供前端登录弹窗校验管理员令牌是否有效（`POST /api/auth/verify`）。
 async fn api_auth_verify(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
-    let ok = extract_verify_token(&headers, &body)
-        .is_some_and(|token| safety::global().verify_admin_token(&token));
-    if ok {
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":true}"#,
-        )
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":false,"error":"unauthorized"}"#,
-        )
+    if !require_admin(&headers, &body) {
+        return unauthorized_response();
     }
+    (StatusCode::OK, JSON_HEADERS, r#"{"ok":true}"#.to_string())
 }
 
 /// `/api/state`：返回当前 `status_payload` 快照（与 `/ws` 推送的 `{t:"status"}` 同构）。
 async fn api_state() -> impl IntoResponse {
     let payload = state::global().snapshot();
     let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
+    (JSON_HEADERS, body)
 }
 
 /// `/api/wslog`：最近 50 条控制帧收发环形日志（`{last_frame_age, items}`，
@@ -199,49 +179,30 @@ async fn api_state() -> impl IntoResponse {
 /// Requires administrator Bearer authentication because logs are part of the Control section.
 /// 因日志已并入受控区域，接口强制校验管理员 Bearer 令牌（未登录返回 401）。
 async fn api_wslog(headers: HeaderMap) -> impl IntoResponse {
-    let authed = extract_verify_token(&headers, &[])
-        .is_some_and(|token| safety::global().verify_admin_token(&token));
-    if !authed {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+    if !require_admin(&headers, &[]) {
+        return unauthorized_response();
     }
     let body = safety::global().ws_log_snapshot().to_string();
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
+    (StatusCode::OK, JSON_HEADERS, body)
 }
 
-/// Shared admin authentication for settings endpoints (fail-closed).
-/// 设置接口共享的管理员鉴权辅助（fail-closed）。
+/// Check administrator credentials for an HTTP request.
+/// 检查 HTTP 请求中的管理员凭据。
 fn require_admin(headers: &HeaderMap, body: &[u8]) -> bool {
     extract_verify_token(headers, body).is_some_and(|t| safety::global().verify_admin_token(&t))
 }
 
-/// JSON + no-store response headers reused by the settings endpoints.
-/// 设置接口复用的 JSON + no-store 响应头。
-const JSON_HEADERS: [(header::HeaderName, &str); 2] = [
-    (header::CONTENT_TYPE, "application/json"),
-    (header::CACHE_CONTROL, NO_STORE),
-];
+fn unauthorized_response() -> (StatusCode, [(header::HeaderName, &'static str); 2], String) {
+    (
+        StatusCode::UNAUTHORIZED,
+        JSON_HEADERS,
+        r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
+    )
+}
 
 async fn mapping_response(headers: HeaderMap, action: &str) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let _guard = mapping::operation_lock().await;
     if action == "start" {
@@ -298,11 +259,7 @@ async fn api_mapping_stop(headers: HeaderMap) -> impl IntoResponse {
 /// `GET /api/settings/prefs`：返回当前偏好快照。
 async fn api_prefs_get(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let prefs = prefs::global().snapshot();
     let body = serde_json::json!({ "ok": true, "prefs": prefs }).to_string();
@@ -314,11 +271,7 @@ async fn api_prefs_get(headers: HeaderMap) -> impl IntoResponse {
 /// `PUT /api/settings/prefs`：校验并持久化，相机旋转/推流地址变更时平滑重载相机桥。
 async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let patch: prefs::PrefsPatch = match serde_json::from_slice(&body) {
         Ok(p) => p,
@@ -369,11 +322,7 @@ async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
 /// 体现在 `items` 中，不作为 500 返回。
 async fn api_self_test(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let report = tokio::task::spawn_blocking(move || {
         let deps = selftest::RealDeps;
@@ -398,11 +347,7 @@ async fn api_self_test(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
 /// `GET /api/settings/wifi/scan`：经 nmcli 列出附近 Wi-Fi 网络。
 async fn api_wifi_scan(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let (status, body) = netcfg::api_scan().await;
     (status, JSON_HEADERS, body)
@@ -412,11 +357,7 @@ async fn api_wifi_scan(headers: HeaderMap) -> impl IntoResponse {
 /// `GET /api/settings/network`：返回当前连接状态 / IPv4 / 网关 / DNS。
 async fn api_network_status(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let (status, body) = netcfg::api_network().await;
     (status, JSON_HEADERS, body)
@@ -428,11 +369,7 @@ async fn api_network_status(headers: HeaderMap) -> impl IntoResponse {
 /// 在响应或日志中回显。
 async fn api_wifi_connect(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let params: netcfg::ConnectParams = match serde_json::from_slice(&body) {
         Ok(p) => p,
@@ -476,11 +413,7 @@ fn invalid_web_port_response() -> (StatusCode, [(header::HeaderName, &'static st
 /// 延迟重载，失败则同时回滚两者。Web-Next 仍监听 127.0.0.1:8088，仅改变 Caddy 对外端口。
 async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let req: WebSettingsBody = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -674,13 +607,36 @@ mod tests {
             .into_response();
         assert_eq!(ok_resp.status(), StatusCode::OK);
 
-        let bad_resp = api_auth_verify(HeaderMap::new(), Bytes::from_static(br#"{"token":"bad"}"#))
-            .await
-            .into_response();
-        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
-
-        let wslog_unauth = api_wslog(HeaderMap::new()).await.into_response();
-        assert_eq!(wslog_unauth.status(), StatusCode::UNAUTHORIZED);
+        let app = console_router();
+        for (method, path, body) in [
+            ("POST", "/api/auth/verify", r#"{"token":"bad"}"#),
+            ("GET", "/api/wslog", ""),
+            ("GET", "/api/settings/prefs", ""),
+            ("PUT", "/api/settings/prefs", "{"),
+            ("PUT", "/api/settings/web", "{"),
+            ("POST", "/api/settings/wifi/connect", "{"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}"
+            );
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(body.as_ref(), br#"{"ok":false,"error":"unauthorized"}"#);
+        }
 
         let mut log_headers = HeaderMap::new();
         log_headers.insert(
@@ -695,7 +651,7 @@ mod tests {
         let fixture = include_str!("../deploy/fixtures/robot-prefs/updated.json");
         let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
         store.set_in_memory_for_test(serde_json::from_str(fixture).unwrap());
-        let response = console_router()
+        let response = app
             .oneshot(
                 axum::http::Request::get("/api/settings/prefs")
                     .header(header::AUTHORIZATION, "Bearer verify-secret")
