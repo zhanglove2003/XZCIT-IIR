@@ -95,7 +95,7 @@
 | Gateway 资源生命周期 | 旧版在遥测采集器初始化或关闭抛出异常时均漏掉抓拍后端关闭，两种 FastAPI 生命周期用例先失败后通过。退出栈维持正常关闭顺序和遥测回退行为，独立复审核对清理异常顺序与装配时机。Windows 仓库及 Gateway 共 161 项通过，香橙派联合回归 557 项及 29 个子用例通过。 |
 | Python WebSocket 发送顺序 | 并发回归先复现连接快照被实时广播超前。共享层为每条连接统一快照、在线事件和保活的发送顺序，其他连接可并发获得广播。新增实际 OTA 入口的快照及升级进度契约。Windows 定向 81 项通过，香橙派联合 559 项及 29 个子用例通过，独立复审核对断线和失败清理。 |
 | OTA 上传预检占用期 | 旧版在归档复制期间阻塞状态查询。归档复制和校验共用线程池任务，回归分别验证两个阶段的状态读取及三条变更入口的 409，另覆盖归档写入失败后的原包可用性。独立复审通过，Windows 定向 68 项通过，香橙派联合 561 项及 29 个子用例通过，日志位于 `~/iir-build/python-upload.NhjUTJ/pytest-verified.log`。 |
-| OTA 安装启动中断 | 广播异常和请求取消都曾让安装入口永久保留 `busy: true`。首次广播中断时恢复上一次阶段和进度，保留任务历史和值守包，验证后续重试能正常执行。独立复审通过，Windows 定向 73 项通过，香橙派联合 563 项及 29 个子用例通过，日志位于 `~/iir-build/python-precheck.jqalOE/pytest-verified.log`。 |
+| OTA 安装启动中断 | 广播异常和请求取消都曾让安装入口永久保留 `busy: true`。首次广播中断时恢复上一次阶段和进度，保留任务历史和已验证包，验证后续重试能正常执行。独立复审通过，Windows 定向 73 项通过，香橙派联合 563 项及 29 个子用例通过，日志位于 `~/iir-build/python-precheck.jqalOE/pytest-verified.log`。 |
 | 编码门禁遍历边界 | 仓库放在名为 `build` 的目录下曾产生零文件误通过，生成目录和供应商目录也会被无效遍历。先复现两个问题，再迁移整仓和显式目录的扫描。独立复审通过，Windows 仓库 105 项、香橙派仓库和 Fleet OTA 联合 152 项通过，板上日志位于 `~/iir-build/encoding-fleet.VafBQc/pytest.log`。 |
 | Fleet OTA 单车门控 | 两种格式异常的远端状态曾以 `TypeError` 中断整个批次结果。门控先检查集合与编号，再按必需锁判定。异常车辆跳过，其余车辆继续，正常状态的协议保持兼容。独立复审通过，Windows 本机 HTTP 47 项和香橙派仓库与 Fleet OTA 联合 152 项通过。 |
 | Web-Next JSON 响应头 | 控制台和 ROS HTTP 桥共用内容类型与缓存策略，删除桥模块中重复定义。真实路由契约先在旧实现通过，候选经独立复审，香橙派格式检查、120 项 Rust 测试和 AArch64 musl 发布构建通过。构建日志位于 `~/iir-build/bridge-http.NqLjnd/rust-release.log`。 |
@@ -113,6 +113,8 @@
 - 香橙派以 `3abdedc` 从干净空间完成 Humble 全工作区构建。为测试进程加载隔离目录中的 `aiohttp`，仅隔离网络以保留串口测试所需的进程可见性。七份报告共 1508 项，0 错误、0 失败、4 跳过。
 - 带有偏好契约的 Web-Next 源码在香橙派通过 AArch64 musl 发布构建，产出静态链接的 ELF。编译器仍报告已有的 `on_manual_takeover` 未调用，相关现场决策见任务池。
 - 香橙派使用 `aba8588` 的隔离归档样本，在独立网络命名空间通过 Gateway、OTA、BLE、部署和仓库联合回归的 553 项及 29 个子用例。实际板载 systemd 249 验证 `iir.target`、OTA 单元和底盘单元通过。Web-Next 通过格式检查、119 项 Rust 测试、91 项浏览器逻辑测试、AArch64 musl 发布构建及两种模式的 `/api/state` 回环冒烟，ROS 混音器使用替身。构建和退出日志留存于 `~/iir-build/governance-aba8588.2Wtt2T`。
+- 香橙派复验 `47da189` 的业务源码和 `8cb8708` 的 Fleet MCP CI 步骤。仓库、Gateway、OTA、BLE、完整部署目录及 ROS 独立测试共通过 744 项及 100 个子用例，其中 Caddy 使用板上 2.8.4 二进制；Fleet MCP 在独立环境通过另 5 项。ROS 2 Humble 完成 8 个包构建、7 份测试报告，共 1,508 项、0 失败、4 跳过，另通过 4 项桥接契约。STM32 交叉构建产出 ELF、HEX、BIN，宿主 CTest 7 项通过，浏览器逻辑 91 项和 JS 语法检查通过。详细日志位于 `~/iir-build/ota-version-lock.Fx2LqS/`。
+- Android 候选 `b1845ca1` 将系统安装器调用移到已有 UI 动作入口，OTA 协调器只处理下载和设备升级。香橙派用 Kotlin 1.9.24 和 ARM64 JVM 编译平台无关的源码及六个 JUnit 类，35 项通过，日志位于 `~/iir-build/android-core.8aJcfi/junit.log`。待完成独立复审及 Android 构建入口验证。当前 Android Gradle 插件使用的 Google Maven Linux AAPT2 `8.6.1-11315950` 实查为 x86-64 ELF，构建板为 AArch64；本轮尚未验证完整 APK。
 
 ## 治理任务池
 
