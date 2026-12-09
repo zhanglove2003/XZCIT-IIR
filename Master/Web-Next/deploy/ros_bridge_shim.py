@@ -506,8 +506,6 @@ class BridgeShim(Node):
         # Throttle image base64 encoding to ~20 Hz (0.05 s) for responsive Web preview without overloading CPU.
         # 将相机图像 base64 编码节流至约 20 Hz（0.05 s），既保证前端 15+ fps 流畅画面又避免满帧编码浪费 CPU。
         self._img_last_emit = 0.0
-        self._scan_n = 0
-        self._scan_t0 = time.time()
         self._scan_last_emit = 0.0  # 100Hz 源节流到 20Hz：点云桶驻留渲染用不到全速率
         self._imu_n = 0
         self._imu_t0 = time.time()
@@ -664,11 +662,7 @@ class BridgeShim(Node):
                 continue
             valid += 1
             pts.append([deg, round(float(r), 3)])
-        self._scan_n += 1
         now = time.time()
-        if now - self._scan_t0 > 2.0:
-            self._scan_n = 0
-            self._scan_t0 = now
         # numpy 全局重定位缓存：保持最近一批完整 scan（含无效点 0.0，
         # relocalize._extract_scan 会按 MIN_RANGE_M 过滤；锁保护防并发读）
         with self._reloc_lock:

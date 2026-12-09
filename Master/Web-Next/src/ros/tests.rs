@@ -105,17 +105,6 @@ fn test_media_frames_last_wins() {
     let _guard = guard();
     init_all();
     assert!(apply_frame(&frame(
-        "scan",
-        json!({ "p": [[0.0, 1.5], [90.0, 0.0], [180.0, 2.25]], "n": 2, "all": 3 })
-    )));
-    {
-        let media = media::global().snapshot();
-        assert_eq!(media.scan_seq, 1);
-        assert_eq!(media.scan_valid, 2);
-        assert_eq!(media.scan.len(), 3);
-        assert_eq!(media.scan[0], (0.0, 1.5));
-    }
-    assert!(apply_frame(&frame(
         "pose",
         json!({ "pose": { "x": 1.234, "y": -0.5, "th": std::f64::consts::FRAC_PI_2 } })
     )));
@@ -138,6 +127,22 @@ fn test_media_frames_last_wins() {
     // 坏帧跳过不拒整批
     assert!(!apply_frame(&frame("img", json!({}))));
     assert!(!apply_frame(&frame("unknown_t", json!({}))));
+}
+
+#[test]
+fn test_scan_applier_accepts_the_ros_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/scan-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let expected: Vec<(f64, f64)> = serde_json::from_value(sample["p"].clone()).unwrap();
+    assert!(apply_frame(sample));
+
+    let media = media::global().snapshot();
+    assert_eq!(media.scan_seq, 1);
+    assert_eq!(media.scan_valid as u64, sample["n"].as_u64().unwrap());
+    assert_eq!(media.scan.as_slice(), expected.as_slice());
 }
 
 #[test]

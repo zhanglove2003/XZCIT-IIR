@@ -155,12 +155,12 @@ jobs:
           colcon test --base-paths src --event-handlers console_cohesion+
           python3 "$GITHUB_WORKSPACE/.github/scripts/require_ros2_test_reports.py" build
           colcon test-result --verbose
-      - name: Verify the ROS shim map wire contract
+      - name: Verify the ROS shim wire contracts
         shell: bash
         run: |
           source /opt/ros/humble/setup.bash
           source "$GITHUB_WORKSPACE/Master/ROS/ros2_ws/install/setup.bash"
-          python3 -m pytest -q Master/Web-Next/deploy/test_bridge_map_contract.py
+          python3 -m pytest -q Master/Web-Next/deploy/test_bridge_wire_contract.py
 
   # 5) Gateway and deployment unit/integration tests.
   # 5）Gateway 与部署单元/集成测试。
