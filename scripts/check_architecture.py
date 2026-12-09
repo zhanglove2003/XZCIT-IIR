@@ -43,6 +43,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tokenize
@@ -610,7 +611,6 @@ _ENV_PATTERNS_DOTALL = (
     re.compile(r"os\.getenv\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", re.DOTALL),
     re.compile(r"env::var(?:_os)?\(\s*\"([A-Za-z_][A-Za-z0-9_]*)\"", re.DOTALL),
 )
-_ENV_SERVICE_RE = re.compile(r"^\s*Environment=([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _ENV_SHELL_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 _ENV_SCHEMA_PATH = "deploy/ENV_SCHEMA.md"
 _ENV_SCHEMA_HEADER = "| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |"
@@ -626,17 +626,48 @@ def _env_candidates(rel: str, lines: list[str]) -> set[str]:
     for line in lines:
         for pat in _ENV_PATTERNS:
             names.update(pat.findall(line))
-        if rel.endswith(".service"):
-            m = _ENV_SERVICE_RE.match(line)
-            if m:
-                names.add(m.group(1))
         if rel.endswith((".sh", ".service")):
             names.update(_ENV_SHELL_RE.findall(line))
+    if rel.endswith(".service"):
+        names.update(_systemd_environment_names(lines))
     if rel.endswith((".py", ".rs")):
         text = "\n".join(lines)
         for pat in _ENV_PATTERNS_DOTALL:
             names.update(pat.findall(text))
     return {n for n in names if n.startswith("OPI_") or n.startswith("WEB_")}
+
+
+def _systemd_environment_names(lines: list[str]) -> set[str]:
+    """Find every assignment name in systemd Environment= directives.
+
+    systemd permits several quoted or unquoted assignments on one directive
+    and backslash-continued directives. Parse its whitespace-separated words
+    so assignments inside a quoted value are not mistaken for new variables.
+    """
+    names: set[str] = set()
+    directive = ""
+    for line in lines:
+        stripped = line.strip()
+        if not directive:
+            if not stripped.startswith("Environment="):
+                continue
+            directive = stripped.partition("=")[2]
+        else:
+            directive += " " + stripped
+        if directive.endswith("\\"):
+            directive = directive[:-1]
+            continue
+        try:
+            words = shlex.split(directive, comments=False, posix=True)
+        except ValueError:
+            directive = ""
+            continue
+        for word in words:
+            name, separator, _value = word.partition("=")
+            if separator and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                names.add(name)
+        directive = ""
+    return names
 
 
 def _registered_env_names(lines: list[str]) -> set[str]:

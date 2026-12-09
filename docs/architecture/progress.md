@@ -116,6 +116,12 @@
 - 香橙派复验 `47da189` 的业务源码和 `8cb8708` 的 Fleet MCP CI 步骤。仓库、Gateway、OTA、BLE、完整部署目录及 ROS 独立测试共通过 744 项及 100 个子用例，其中 Caddy 使用板上 2.8.4 二进制；Fleet MCP 在独立环境通过另 5 项。ROS 2 Humble 完成 8 个包构建、7 份测试报告，共 1,508 项、0 失败、4 跳过，另通过 4 项桥接契约。STM32 交叉构建产出 ELF、HEX、BIN，宿主 CTest 7 项通过，浏览器逻辑 91 项和 JS 语法检查通过。详细日志位于 `~/iir-build/ota-version-lock.Fx2LqS/`。
 - Android 候选 `b1845ca1` 将系统安装器调用移到已有 UI 动作入口，OTA 协调器只处理下载和设备升级。香橙派用 Kotlin 1.9.24 和 ARM64 JVM 编译平台无关的源码及六个 JUnit 类，35 项通过，日志位于 `~/iir-build/android-core.8aJcfi/junit.log`。待完成独立复审及 Android 构建入口验证。当前 Android Gradle 插件使用的 Google Maven Linux AAPT2 `8.6.1-11315950` 实查为 x86-64 ELF，构建板为 AArch64；本轮尚未验证完整 APK。
 
+## 最近治理批次
+
+| 批次 | 结果 |
+|---|---|
+| R5 systemd 环境变量扫描 | 门禁此前只识别 `Environment=` 行首的第一个未加引号变量。现在按 systemd 单词规则读取同一指令的多个赋值、引号赋值和反斜杠续行，并排除变量值内部看似赋值的文本。新增回归后架构门禁测试 84 项通过，真实 Git 索引的 R1–R6 全部通过。独立复审无阻塞问题。 |
+
 ## 治理任务池
 
 | 状态 | 项目 | 收敛路径 / 验证 |

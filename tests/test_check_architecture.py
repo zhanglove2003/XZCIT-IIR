@@ -477,6 +477,27 @@ def test_r5_reads_legacy_names_from_registry_rows(tmp_path: Path) -> None:
     _assert_clean(run_gate(root))
 
 
+@pytest.mark.parametrize('directive', [
+    'Environment=OPI_FIRST=one WEB_SECOND=two',
+    'Environment="OPI_FIRST=one" "WEB_SECOND=two words"',
+    'Environment=OPI_FIRST=one \\\n    WEB_SECOND=two',
+])
+def test_r5_scans_all_systemd_environment_assignments(tmp_path: Path, directive: str) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/example.service', '[Service]\n' + directive + '\n')
+    result = run_gate(root)
+    _assert_hit(result, 'R5')
+    assert 'OPI_FIRST' in result.stdout
+    assert 'WEB_SECOND' in result.stdout
+
+
+def test_r5_does_not_parse_assignment_text_inside_systemd_value(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    inject(root, 'deploy/systemd/example.service',
+           '[Service]\nEnvironment=IIR_MESSAGE="OPI_NOT_A_VARIABLE=value"\n')
+    _assert_clean(run_gate(root))
+
+
 def test_r5_ignores_legacy_names_mentioned_in_prose(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     inject(root, 'deploy/ENV_SCHEMA.md', ENV_TABLE +
