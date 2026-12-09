@@ -71,7 +71,7 @@ install -D -m 0755 "$IIR_DEPLOY_DIR/piper.sh" "$(dirname "$IIR_PYTHON")/piper"
 set +u
 source "$IIR_ROS_SETUP"
 set -u
-colcon build --base-paths "$root/Master/ROS/ros2_ws/src" --packages-select iir_interfaces c50c_odom c50c_uart3 opi_robot iir_vision_rknn iir_interaction iir_navigation --build-base "$root/Master/ROS/ros2_ws/build" --install-base "$root/Master/ROS/ros2_ws/install"
+bash "$IIR_DEPLOY_DIR/build-ros-workspace.sh" "$root/Master/ROS/ros2_ws"
 prebuilt_web="$root/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
 if command -v cargo >/dev/null 2>&1; then
     cargo build --offline --release --manifest-path "$root/Master/Web-Next/Cargo.toml"

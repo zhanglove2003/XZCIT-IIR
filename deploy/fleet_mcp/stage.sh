@@ -27,9 +27,7 @@ if [ "${2:-}" = "--precheck" ]; then
   fi
   exit 0
 fi
-colcon --log-base "$release/colcon-log" build --base-paths "$workspace/src" \
-  --packages-select iir_interfaces c50c_odom c50c_uart3 opi_robot iir_vision_rknn iir_interaction iir_navigation \
-  --build-base "$workspace/build" --install-base "$workspace/install"
+bash "$tree/deploy/build-ros-workspace.sh" "$workspace" --log-base "$release/colcon-log"
 
 export LD_LIBRARY_PATH="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu:$release/rockchip/sysroot/lib/aarch64-linux-gnu:$release/rockchip/prefix/lib"
 export GST_PLUGIN_SYSTEM_PATH_1_0="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu/gstreamer-1.0:$release/rockchip/prefix/lib/aarch64-linux-gnu/gstreamer-1.0"
