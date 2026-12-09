@@ -1,8 +1,10 @@
 # C50C Web-Next 桥接协议（`/bridge`）
 
-本文是 `deploy/ros_bridge_shim.py`（板端垫片）与 `src/ros.rs`（Web-Next 桥接层）
+本文是 `deploy/ros_bridge_shim.py`（板端垫片）与 `src/ros/`（Web-Next 桥接层）
 之间的线上契约，部署报告直接引用。旧实现对照行号均指旧仓库
 `Web/opi_robot/web_node/`（web_debug.py 等）。
+
+地图载荷样例由垫片和 Rust 测试共用。两端验证栅格解压内容、地图元数据及地图 ID。[地图帧样例](fixtures/map-frame.json)
 
 ## 0. 总览
 

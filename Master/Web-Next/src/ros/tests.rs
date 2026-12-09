@@ -144,26 +144,21 @@ fn test_media_frames_last_wins() {
 fn test_map_applier_decodes_and_binds_map_id() {
     let _guard = guard();
     init_all();
-    // 栅格内容 [0,100,255] → zlib+base64
-    let raw_grid: Vec<u8> = vec![0u8, 100, 255];
-    use base64::Engine as _;
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    std::io::Write::write_all(&mut z, &raw_grid).unwrap();
-    let compressed = z.finish().unwrap();
-    let d = base64::engine::general_purpose::STANDARD.encode(&compressed);
-    let expect_id = safety::sha256_hex(&raw_grid)[..16].to_string();
-    assert!(apply_frame(&frame(
-        "map",
-        json!({ "seq": 5, "w": 3, "h": 1, "res": 0.05, "ox": -8.28, "oy": -8.03, "d": d })
-    )));
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/map-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let d = sample["d"].as_str().unwrap();
+    assert!(apply_frame(sample));
     let hub = safety::global();
     {
         let ctl = hub.control.lock().unwrap();
-        assert_eq!(ctl.current_map_id.as_deref(), Some(expect_id.as_str()));
+        assert_eq!(ctl.current_map_id.as_deref(), fixture["map_id"].as_str());
     }
     let media = media::global().snapshot();
     assert_eq!(media.grid.seq, 5);
-    assert_eq!(media.grid.w, 3);
+    assert_eq!((media.grid.w, media.grid.h), (3, 1));
+    assert_eq!(media.grid.res, 0.0625);
+    assert_eq!((media.grid.ox, media.grid.oy), (-8.25, -8.0));
     assert_eq!(media.grid.data_b64.as_ref(), d);
 
     // The bridge may restart with a lower sequence and omit the resolution.

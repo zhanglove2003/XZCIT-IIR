@@ -688,23 +688,18 @@ class BridgeShim(Node):
         if self._map_seq == 1:
             log('收到首帧 /map：%dx%d res=%.3f（全局重定位栅格缓存就绪）'
                 % (int(info.width), int(info.height), float(info.resolution)))
-        map_grid = {
+        map_metadata = {
+            'seq': self._map_seq,
             'w': int(info.width),
             'h': int(info.height),
             'res': float(info.resolution),
             'ox': float(info.origin.position.x),
             'oy': float(info.origin.position.y),
-            'data': data,
-            'seq': self._map_seq,
         }
+        map_grid = {**map_metadata, 'data': data}
         map_frame = {
             't': 'map',
-            'seq': self._map_seq,
-            'w': int(info.width),
-            'h': int(info.height),
-            'res': float(info.resolution),
-            'ox': float(info.origin.position.x),
-            'oy': float(info.origin.position.y),
+            **map_metadata,
             'd': base64.b64encode(zlib.compress(data, 6)).decode('ascii'),
         }
         with self._reloc_lock:
