@@ -4,20 +4,20 @@ XZCIT-IIR 巡检业务网关的 FastAPI 应用。
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
-import json
 import logging
+import threading
 
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from iir_common.auth import verify_admin_bearer
+from iir_common.http_auth import verify_admin_bearer
+from iir_common.websocket import WebSocketBroadcast
 
 from .backends import build_backend
 from .history import CaptureHistory
@@ -34,46 +34,6 @@ _MEDIA_TYPES = {
 }
 
 
-class ConnectionManager:
-    """Track live inspection WebSocket clients and fan out alerts.
-    跟踪在线巡检 WebSocket 客户端并广播告警。
-    """
-
-    def __init__(self):
-        self._connections: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register one browser connection.
-        接受并登记一个浏览器连接。
-        """
-        await websocket.accept()
-        async with self._lock:
-            self._connections.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        """Remove one browser connection if still registered.
-        移除仍已登记的浏览器连接。
-        """
-        async with self._lock:
-            self._connections.discard(websocket)
-
-    async def broadcast(self, payload: dict) -> None:
-        """Send one JSON payload to every live client.
-        向所有在线客户端发送一条 JSON 载荷。
-        """
-        text = json.dumps(payload, ensure_ascii=False)
-        async with self._lock:
-            targets = list(self._connections)
-        for websocket in targets:
-            try:
-                await websocket.send_text(text)
-            except Exception:
-                # Drop broken clients instead of failing the capture request.
-                # 丢弃断开的客户端，避免拖垮抓拍请求。
-                await self.disconnect(websocket)
-
-
 def create_app(settings: Settings | None = None, backend_factory=None, ota_state_factory=None) -> FastAPI:
     """Create the gateway application with injectable settings and backend.
     使用可注入的配置与后端创建网关应用。
@@ -82,29 +42,38 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
     resolved.media_dir.mkdir(parents=True, exist_ok=True)
     history = CaptureHistory(resolved.history_file, resolved.max_history)
     factory = backend_factory or build_backend
-    capture_backend = factory(resolved, history)
-    manager = ConnectionManager()
+    capture_backend = factory(resolved)
+    capture_lock = threading.Lock()
+    manager = WebSocketBroadcast()
+
+    def capture_and_archive(request: CaptureRequest) -> CaptureRecord:
+        # Keep capture and history in the same order, and serialize ROS client use.
+        # 串行使用 ROS 客户端，使抓拍与历史写入顺序一致。
+        with capture_lock:
+            record = capture_backend.capture(request)
+            history.append(record)
+            return record
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """Release backend resources when the server shuts down.
         服务器关闭时释放后端资源。
         """
-        try:
-            if ota_state_factory is not None:
-                app.state.ota_state = ota_state_factory()
-            else:
-                app.state.ota_state = RosStateCollector(
+        with ExitStack() as cleanup:
+            cleanup.callback(capture_backend.close)
+            try:
+                if ota_state_factory is not None:
+                    collector = ota_state_factory()
+                else:
+                    collector = RosStateCollector(
+                        require_charging_status=resolved.require_charging_status)
+            except (ImportError, RuntimeError) as exc:
+                logging.getLogger(__name__).error('OTA ROS state unavailable: %s', exc)
+                collector = StateCollector(
                     require_charging_status=resolved.require_charging_status)
-        except (ImportError, RuntimeError) as exc:
-            logging.getLogger(__name__).error('OTA ROS state unavailable: %s', exc)
-            app.state.ota_state = StateCollector(
-                require_charging_status=resolved.require_charging_status)
-        try:
+            cleanup.callback(collector.close)
+            app.state.ota_state = collector
             yield
-        finally:
-            app.state.ota_state.close()
-            capture_backend.close()
 
     app = FastAPI(
         title='XZCIT-IIR Inspection Gateway',
@@ -157,7 +126,7 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
         触发一次巡检抓拍并广播产生的告警。
         """
         try:
-            record = await run_in_threadpool(capture_backend.capture, request)
+            record = await run_in_threadpool(capture_and_archive, request)
         except Exception as exc:
             logging.getLogger(__name__).error('Inspection capture failed: %s', exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -194,6 +163,11 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
             raise HTTPException(status_code=404, detail='capture not found')
         return item
 
+    @app.get(
+        '/captures/{filename}', name='capture_media',
+        description=("Compatibility alias for Caddy's /captures/* reverse-proxy prefix.\n"
+                     'Caddy /captures/* 反代前缀的兼容媒体路由。'),
+    )
     @app.get('/media/{filename}')
     async def media(filename: str):
         """Serve archived SVG/JPEG artefacts without allowing path traversal.
@@ -207,30 +181,15 @@ def create_app(settings: Settings | None = None, backend_factory=None, ota_state
         return FileResponse(
             path, media_type=_MEDIA_TYPES.get(path.suffix.lower(), 'application/octet-stream'))
 
-    @app.get('/captures/{filename}')
-    async def capture_media(filename: str):
-        """Compatibility alias for Caddy's /captures/* reverse-proxy prefix.
-        Caddy /captures/* 反代前缀的兼容媒体路由。
-        """
-        return await media(filename)
-
     @app.websocket('/ws/inspection')
     async def inspection_socket(websocket: WebSocket):
         """Push snapshots on connect and alerts after every capture.
         连接时推送快照，每次抓拍后推送告警。
         """
-        await manager.connect(websocket)
-        try:
+        async def snapshot() -> dict:
             items = await run_in_threadpool(history.recent, 1)
-            await websocket.send_json({'t': 'inspection_snapshot', 'items': items})
-            while True:
-                try:
-                    await asyncio.wait_for(websocket.receive_text(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({'t': 'ping'})
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await manager.disconnect(websocket)
+            return {'t': 'inspection_snapshot', 'items': items}
+
+        await manager.serve(websocket, snapshot)
 
     return app

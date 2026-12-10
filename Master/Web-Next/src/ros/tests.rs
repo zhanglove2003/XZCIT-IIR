@@ -1,4 +1,5 @@
 use super::*;
+use crate::media;
 use serde_json::json;
 
 /// 测试共享进程级静态（OnceLock 全局 + 命令队列 + 媒体槽），必须串行。
@@ -99,40 +100,114 @@ fn test_token_check_constant_time() {
     assert!(token_ok(&h), "对令牌必须放行");
 }
 
-#[test]
-fn test_media_frames_last_wins() {
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn bridge_routes_preserve_the_json_response_contract() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+
     let _guard = guard();
     init_all();
-    assert!(apply_frame(&frame(
-        "scan",
-        json!({ "p": [[0.0, 1.5], [90.0, 0.0], [180.0, 2.25]], "n": 2, "all": 3 })
-    )));
-    {
-        let media = fake::media_slot().read().unwrap();
-        assert_eq!(media.scan_seq, 1);
-        assert_eq!(media.scan_valid, 2);
-        assert_eq!(media.scan.len(), 3);
-        assert_eq!(media.scan[0], (0.0, 1.5));
+    let app = super::router(&Arc::new(setup().clone()));
+    let frames = "/bridge/frames";
+    let commands = "/bridge/commands?wait_ms=0";
+    let mut cases = vec![
+        (
+            "POST",
+            frames,
+            r#"{"frames":[]}"#,
+            setup().bridge_token.as_deref(),
+            StatusCode::OK,
+            json!({"ok":true,"accepted":0,"cmds_pending":false}),
+        ),
+        (
+            "POST",
+            frames,
+            "{",
+            setup().bridge_token.as_deref(),
+            StatusCode::BAD_REQUEST,
+            json!({"ok":false,"error":"bad_json"}),
+        ),
+        (
+            "GET",
+            commands,
+            "",
+            setup().bridge_token.as_deref(),
+            StatusCode::OK,
+            json!({"cmds":[],"cursor":0}),
+        ),
+    ];
+    for (method, uri) in [("POST", frames), ("GET", commands)] {
+        for token in [None, Some("wrong")] {
+            cases.push((
+                method,
+                uri,
+                "",
+                token,
+                StatusCode::UNAUTHORIZED,
+                json!({"ok":false,"error":"unauthorized"}),
+            ));
+        }
     }
-    assert!(apply_frame(&frame(
+    for (method, uri, body, token, status, expected) in cases {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header("x-bridge-token", token);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {uri}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    }
+}
+
+#[test]
+fn test_pose_applier_accepts_the_ros_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/pose-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let expected = &sample["pose"];
+    assert!(apply_frame(sample));
+    let pose = media::global().snapshot().pose.unwrap();
+    assert_eq!(
+        pose.position,
+        (
+            expected["x"].as_f64().unwrap(),
+            expected["y"].as_f64().unwrap(),
+            expected["th"].as_f64().unwrap(),
+        )
+    );
+    assert!(!apply_frame(&frame(
         "pose",
-        json!({ "pose": { "x": 1.234, "y": -0.5, "th": std::f64::consts::FRAC_PI_2 } })
+        json!({ "pose": { "x": 0.0 } })
     )));
-    {
-        let media = fake::media_slot().read().unwrap();
-        assert_eq!(media.pose, (1.234, -0.5, std::f64::consts::FRAC_PI_2));
-        // now_ms() 在进程头几毫秒就是合法的 0，只判「不超过当前时刻」。
-        assert!(media.pose_mono_ms <= safety::now_ms());
-    }
-    assert!(apply_frame(&frame(
-        "img",
-        json!({ "d": "aGVsbG8=", "w": 384, "h": 216, "mime": "image/jpeg" })
-    )));
-    {
-        let media = fake::media_slot().read().unwrap();
-        assert_eq!(media.image_seq, 1);
-        assert_eq!(media.image_w, 384);
-        assert_eq!(media.image_mime, "image/jpeg");
+    let retained = media::global().snapshot().pose.unwrap();
+    assert_eq!((retained.seq, retained.position), (pose.seq, pose.position));
+}
+
+#[test]
+fn test_image_applier_accepts_the_ros_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let frames: Vec<Value> =
+        serde_json::from_str(include_str!("../../deploy/fixtures/image-frames.json")).unwrap();
+    for (index, sample) in frames.iter().enumerate() {
+        assert!(apply_frame(sample));
+        let media = media::global().snapshot();
+        assert_eq!(media.image_seq as usize, index + 1);
+        assert_eq!(media.image_b64.as_ref(), sample["d"].as_str().unwrap());
+        assert_eq!(u64::from(media.image_w), sample["w"].as_u64().unwrap_or(0));
+        assert_eq!(u64::from(media.image_h), sample["h"].as_u64().unwrap_or(0));
+        assert_eq!(media.image_mime, sample["mime"].as_str().unwrap());
     }
     // 坏帧跳过不拒整批
     assert!(!apply_frame(&frame("img", json!({}))));
@@ -140,30 +215,53 @@ fn test_media_frames_last_wins() {
 }
 
 #[test]
+fn test_scan_applier_accepts_the_ros_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/scan-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let expected: Vec<(f64, f64)> = serde_json::from_value(sample["p"].clone()).unwrap();
+    assert!(apply_frame(sample));
+
+    let media = media::global().snapshot();
+    assert_eq!(media.scan_seq, 1);
+    assert_eq!(media.scan_valid as u64, sample["n"].as_u64().unwrap());
+    assert_eq!(media.scan.as_slice(), expected.as_slice());
+}
+
+#[test]
 fn test_map_applier_decodes_and_binds_map_id() {
     let _guard = guard();
     init_all();
-    // 栅格内容 [0,100,255] → zlib+base64
-    let raw_grid: Vec<u8> = vec![0u8, 100, 255];
-    use base64::Engine as _;
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    std::io::Write::write_all(&mut z, &raw_grid).unwrap();
-    let compressed = z.finish().unwrap();
-    let d = base64::engine::general_purpose::STANDARD.encode(&compressed);
-    let expect_id = safety::sha256_hex(&raw_grid)[..16].to_string();
-    assert!(apply_frame(&frame(
-        "map",
-        json!({ "seq": 5, "w": 3, "h": 1, "res": 0.05, "ox": -8.28, "oy": -8.03, "d": d })
-    )));
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../deploy/fixtures/map-frame.json")).unwrap();
+    let sample = &fixture["frame"];
+    let d = sample["d"].as_str().unwrap();
+    assert!(apply_frame(sample));
     let hub = safety::global();
     {
         let ctl = hub.control.lock().unwrap();
-        assert_eq!(ctl.current_map_id.as_deref(), Some(expect_id.as_str()));
+        assert_eq!(ctl.current_map_id.as_deref(), fixture["map_id"].as_str());
     }
-    let media = fake::media_slot().read().unwrap();
+    let media = media::global().snapshot();
     assert_eq!(media.grid.seq, 5);
-    assert_eq!(media.grid.w, 3);
+    assert_eq!((media.grid.w, media.grid.h), (3, 1));
+    assert_eq!(media.grid.res, 0.0625);
+    assert_eq!((media.grid.ox, media.grid.oy), (-8.25, -8.0));
     assert_eq!(media.grid.data_b64.as_ref(), d);
+
+    // The bridge may restart with a lower sequence and omit the resolution.
+    assert!(apply_frame(&frame(
+        "map",
+        json!({ "seq": 1, "w": 1, "h": 3, "d": d })
+    )));
+    let after_restart = media::global().snapshot();
+    assert_eq!(after_restart.grid.seq, 6);
+    assert_eq!((after_restart.grid.w, after_restart.grid.h), (1, 3));
+    assert_eq!(after_restart.grid.res, 0.05);
+    assert_eq!(media.grid.seq, 5);
+    assert_eq!((media.grid.w, media.grid.h), (3, 1));
 }
 
 #[test]
@@ -724,6 +822,62 @@ fn test_assemble_status_from_raw() {
 }
 
 #[test]
+fn test_manual_task_status_preserves_the_wire_contract() {
+    let _guard = guard();
+    init_all();
+    let initial = serde_json::to_value(StatusPayload::initial("ros", 0)).unwrap();
+    assert_eq!(initial.pointer("/task/manual"), Some(&Value::Null));
+
+    let nav_frame = frame("cmd", json!({ "which": "nav", "vx": 0.3, "wz": 0.0 }));
+    assert!(apply_frame(&nav_frame));
+    let store = crate::state::global();
+    assemble_status();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["state"], "nav");
+    assert_eq!(
+        task["manual"],
+        json!({
+            "active": false, "input": 0.0, "direction": "forward",
+            "remaining": null, "beats": 0, "stops": 0
+        })
+    );
+
+    let hub = safety::global();
+    let deadline = safety::now_ms() + 10_123;
+    {
+        let mut ctl = hub.control.lock().unwrap();
+        let manual = &mut ctl.manual;
+        manual.owner = Some(42);
+        manual.speed = 0.25;
+        manual.direction = "left".to_string();
+        manual.deadline_ms = Some(deadline);
+        manual.beats = 5;
+        manual.stops = 2;
+    }
+    assert!(apply_frame(&nav_frame));
+    let before = safety::now_ms();
+    assemble_status();
+    let after = safety::now_ms();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["state"], "manual");
+    let remaining = task["manual"]["remaining"].as_f64().unwrap();
+    let remaining_at = |now| deadline.saturating_sub(now) as f64 / 1_000.0;
+    assert!((remaining_at(after)..=remaining_at(before)).contains(&remaining));
+    assert_eq!(
+        task["manual"],
+        json!({
+            "active": true, "input": 0.25, "direction": "left",
+            "remaining": remaining, "beats": 5, "stops": 2
+        })
+    );
+
+    hub.control.lock().unwrap().manual.deadline_ms = Some(0);
+    assemble_status();
+    let task = serde_json::to_value(store.snapshot().task).unwrap();
+    assert_eq!(task["manual"]["remaining"], 0.0);
+}
+
+#[test]
 fn test_battery_display_filter_monotonic_discharge() {
     let mut f = BatteryDisplayFilter::default();
     // Start at 23.16 V -> 23.2 V (90% on [20.5, 23.5]).
@@ -798,6 +952,51 @@ fn test_cmd_ack_preserves_detail() {
     assert_eq!(detail.get("yaw_deg").and_then(Value::as_f64), Some(-1.0));
     assert_eq!(detail.get("hit_ratio").and_then(Value::as_f64), Some(0.93));
     assert_eq!(detail.get("match_ms").and_then(Value::as_f64), Some(3150.0));
+}
+
+#[test]
+fn test_nav_rejections_preserve_the_public_view() {
+    let _guard = guard();
+    init_all();
+    let hub = safety::global();
+
+    let (ok, view) = cancel_nav_goal();
+    assert!(!ok);
+    assert_eq!(
+        view,
+        json!({
+            "state": "idle", "goal": null, "age": null,
+            "feedback": null, "feedback_age": null, "result": "",
+            "error": "当前没有导航目标", "plan_error": "", "client": false, "seq": 0
+        })
+    );
+
+    assert!(apply_frame(&frame("bridge_hello", json!({ "topics": {} }))));
+    assert!(apply_frame(&frame("probe", json!({ "nav_ready": true }))));
+    {
+        let mut ctl = hub.control.lock().unwrap();
+        ctl.nav.state = "active";
+        ctl.nav.goal = Some(safety::Goal {
+            x: 1.25,
+            y: -0.5,
+            yaw: None,
+        });
+        ctl.nav.goal_t_ms = Some(u64::MAX);
+        ctl.nav.seq = 7;
+        ctl.nav.result = "accepted".to_string();
+    }
+    let (ok, view) = request_nav_goal(f64::NAN, 1.0, None);
+    assert!(!ok);
+    assert_eq!(
+        view,
+        json!({
+            "state": "active", "goal": {"x": 1.25, "y": -0.5, "yaw": null}, "age": 0.0,
+            "feedback": null, "feedback_age": null, "result": "accepted",
+            "error": "目标坐标不是数字", "plan_error": "", "client": true, "seq": 7
+        })
+    );
+    assert_eq!(hub.nav_view(), view);
+    assert!(queue_slot().st.lock().unwrap().ring.is_empty());
 }
 
 #[test]

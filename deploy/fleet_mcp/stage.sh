@@ -4,16 +4,15 @@ set -euo pipefail
 release=${1:?release directory required}
 tree="$release/tree"
 workspace="$tree/Master/ROS/ros2_ws"
-test -f /opt/ros/humble/setup.bash
-test -f /opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
+IIR_ROS_SETUP=/opt/ros/humble/setup.bash
+IIR_ROS_WS_SETUP=/opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
+test -f "$IIR_ROS_SETUP"
+test -f "$IIR_ROS_WS_SETUP"
 test -x "$tree/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
 test -x "$release/rockchip/bin/gst-launch-1.0"
 test -x /opt/iir/current/third_party/caddy/caddy
 
-set +u
-source /opt/ros/humble/setup.bash
-source /opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
-set -u
+source "$tree/deploy/ros-environment.sh"
 if [ "${2:-}" = "--precheck" ]; then
   missing=()
   for package in rclpy sensor_msgs diagnostic_msgs nav_msgs geometry_msgs tf2_ros std_msgs \
@@ -27,9 +26,7 @@ if [ "${2:-}" = "--precheck" ]; then
   fi
   exit 0
 fi
-colcon --log-base "$release/colcon-log" build --base-paths "$workspace/src" \
-  --packages-select iir_interfaces c50c_odom c50c_uart3 opi_robot iir_vision_rknn iir_interaction iir_navigation \
-  --build-base "$workspace/build" --install-base "$workspace/install"
+bash "$tree/deploy/build-ros-workspace.sh" "$workspace" --log-base "$release/colcon-log"
 
 export LD_LIBRARY_PATH="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu:$release/rockchip/sysroot/lib/aarch64-linux-gnu:$release/rockchip/prefix/lib"
 export GST_PLUGIN_SYSTEM_PATH_1_0="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu/gstreamer-1.0:$release/rockchip/prefix/lib/aarch64-linux-gnu/gstreamer-1.0"

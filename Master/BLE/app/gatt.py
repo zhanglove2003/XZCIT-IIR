@@ -16,6 +16,8 @@ import os
 import socket
 import threading
 
+from iir_common.robot_preferences import load_prefs
+
 from .protocol import (
     CHAR_PROV_RESULT_UUID,
     CHAR_STATUS_UUID,
@@ -34,8 +36,8 @@ from .protocol import (
 )
 from .settings import Settings
 from .state import Provisioner
-from .status import build_status, read_battery, read_ipv4, read_prefs
-from .wifi import run_nmcli, scan_wifi
+from .status import build_status, read_battery
+from .wifi import current_ssid, read_ipv4, scan_wifi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -322,9 +324,7 @@ class GattServer:
             }
 
         hostname = socket.gethostname()
-        advertisement = _Advertisement(
-            advertise_name(hostname, self._settings.name_prefix, 24),
-        )
+        advertisement = _Advertisement(advertise_name(hostname, self._settings.name_prefix))
 
         self._bus.export(APP_PATH, _ObjectManager(objects))
         self._bus.export(SERVICE_PATH, _Service(SERVICE_UUID))
@@ -341,27 +341,11 @@ class GattServer:
         await advertising_manager.call_register_advertisement(ADV_PATH, {})
         _LOGGER.info('BLE GATT application registered on %s', self._settings.adapter)
 
-    def _current_ssid(self) -> str | None:
-        try:
-            result = run_nmcli(['-t', '-f', 'ACTIVE,SSID', 'dev', 'wifi', 'list'], timeout=5.0)
-        except Exception:  # noqa: BLE001 - status must stay best effort
-            return None
-        if result.returncode != 0:
-            return None
-        for line in str(result.stdout or '').splitlines():
-            active, separator, ssid = line.partition(':')
-            if not separator or active.strip().lower() != 'yes':
-                continue
-            ssid = ssid.replace('\\:', ':').replace('\\\\', '\\').strip()
-            if ssid:
-                return ssid
-        return None
-
     def _read_status(self) -> bytes:
-        prefs = read_prefs(str(self._settings.prefs_path))
+        prefs = load_prefs(str(self._settings.prefs_path))
         status = build_status(
             socket.gethostname(),
-            self._current_ssid(),
+            current_ssid(),
             read_ipv4(),
             prefs,
             read_battery(),

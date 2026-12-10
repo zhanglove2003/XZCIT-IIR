@@ -26,14 +26,18 @@ function fixture() {
     $: element,
     T: (el, text) => { if (el) el.textContent = text; },
     num: (v, d, u) => typeof v === 'number' ? v.toFixed(d) + u : '—',
-    setB: (el, text) => { if (el) el.textContent = text; },
+    setB: (el, text, tone) => { if (el) { el.textContent = text; el.tone = tone; } },
     led() {}, midEllide: (el, text) => { el.textContent = text; },
   };
-  const App = { util, Audio: { renderMic() {}, syncSpkFill() {} }, Teleop: { syncPadHint() {} } };
-  const window = { C50C: { Store, App } };
+  const App = { Teleop: { syncPadHint() {} } };
+  const window = { C50C: { Store, Ui: util, App } };
   const document = { querySelector: () => null, querySelectorAll: () => [] };
-  const file = path.resolve(__dirname, '..', 'js', 'app-status.js');
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), { window, document });
+  const scripts = path.resolve(__dirname, '..', 'js');
+  const context = vm.createContext({ window, document });
+  for (const script of ['app-status.js']) {
+    const file = path.join(scripts, script);
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+  }
   return { elements, element, ui, status, render: App.Status };
 }
 
@@ -64,6 +68,35 @@ test('online chassis preserves ultrasonic fault, lock and healthy states', () =>
   assert.equal(f.element('ov-n-us').textContent, '正常');
 });
 
+test('ultrasonic badges and verdict consistently distinguish missing and stale data', () => {
+  const f = fixture();
+  const cases = [
+    [undefined, { ok: true, latched: true }, '离线', false, '离线', '—', '底盘无新鲜遥测'],
+    [{ state: 'stale', ultrasonic_m: 0.18 }, { ok: true }, '离线', false, '离线', '—', '底盘无新鲜遥测'],
+    [{ state: 'fresh' }, undefined, '—', null, undefined, '—'],
+    [{ state: 'fresh' }, { ok: true, latched: true }, '锁存', false, '锁存', '无回波', '近距障碍'],
+    [{ state: 'fresh' }, { ok: false, distance_m: 0.24 }, '故障', false, '故障', '0.24 m', '超声波读数无效'],
+    [{ state: 'fresh', ultrasonic_m: 0.15 }, { ok: true, distance_m: 0.24 }, '正常', true, undefined, '0.15 m'],
+  ];
+  for (const [chassis, sample, text, tone, verdict, distance, explanation] of cases) {
+    f.status.chassis = chassis;
+    f.status.drive_safety.ultrasonic = sample;
+    f.render.renderOverview();
+    f.render.renderCtrl();
+    for (const id of ['ov-n-us', 'sn-us-st']) {
+      assert.equal(f.element(id).textContent, text);
+      assert.equal(f.element(id).tone, tone);
+    }
+    assert.equal(f.element('sn-us-dist').textContent, distance);
+    const detail = f.element('ov-verdict-detail').textContent;
+    if (verdict) {
+      assert.ok(detail.includes('超声波' + verdict));
+      assert.ok(f.element('ov-verdict-list').innerHTML.includes(explanation));
+    }
+    else assert.doesNotMatch(detail, /超声波/);
+  }
+});
+
 test('network latency displays WebSocket round-trip milliseconds', () => {
   const f = fixture();
   f.ui.rtt = 27;
@@ -72,14 +105,4 @@ test('network latency displays WebSocket round-trip milliseconds', () => {
   f.ui.rtt = null;
   f.render.renderConn();
   assert.equal(f.element('ov-net-rtt').textContent, '—');
-});
-
-test('playback device status follows the detected audio device', () => {
-  const f = fixture();
-  f.status.audio = { speaker: true, mic_usb: false, volume: 79 };
-  f.render.renderCtrl();
-  assert.equal(f.element('sn-spk-st').textContent, '在线');
-  f.status.audio.speaker = false;
-  f.render.renderCtrl();
-  assert.equal(f.element('sn-spk-st').textContent, '未检测到');
 });

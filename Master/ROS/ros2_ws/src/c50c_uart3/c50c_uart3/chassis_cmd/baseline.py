@@ -84,10 +84,7 @@ def parse_status_frame(frame: bytes) -> dict | None:
         return None
     if frame[0] != FRAME_HEADER or frame[STATUS_FRAME_LENGTH - 1] != FRAME_TAIL:
         return None
-    bcc = 0
-    for b in frame[:STATUS_BCC_COVER_LEN]:
-        bcc ^= b
-    if frame[STATUS_BCC_COVER_LEN] != bcc:
+    if frame[STATUS_BCC_COVER_LEN] != check_bcc(frame[:STATUS_BCC_COVER_LEN]):
         return None
 
     def i16(off: int) -> int:

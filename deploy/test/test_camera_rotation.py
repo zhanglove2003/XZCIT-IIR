@@ -1,20 +1,23 @@
-"""Unit tests for the pure camera rotation helpers in camera_rotation.py.
+"""Camera rotation helpers and persisted settings at bridge startup.
 
-These cover normalize/ffmpeg/gstreamer rotation mapping, publish-URL
-resolution, and preference loading fallbacks without requiring rclpy/ffmpeg.
+These cover normalize/ffmpeg/gstreamer rotation mapping and publish-URL
+resolution without requiring rclpy/ffmpeg.
 
 camera_rotation.py 纯函数单元测试：旋转归一化、ffmpeg/gstreamer 旋转映射、
-推流地址解析与偏好加载回退，全程无需 rclpy/ffmpeg。
+推流地址解析，全程无需 rclpy/ffmpeg。
 """
 
 import json
-import os
+import runpy
+import signal
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-# Import the module under deploy/ regardless of the pytest invocation root.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'deploy'))
 
 from camera_rotation import (  # noqa: E402
     DEFAULT_PUBLISH_URL,
@@ -22,7 +25,6 @@ from camera_rotation import (  # noqa: E402
     VALID_ROTATIONS,
     ffmpeg_filter_args,
     gst_flip_args,
-    load_prefs,
     normalize_rotation,
     resolve_publish_url,
 )
@@ -48,6 +50,12 @@ def test_normalize_rotation_defaults_on_invalid():
     assert normalize_rotation(-90) == DEFAULT_ROTATION
     assert normalize_rotation('abc') == DEFAULT_ROTATION
     assert normalize_rotation(None) == DEFAULT_ROTATION
+
+
+@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan')])
+def test_nonfinite_rotation_uses_both_default_encoder_transforms(value):
+    assert ffmpeg_filter_args(value) == ['-vf', 'hflip,vflip']
+    assert gst_flip_args(value) == ['videoflip', 'method=rotate-180']
 
 
 @pytest.mark.parametrize(
@@ -81,6 +89,54 @@ def test_gst_flip_args(deg, expected):
     assert gst_flip_args(deg) == expected
 
 
+@pytest.mark.parametrize(
+    'name,ffmpeg_args,gst_args',
+    [
+        ('default', ['-vf', 'hflip,vflip'], ['videoflip', 'method=rotate-180']),
+        ('updated', ['-vf', 'transpose=1'], ['videoflip', 'method=clockwise']),
+    ],
+)
+def test_camera_uses_persisted_rotation_and_publish_url(monkeypatch, name, ffmpeg_args, gst_args):
+    class Node:
+        def __init__(self, name):
+            pass
+
+        def create_subscription(self, *args):
+            return object()
+
+    modules = {
+        'rclpy': SimpleNamespace(),
+        'rclpy.node': SimpleNamespace(Node=Node),
+        'rclpy.qos': SimpleNamespace(QoSProfile=SimpleNamespace,
+                                     HistoryPolicy=SimpleNamespace(KEEP_LAST=1),
+                                     ReliabilityPolicy=SimpleNamespace(BEST_EFFORT=1)),
+        'sensor_msgs.msg': SimpleNamespace(CompressedImage=object),
+    }
+    for module, stub in modules.items():
+        monkeypatch.setitem(sys.modules, module, stub)
+    monkeypatch.syspath_prepend(str(ROOT / 'Master'))
+    monkeypatch.setattr(signal, 'signal', lambda *_: None)
+    fixture = ROOT / 'Master/Web-Next/deploy/fixtures/robot-prefs' / f'{name}.json'
+    monkeypatch.setenv('IIR_PREFS_FILE', str(fixture))
+    bridge = runpy.run_path(str(ROOT / 'deploy/camera_rtsp_bridge.py'))['CameraRtspBridge']
+    prefs = json.loads(fixture.read_text(encoding='utf-8'))
+    url = prefs['rtsp_publish_url'] or DEFAULT_PUBLISH_URL
+
+    monkeypatch.setenv('IIR_CAMERA_ENCODER', 'software')
+    software = bridge().encoder_command
+    assert software[0] == 'ffmpeg'
+    filter_start = software.index('-vf')
+    assert software[filter_start:filter_start + len(ffmpeg_args)] == ffmpeg_args
+    assert software[-1] == url
+
+    monkeypatch.setenv('IIR_CAMERA_ENCODER', 'rockchip')
+    rockchip = bridge().encoder_command
+    assert rockchip[0] == 'gst-launch-1.0'
+    flip_start = rockchip.index('videoflip')
+    assert rockchip[flip_start:flip_start + len(gst_args)] == gst_args
+    assert rockchip[-1] == f'location={url}'
+
+
 def test_resolve_publish_url():
     assert resolve_publish_url('rtsp://cam:8554/x') == 'rtsp://cam:8554/x'
     assert resolve_publish_url('  rtsp://h  ') == 'rtsp://h'
@@ -88,25 +144,3 @@ def test_resolve_publish_url():
     assert resolve_publish_url('   ') == DEFAULT_PUBLISH_URL
     assert resolve_publish_url(None) == DEFAULT_PUBLISH_URL
     assert resolve_publish_url('', default='rtsp://custom') == 'rtsp://custom'
-
-
-def test_load_prefs_valid(tmp_path):
-    path = tmp_path / 'robot_prefs.json'
-    path.write_text(json.dumps({'camera_rotation_deg': 90}), encoding='utf-8')
-    assert load_prefs(str(path)) == {'camera_rotation_deg': 90}
-
-
-def test_load_prefs_missing_returns_empty(tmp_path):
-    assert load_prefs(str(tmp_path / 'does-not-exist.json')) == {}
-
-
-def test_load_prefs_invalid_json_returns_empty(tmp_path):
-    path = tmp_path / 'bad.json'
-    path.write_text('{not valid json', encoding='utf-8')
-    assert load_prefs(str(path)) == {}
-
-
-def test_load_prefs_non_dict_returns_empty(tmp_path):
-    path = tmp_path / 'list.json'
-    path.write_text('[1, 2, 3]', encoding='utf-8')
-    assert load_prefs(str(path)) == {}

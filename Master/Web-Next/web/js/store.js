@@ -12,13 +12,11 @@
   var F = {
     STATUS:   1 << 0,  // 新 {t:"status"} 快照（概览 HUD 文本）
     RADAR:    1 << 1,  // 新 {t:"scan"} 点云帧
-    MAPTEX:   1 << 2,  // 新 {t:"map"} 栅格帧（仅此时重建 Offscreen 纹理）
     POSE:     1 << 3,  // 新 {t:"pose"} 位姿（仅重绘机器人箭头与航点层）
     IMG:      1 << 4,  // 新 {t:"img"} 相机帧
     CTRL:     1 << 5,  // 控制页派生文本（许可/巡航/导航/输出）
     LOGS:     1 << 6,  // /api/wslog 数据更新
     ROUTE:    1 << 7,  // 航点草稿或巡航路线变化
-    THEME:    1 << 8,  // 主题切换（栅格纹理按主题重着色）
     CONN:     1 << 9,  // 连接/许可/RTT 状态变化
   };
 
@@ -109,12 +107,9 @@
       duration: 2,          // timed 模式时长 s
       draft: [],            // 待保存航点 [{x,y}]（世界坐标）
       mapMode: 'pan',       // pan | nav | way
-      autoLog: true,        // 日志页自动刷新
       lockSeen: false,      // status.patrol.locked（全局锁停展示）
       guide: false,         // 相机画面辅助线（九宫格/十字细线）开关，默认关
     },
-    /** /api/wslog：{items, lastFrameAge, t} */
-    logs: { items: [], lastFrameAge: null, t: 0 },
   };
 
   var TOKEN_KEY = 'iir-admin-token';
@@ -135,6 +130,12 @@
     } catch (e) { /* sessionStorage unavailable */ }
   }
 
+  /** Read the current tab-scoped admin token. 读取当前标签页的管理员令牌。 */
+  function getToken() {
+    if (!state.ui.token) state.ui.token = readSessionToken();
+    return state.ui.token || '';
+  }
+
   state.ui.token = readSessionToken();
 
   var dirty = 0;
@@ -143,11 +144,15 @@
     FLAGS: F,
     state: state,
 
-    /** Return the current tab-scoped admin token from memory or sessionStorage.
-     *  读取当前标签页内存或 sessionStorage 中的管理员令牌。 */
-    getToken: function () {
-      if (!state.ui.token) state.ui.token = readSessionToken();
-      return state.ui.token || '';
+    getToken: getToken,
+
+    /** Send a request to a caller-selected admin endpoint and return its raw response.
+     *  向调用方指定的管理员端点发起请求，并返回原始响应。 */
+    fetchWithAdminToken: async function (url, options) {
+      var headers = new Headers(options && options.headers);
+      var token = getToken();
+      if (token) headers.set('Authorization', 'Bearer ' + token);
+      return fetch(url, Object.assign({}, options, { headers: headers }));
     },
 
     /** Persist or clear the tab-scoped admin token in memory and sessionStorage.
@@ -207,6 +212,13 @@
       }
     },
 
+    /** {t:"nav_status"} 更新已有快照，保留控制面板和地图的重绘信号。 */
+    applyNavReply: function (m) {
+      if (!state.status) return;
+      state.status.nav = m;
+      dirty |= F.CTRL | F.ROUTE;
+    },
+
     applyScan: function (f) {
       state.scan = { p: f.p, n: f.n, all: f.all, hz: f.hz, t: performance.now() };
       dirty |= F.RADAR;
@@ -218,7 +230,6 @@
         seq: f.seq, w: f.w, h: f.h, res: f.res, ox: f.ox, oy: f.oy,
         d: f.d, age: f.age, t: performance.now(),
       };
-      dirty |= F.MAPTEX;
       // 后端把位姿和栅格塞在同一帧里（ws_video.rs 地图帧带 pose/pose_age）：
       // 顺手采纳，首帧地图到达时箭头不必再空等到下一个独立 pose 帧。
       setPose(f);
@@ -237,13 +248,5 @@
       dirty |= F.IMG;
     },
 
-    applyLogs: function (data) {
-      state.logs = {
-        items: (data && data.items) || [],
-        lastFrameAge: data ? data.last_frame_age : null,
-        t: performance.now(),
-      };
-      dirty |= F.LOGS;
-    },
   };
 })();

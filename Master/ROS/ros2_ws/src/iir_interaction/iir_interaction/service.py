@@ -34,6 +34,20 @@ async def errors(request, handler):
         return web.json_response({'error': str(exc)}, status=502)
 
 
+async def _microphone_command(action: str, error_context: str, *args: str) -> bytes:
+    source = os.environ.get('IIR_ASR_SOURCE', '').strip()
+    if not source:
+        raise Failure(503, 'microphone source is not configured')
+    proc = await asyncio.create_subprocess_exec(
+        'pactl', action, source, *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    stdout, stderr = await proc.communicate()
+    if proc.returncode:
+        detail = stderr.decode(errors='replace').strip()
+        raise Failure(502, f'microphone {error_context} failed: {detail}')
+    return stdout
+
+
 class AudioService:
     def __init__(self, base, token, sink, rtsp, model):
         self.base, self.auth = base.rstrip('/') + '/', aiohttp.BasicAuth('iir-interaction', token)
@@ -133,13 +147,12 @@ class AudioService:
             raise Failure(502, f'audio process exited: {proc.returncode}')
         asyncio.create_task(self.watch(rid, proc, persistent))
 
-    def _set_pulse_mute(self, kind, target, muted):
-        if not target:
+    def _set_sink_muted(self, muted: bool) -> None:
+        if not self.sink:
             return
-        cmd = 'set-source-mute' if kind == 'source' else 'set-sink-mute'
         try:
             subprocess.run(
-                ['pactl', cmd, target, '1' if muted else '0'],
+                ['pactl', 'set-sink-mute', self.sink, '1' if muted else '0'],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=2,
@@ -147,20 +160,12 @@ class AudioService:
         except Exception:
             pass
 
-    def _sync_half_duplex(self, mode):
-        if mode == 'speak':
-            self._set_pulse_mute('sink', self.sink, False)
-        elif mode == 'listen':
-            self._set_pulse_mute('sink', self.sink, True)
-        else:
-            self._set_pulse_mute('sink', self.sink, False)
-
     async def close(self, sid):
         session = self.sessions[sid]
         await self.stop(sid)
         self.arbiter.release(sid)
         session['state'] = 'closing'
-        self._sync_half_duplex('restore')
+        self._set_sink_muted(False)
 
     async def cleanup_session(self, sid):
         async with self.lock:
@@ -268,7 +273,7 @@ class AudioService:
                 async with self.lock:
                     if kind == 'microphone' and 'publish' not in session['kinds']:
                         if mode != 'listen':
-                            self._sync_half_duplex('listen')
+                            self._set_sink_muted(True)
                         session['state'] = 'active'
                 return web.json_response({'sdp': answer, 'type': 'answer'})
             except (aiohttp.ClientError, asyncio.TimeoutError, Failure, OSError):
@@ -297,7 +302,7 @@ class AudioService:
             # spawn() 已经确认流水线活过前 200 ms，因此 activate 返回时已在播放；
             # 之前一直停在 'starting'，/status 会永远报一个没人会离开的状态。
             session['state'] = 'active'
-            self._sync_half_duplex('speak')
+            self._set_sink_muted(False)
         return web.json_response({'state': 'active'})
 
     async def delete_session(self, request):
@@ -340,27 +345,11 @@ class AudioService:
         muted = data['muted']
         if not isinstance(muted, bool):
             raise ValueError('muted must be boolean')
-        source = os.environ.get('IIR_ASR_SOURCE', '').strip()
-        if not source:
-            raise Failure(503, 'microphone source is not configured')
-        proc = await asyncio.create_subprocess_exec(
-            'pactl', 'set-source-mute', source, '1' if muted else '0',
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        _, stderr = await proc.communicate()
-        if proc.returncode:
-            raise Failure(502, f'microphone mute failed: {stderr.decode(errors="replace").strip()}')
+        await _microphone_command('set-source-mute', 'mute', '1' if muted else '0')
         return web.json_response({'muted': muted})
 
     async def microphone_status(self, request):
-        source = os.environ.get('IIR_ASR_SOURCE', '').strip()
-        if not source:
-            raise Failure(503, 'microphone source is not configured')
-        proc = await asyncio.create_subprocess_exec(
-            'pactl', 'get-source-mute', source,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, stderr = await proc.communicate()
-        if proc.returncode:
-            raise Failure(502, f'microphone status failed: {stderr.decode(errors="replace").strip()}')
+        stdout = await _microphone_command('get-source-mute', 'status')
         status = stdout.decode(errors='replace').strip()
         if status not in ('Mute: yes', 'Mute: no'):
             raise Failure(502, f'microphone status invalid: {status}')

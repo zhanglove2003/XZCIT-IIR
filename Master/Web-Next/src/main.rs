@@ -1,14 +1,14 @@
 //! C50C Web 控制台重写（方案 B）——Rust axum 后端装配。
 //!
 //! 蓝图：§4.1 启动参数与环境变量、§4.2 HTTP 端点、§4.3 双通道 WebSocket。
-//! 前端静态资源构建期经 include_str! 编进单一可执行文件，运行时零外部
+//! 前端静态资源构建期编入单一可执行文件，运行时零外部
 //! 网络依赖、离线局域网直开。
 
 mod audio;
-mod fake;
 mod interaction;
 mod logging;
 mod mapping;
+mod media;
 mod mic;
 mod netcfg;
 mod netinfo;
@@ -19,11 +19,15 @@ mod selftest;
 mod speaker;
 mod state;
 mod sysinfo;
+mod wav;
+mod web_assets;
 mod ws_control;
 mod ws_video;
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod web_asset_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +35,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 
 /// `OPI_WEB_PORT` 默认端口（蓝图 §4.1）。
@@ -122,64 +126,10 @@ impl Config {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 内置静态资源：构建期经 include_str! 编进单一可执行文件，离线局域网直开。
-// ---------------------------------------------------------------------------
-
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const TOKENS_CSS: &str = include_str!("../web/styles/tokens.css");
-const LAYOUT_CSS: &str = include_str!("../web/styles/layout.css");
-const MICRO_CSS: &str = include_str!("../web/styles/micro.css");
-const APP_JS: &str = include_str!("../web/js/app.js");
-const STORE_JS: &str = include_str!("../web/js/store.js");
-const SCHEDULER_JS: &str = include_str!("../web/js/scheduler.js");
-const WS_JS: &str = include_str!("../web/js/ws.js");
-const CANVAS_MAP_JS: &str = include_str!("../web/js/canvas-map.js");
-const CANVAS_RADAR_JS: &str = include_str!("../web/js/canvas-radar.js");
-const SPOTLIGHT_JS: &str = include_str!("../web/js/spotlight.js");
-// WP4 inspection centre assets (unified single-page console).
-// WP4 巡检中心资源（统一单页控制台）。
-const INSPECTION_CSS: &str = include_str!("../web/styles/inspection.css");
-const INSPECTION_JS: &str = include_str!("../web/js/inspection.js");
-// WP6 OTA management page assets.
-// WP6 OTA 管理页面资源。
-const OTA_CSS: &str = include_str!("../web/styles/ota.css");
-const OTA_JS: &str = include_str!("../web/js/ota.js");
-// Web-Next feature-domain frontend modules (zero-build, IIFE + C50C.App.*).
-// Web-Next 功能域前端模块（零构建，IIFE + C50C.App.*）。
-const APP_TELEOP_JS: &str = include_str!("../web/js/app-teleop.js");
-const APP_NAV_MAP_JS: &str = include_str!("../web/js/app-nav-map.js");
-const APP_AUDIO_JS: &str = include_str!("../web/js/app-audio.js");
-const APP_STATUS_JS: &str = include_str!("../web/js/app-status.js");
-const APP_SETTINGS_JS: &str = include_str!("../web/js/app-settings.js");
-
-const NO_STORE: &str = "no-store";
-
-const CSS_TYPE: &str = "text/css; charset=utf-8";
-const JS_TYPE: &str = "text/javascript; charset=utf-8";
-const FONT_TYPE: &str = "font/woff2";
-
-// 主字体 HarmonyOS Sans SC（免费商用）：全量 woff2 构建期编进二进制，
-// 经 /fonts/*.woff2 下发（内容随版本走，URL 不变 → immutable 长缓存）。
-const FONT_REGULAR: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Regular.woff2");
-const FONT_MEDIUM: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Medium.woff2");
-const FONT_BOLD: &[u8] = include_bytes!("../web/fonts/HarmonyOSSansSC-Bold.woff2");
-
-async fn index() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        INDEX_HTML,
-    )
-}
-
-/// Redirect legacy `/student` entry points to the unified console `/`.
-/// 将旧 `/student` 入口统一重定向到单页控制台 `/`。
-async fn student_redirect() -> Redirect {
-    Redirect::temporary("/")
-}
+const JSON_HEADERS: [(header::HeaderName, &str); 2] = [
+    (header::CONTENT_TYPE, "application/json"),
+    (header::CACHE_CONTROL, "no-store"),
+];
 
 /// Extract an admin token from `Authorization: Bearer <token>` or JSON `{"token":"..."}`.
 /// 从 `Authorization: Bearer <token>` 请求头或 JSON `{"token":"..."}` 请求体中提取管理员令牌。
@@ -211,66 +161,17 @@ fn extract_verify_token(headers: &HeaderMap, body: &[u8]) -> Option<String> {
 /// Verify an administrator token for the frontend login dialog (`POST /api/auth/verify`).
 /// 供前端登录弹窗校验管理员令牌是否有效（`POST /api/auth/verify`）。
 async fn api_auth_verify(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
-    let ok = extract_verify_token(&headers, &body)
-        .is_some_and(|token| safety::global().verify_admin_token(&token));
-    if ok {
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":true}"#,
-        )
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":false,"error":"unauthorized"}"#,
-        )
+    if !require_admin(&headers, &body) {
+        return unauthorized_response();
     }
-}
-
-async fn favicon() -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, NO_STORE)], StatusCode::NO_CONTENT)
-}
-
-fn static_asset(body: &'static str, content_type: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
-}
-
-/// 字体等版本化产物：immutable 长缓存（二进制更新 = 内容更新，浏览器按
-/// 强刷兜底即可）。
-fn static_bytes(body: &'static [u8], content_type: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        body,
-    )
+    (StatusCode::OK, JSON_HEADERS, r#"{"ok":true}"#.to_string())
 }
 
 /// `/api/state`：返回当前 `status_payload` 快照（与 `/ws` 推送的 `{t:"status"}` 同构）。
 async fn api_state() -> impl IntoResponse {
     let payload = state::global().snapshot();
     let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
+    (JSON_HEADERS, body)
 }
 
 /// `/api/wslog`：最近 50 条控制帧收发环形日志（`{last_frame_age, items}`，
@@ -278,49 +179,30 @@ async fn api_state() -> impl IntoResponse {
 /// Requires administrator Bearer authentication because logs are part of the Control section.
 /// 因日志已并入受控区域，接口强制校验管理员 Bearer 令牌（未登录返回 401）。
 async fn api_wslog(headers: HeaderMap) -> impl IntoResponse {
-    let authed = extract_verify_token(&headers, &[])
-        .is_some_and(|token| safety::global().verify_admin_token(&token));
-    if !authed {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, NO_STORE),
-            ],
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+    if !require_admin(&headers, &[]) {
+        return unauthorized_response();
     }
     let body = safety::global().ws_log_snapshot().to_string();
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, NO_STORE),
-        ],
-        body,
-    )
+    (StatusCode::OK, JSON_HEADERS, body)
 }
 
-/// Shared admin authentication for settings endpoints (fail-closed).
-/// 设置接口共享的管理员鉴权辅助（fail-closed）。
+/// Check administrator credentials for an HTTP request.
+/// 检查 HTTP 请求中的管理员凭据。
 fn require_admin(headers: &HeaderMap, body: &[u8]) -> bool {
     extract_verify_token(headers, body).is_some_and(|t| safety::global().verify_admin_token(&t))
 }
 
-/// JSON + no-store response headers reused by the settings endpoints.
-/// 设置接口复用的 JSON + no-store 响应头。
-const JSON_HEADERS: [(header::HeaderName, &str); 2] = [
-    (header::CONTENT_TYPE, "application/json"),
-    (header::CACHE_CONTROL, NO_STORE),
-];
+fn unauthorized_response() -> (StatusCode, [(header::HeaderName, &'static str); 2], String) {
+    (
+        StatusCode::UNAUTHORIZED,
+        JSON_HEADERS,
+        r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
+    )
+}
 
 async fn mapping_response(headers: HeaderMap, action: &str) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let _guard = mapping::operation_lock().await;
     if action == "start" {
@@ -377,11 +259,7 @@ async fn api_mapping_stop(headers: HeaderMap) -> impl IntoResponse {
 /// `GET /api/settings/prefs`：返回当前偏好快照。
 async fn api_prefs_get(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let prefs = prefs::global().snapshot();
     let body = serde_json::json!({ "ok": true, "prefs": prefs }).to_string();
@@ -393,11 +271,7 @@ async fn api_prefs_get(headers: HeaderMap) -> impl IntoResponse {
 /// `PUT /api/settings/prefs`：校验并持久化，相机旋转/推流地址变更时平滑重载相机桥。
 async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let patch: prefs::PrefsPatch = match serde_json::from_slice(&body) {
         Ok(p) => p,
@@ -412,10 +286,10 @@ async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     let before = prefs::global().snapshot();
     let updated = match prefs::global().update(patch) {
         Ok(p) => p,
+        Err(code) if code == prefs::INVALID_WEB_PORT => return invalid_web_port_response(),
         Err(code) => {
             let message = match code.as_str() {
                 "invalid_rotation" => "摄像头旋转角度必须为 0/90/180/270",
-                "invalid_web_port" => "Web 端口必须在 1024-65535 之间",
                 "invalid_rtsp_url" => "RTSP 推流地址非法",
                 _ => "参数非法",
             };
@@ -448,11 +322,7 @@ async fn api_prefs_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
 /// 体现在 `items` 中，不作为 500 返回。
 async fn api_self_test(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let report = tokio::task::spawn_blocking(move || {
         let deps = selftest::RealDeps;
@@ -477,11 +347,7 @@ async fn api_self_test(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
 /// `GET /api/settings/wifi/scan`：经 nmcli 列出附近 Wi-Fi 网络。
 async fn api_wifi_scan(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let (status, body) = netcfg::api_scan().await;
     (status, JSON_HEADERS, body)
@@ -491,11 +357,7 @@ async fn api_wifi_scan(headers: HeaderMap) -> impl IntoResponse {
 /// `GET /api/settings/network`：返回当前连接状态 / IPv4 / 网关 / DNS。
 async fn api_network_status(headers: HeaderMap) -> impl IntoResponse {
     if !require_admin(&headers, &[]) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let (status, body) = netcfg::api_network().await;
     (status, JSON_HEADERS, body)
@@ -507,11 +369,7 @@ async fn api_network_status(headers: HeaderMap) -> impl IntoResponse {
 /// 在响应或日志中回显。
 async fn api_wifi_connect(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let params: netcfg::ConnectParams = match serde_json::from_slice(&body) {
         Ok(p) => p,
@@ -535,6 +393,19 @@ struct WebSettingsBody {
     force_https: bool,
 }
 
+fn invalid_web_port_response() -> (StatusCode, [(header::HeaderName, &'static str); 2], String) {
+    (
+        StatusCode::BAD_REQUEST,
+        JSON_HEADERS,
+        serde_json::json!({
+            "ok": false,
+            "error": prefs::INVALID_WEB_PORT,
+            "message": format!("Web 端口必须在 {}-{} 之间", prefs::MIN_WEB_PORT, u16::MAX),
+        })
+        .to_string(),
+    )
+}
+
 /// `PUT /api/settings/web`: validate, persist prefs + Caddy env, validate Caddy,
 /// and on success schedule an async delayed reload; on failure roll back both.
 /// Web-Next still listens on 127.0.0.1:8088; only Caddy's public port changes.
@@ -542,11 +413,7 @@ struct WebSettingsBody {
 /// 延迟重载，失败则同时回滚两者。Web-Next 仍监听 127.0.0.1:8088，仅改变 Caddy 对外端口。
 async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     if !require_admin(&headers, &body) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"unauthorized"}"#.to_string(),
-        );
+        return unauthorized_response();
     }
     let req: WebSettingsBody = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -567,12 +434,7 @@ async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoRespo
             .to_string();
             (StatusCode::OK, JSON_HEADERS, body)
         }
-        Err(netcfg::WebApplyError::InvalidPort) => (
-            StatusCode::BAD_REQUEST,
-            JSON_HEADERS,
-            r#"{"ok":false,"error":"invalid_web_port","message":"Web 端口必须在 1024-65535 之间"}"#
-                .to_string(),
-        ),
+        Err(netcfg::WebApplyError::InvalidPort) => invalid_web_port_response(),
         Err(netcfg::WebApplyError::CaddyValidate(message)) => {
             let body = serde_json::json!({
                 "ok": false, "error": "caddy_validate_failed", "message": message,
@@ -586,6 +448,28 @@ async fn api_web_settings_put(headers: HeaderMap, body: Bytes) -> impl IntoRespo
             r#"{"ok":false,"error":"apply_failed"}"#.to_string(),
         ),
     }
+}
+
+fn console_router() -> Router {
+    Router::new()
+        .merge(web_assets::router())
+        .route("/api/auth/verify", post(api_auth_verify))
+        .route("/api/state", get(api_state))
+        .route("/api/mapping", get(api_mapping_status))
+        .route("/api/mapping/start", post(api_mapping_start))
+        .route("/api/mapping/stop", post(api_mapping_stop))
+        .route("/api/wslog", get(api_wslog))
+        .route("/api/settings/prefs", get(api_prefs_get).put(api_prefs_put))
+        .route("/api/self-test", post(api_self_test))
+        .route("/api/settings/wifi/scan", get(api_wifi_scan))
+        .route("/api/settings/network", get(api_network_status))
+        .route("/api/settings/wifi/connect", post(api_wifi_connect))
+        .route(
+            "/api/settings/web",
+            axum::routing::put(api_web_settings_put),
+        )
+        .route("/ws", get(ws_control::endpoint))
+        .route("/ws/video", get(ws_video::endpoint))
 }
 
 #[tokio::main]
@@ -613,127 +497,16 @@ async fn main() {
     // --fake 时启动 FakeEngine 仿真源（20Hz 底盘 / 10Hz 雷达 / 5Hz 相机 /
     // 1Hz 地图 / 5Hz 位姿）；ros 模式启动 /bridge 桥接层与 20Hz 看护装配
     // 任务（蓝图 §3 实线：ROS 2 Bridge 经垫片上报帧）。
+    #[path = "fake.rs"]
+    mod fake;
     fake::maybe_start(&cfg).await;
     ros::maybe_start(&cfg).await;
     // WiFi/网络信息采集器（ros 模式启动后台任务，fake 模式内部跳过）。
     netinfo::maybe_start(&cfg).await;
-    // 音频设备探测（喇叭/板载麦克风挂 es8388 编解码器；同 netinfo，fake 跳过）。
-    audio::maybe_start(&cfg).await;
     // 系统占用采集（CPU/GPU/内存/磁盘；同 netinfo，fake 跳过）。
     sysinfo::maybe_start(&cfg).await;
 
-    let mut app = Router::new()
-        .route("/", get(index))
-        .route("/index.html", get(index))
-        .route("/student", get(student_redirect))
-        .route("/student/", get(student_redirect))
-        .route("/api/auth/verify", post(api_auth_verify))
-        .route("/api/state", get(api_state))
-        .route("/api/mapping", get(api_mapping_status))
-        .route("/api/mapping/start", post(api_mapping_start))
-        .route("/api/mapping/stop", post(api_mapping_stop))
-        .route("/api/wslog", get(api_wslog))
-        .route("/api/settings/prefs", get(api_prefs_get).put(api_prefs_put))
-        .route("/api/self-test", post(api_self_test))
-        .route("/api/settings/wifi/scan", get(api_wifi_scan))
-        .route("/api/settings/network", get(api_network_status))
-        .route("/api/settings/wifi/connect", post(api_wifi_connect))
-        .route(
-            "/api/settings/web",
-            axum::routing::put(api_web_settings_put),
-        )
-        .route("/favicon.ico", get(favicon))
-        .route(
-            "/styles/tokens.css",
-            get(|| async { static_asset(TOKENS_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/layout.css",
-            get(|| async { static_asset(LAYOUT_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/micro.css",
-            get(|| async { static_asset(MICRO_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/inspection.css",
-            get(|| async { static_asset(INSPECTION_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/styles/ota.css",
-            get(|| async { static_asset(OTA_CSS, CSS_TYPE) }),
-        )
-        .route(
-            "/js/app.js",
-            get(|| async { static_asset(APP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/store.js",
-            get(|| async { static_asset(STORE_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/scheduler.js",
-            get(|| async { static_asset(SCHEDULER_JS, JS_TYPE) }),
-        )
-        .route("/js/ws.js", get(|| async { static_asset(WS_JS, JS_TYPE) }))
-        .route(
-            "/js/interaction.js",
-            get(|| async { static_asset(include_str!("../web/js/interaction.js"), JS_TYPE) }),
-        )
-        .route(
-            "/js/canvas-map.js",
-            get(|| async { static_asset(CANVAS_MAP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/canvas-radar.js",
-            get(|| async { static_asset(CANVAS_RADAR_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/spotlight.js",
-            get(|| async { static_asset(SPOTLIGHT_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/inspection.js",
-            get(|| async { static_asset(INSPECTION_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/ota.js",
-            get(|| async { static_asset(OTA_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-teleop.js",
-            get(|| async { static_asset(APP_TELEOP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-nav-map.js",
-            get(|| async { static_asset(APP_NAV_MAP_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-audio.js",
-            get(|| async { static_asset(APP_AUDIO_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-status.js",
-            get(|| async { static_asset(APP_STATUS_JS, JS_TYPE) }),
-        )
-        .route(
-            "/js/app-settings.js",
-            get(|| async { static_asset(APP_SETTINGS_JS, JS_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Regular.woff2",
-            get(|| async { static_bytes(FONT_REGULAR, FONT_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Medium.woff2",
-            get(|| async { static_bytes(FONT_MEDIUM, FONT_TYPE) }),
-        )
-        .route(
-            "/fonts/HarmonyOSSansSC-Bold.woff2",
-            get(|| async { static_bytes(FONT_BOLD, FONT_TYPE) }),
-        )
-        .route("/ws", get(ws_control::endpoint))
-        .route("/ws/video", get(ws_video::endpoint));
+    let mut app = console_router();
     // /bridge 两端点仅 ros 模式挂载：fake 模式路由零变化（契约
     // endpointContract：两 endpoint 挂既有 Router，仅 ros 模式暴露）。
     if !cfg.fake {
@@ -765,7 +538,9 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::{Body, to_bytes};
     use axum::http::header;
+    use tower::ServiceExt;
 
     #[test]
     fn test_extract_verify_token_accepts_bearer_or_json() {
@@ -781,11 +556,20 @@ mod tests {
         assert_eq!(extract_verify_token(&empty, br#"{"token":"  "}"#), None);
     }
 
-    #[tokio::test]
-    async fn test_student_redirect_points_to_root() {
-        let resp = student_redirect().await.into_response();
-        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/");
+    #[test]
+    fn invalid_port_response_preserves_the_public_error() {
+        let (status, headers, body) = invalid_web_port_response();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(headers.contains(&(header::CONTENT_TYPE, "application/json")));
+        assert!(headers.contains(&(header::CACHE_CONTROL, "no-store")));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({
+                "ok": false,
+                "error": "invalid_web_port",
+                "message": "Web 端口必须在 1024-65535 之间",
+            })
+        );
     }
 
     // The global test lock is a std Mutex intentionally held across `.await`;
@@ -795,7 +579,7 @@ mod tests {
     // 运行时，不会死锁，并让此全局态用例与其他模块用例串行。
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn test_api_auth_verify_enforces_token() {
+    async fn admin_routes_enforce_token_and_serve_prefs_contract() {
         let _guard = crate::test_support::lock_globals();
         let cfg = Config {
             fake: true,
@@ -821,13 +605,36 @@ mod tests {
             .into_response();
         assert_eq!(ok_resp.status(), StatusCode::OK);
 
-        let bad_resp = api_auth_verify(HeaderMap::new(), Bytes::from_static(br#"{"token":"bad"}"#))
-            .await
-            .into_response();
-        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
-
-        let wslog_unauth = api_wslog(HeaderMap::new()).await.into_response();
-        assert_eq!(wslog_unauth.status(), StatusCode::UNAUTHORIZED);
+        let app = console_router();
+        for (method, path, body) in [
+            ("POST", "/api/auth/verify", r#"{"token":"bad"}"#),
+            ("GET", "/api/wslog", ""),
+            ("GET", "/api/settings/prefs", ""),
+            ("PUT", "/api/settings/prefs", "{"),
+            ("PUT", "/api/settings/web", "{"),
+            ("POST", "/api/settings/wifi/connect", "{"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}"
+            );
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(body.as_ref(), br#"{"ok":false,"error":"unauthorized"}"#);
+        }
 
         let mut log_headers = HeaderMap::new();
         log_headers.insert(
@@ -837,6 +644,26 @@ mod tests {
         let wslog_ok = api_wslog(log_headers).await.into_response();
         assert_eq!(wslog_ok.status(), StatusCode::OK);
 
+        let store = prefs::global();
+        let original = store.snapshot();
+        let fixture = include_str!("../deploy/fixtures/robot-prefs/updated.json");
+        let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        store.set_in_memory_for_test(serde_json::from_str(fixture).unwrap());
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/api/settings/prefs")
+                    .header(header::AUTHORIZATION, "Bearer verify-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        store.set_in_memory_for_test(original);
         hub.control.lock().unwrap().admin_token = prev;
+
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(actual, serde_json::json!({ "ok": true, "prefs": expected }));
     }
 }

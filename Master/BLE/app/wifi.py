@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import socket
 import subprocess
 
 from .protocol import sort_scan
@@ -208,6 +209,67 @@ def run_nmcli(args: list[str], timeout: float = 30.0) -> subprocess.CompletedPro
         timeout=timeout,
         check=False,
     )
+
+
+def current_ssid() -> str | None:
+    """Read the active SSID, or return ``None`` when the status query fails.
+    读取当前连接的 SSID，查询失败时返回 ``None``。
+    """
+    try:
+        result = run_nmcli(['-t', '-f', 'ACTIVE,SSID', 'dev', 'wifi', 'list'], timeout=5.0)
+    except Exception:  # noqa: BLE001 - status must stay best effort
+        return None
+    if result.returncode != 0:
+        return None
+    for line in str(result.stdout or '').splitlines():
+        active, separator, ssid = line.partition(':')
+        if not separator or active.strip().lower() != 'yes':
+            continue
+        # The legacy status query treats the whole remainder as a single SSID.
+        ssid = ssid.replace('\\:', ':').replace('\\\\', '\\').strip()
+        if ssid:
+            return ssid
+    return None
+
+
+def _ipv4_from_nmcli() -> str | None:
+    try:
+        result = run_nmcli(['-t', '-f', 'IP4.ADDRESS', 'dev', 'show'], timeout=5.0)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in str(result.stdout or '').splitlines():
+        _, separator, value = line.partition(':')
+        if not separator:
+            continue
+        address = value.strip().split('/')[0].strip()
+        if address != '127.0.0.1' and _valid_ipv4(address):
+            return address
+    return None
+
+
+def _ipv4_from_socket() -> str | None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(0.5)
+        sock.connect(('8.8.8.8', 80))
+        address = sock.getsockname()[0]
+        return address if address != '127.0.0.1' else None
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
+def read_ipv4() -> str | None:
+    """Return the current non-loopback IPv4 address, if any.
+    返回当前非回环 IPv4 地址（若存在）。
+    """
+    address = _ipv4_from_nmcli()
+    if address:
+        return address
+    return _ipv4_from_socket()
 
 
 def scan_wifi() -> list[dict]:

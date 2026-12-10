@@ -52,13 +52,6 @@ def _common(name):
 # Repo-relative defaults resolved from this file so the release tree is relocatable.
 # 从本文件位置解析仓库内默认路径，保证发布树可整体迁移。
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_ROS_DIR = os.path.dirname(_HERE)
-_DEFAULT_KEEPOUT = os.path.join(
-    _ROS_DIR, 'config', 'maps', 'c50c-field-20261120',
-    'c50c-field-20261120_keepout.yaml')
-_DEFAULT_BT_TO_POSE = os.path.join(_HERE, 'bt_navigate_to_pose_no_spin_backup.xml')
-_DEFAULT_BT_THROUGH_POSES = os.path.join(
-    _HERE, 'bt_navigate_through_poses_no_spin_backup.xml')
 
 
 def _load_asset_paths():
@@ -98,32 +91,11 @@ def generate_launch_description():
     # 期按与 run-nav.sh 一致的五级优先级解析：显式覆盖、params_file 中记录的站点
     # 绝对路径、$IIR_BASE_DIR/site-nav-assets.json 里固化的站点路径、上一发布树
     # 里记录的绝对路径、仓库内置默认值；站点资产缺失时直接失败，不静默退回默认掩膜。
-    keepout_yaml = _ASSET_PATHS.AssetPathSubstitution(
-        name='keepout_yaml',
-        argument='keepout_yaml',
-        params_argument='params_file',
-        dotted_key='filter_mask_server.ros__parameters.yaml_filename',
-        default_path=_DEFAULT_KEEPOUT)
-    bt_to_pose_xml = _ASSET_PATHS.AssetPathSubstitution(
-        name='bt_to_pose_xml',
-        argument='bt_to_pose_xml',
-        params_argument='params_file',
-        dotted_key='bt_navigator.ros__parameters.default_nav_to_pose_bt_xml',
-        default_path=_DEFAULT_BT_TO_POSE)
-    bt_through_poses_xml = _ASSET_PATHS.AssetPathSubstitution(
-        name='bt_through_poses_xml',
-        argument='bt_through_poses_xml',
-        params_argument='params_file',
-        dotted_key='bt_navigator.ros__parameters.default_nav_through_poses_bt_xml',
-        default_path=_DEFAULT_BT_THROUGH_POSES)
     configured_params = RewrittenYaml(
         source_file=params_file,
         param_rewrites={
             'desired_linear_vel': LaunchConfiguration('max_speed'),
-            'filter_mask_server.ros__parameters.yaml_filename': keepout_yaml,
-            'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': bt_to_pose_xml,
-            'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml':
-                bt_through_poses_xml,
+            **_ASSET_PATHS.asset_rewrites('keepout_yaml', 'bt_to_pose_xml', 'bt_through_poses_xml'),
         }, convert_types=True)
 
     # 注意：ROS2 launch 的 Node 不接受 **kwargs，统一显式写出

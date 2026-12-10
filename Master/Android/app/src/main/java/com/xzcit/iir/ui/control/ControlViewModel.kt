@@ -8,10 +8,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.xzcit.iir.AppContainer
 import com.xzcit.iir.data.SecureStore
-import com.xzcit.iir.network.ApiJson
 import com.xzcit.iir.network.ControlCommands
 import com.xzcit.iir.network.IirHttpClient
 import com.xzcit.iir.network.StatusFrame
+import com.xzcit.iir.network.stringField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -26,7 +26,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
@@ -227,9 +226,7 @@ class ControlViewModel(
     }
 
     private fun applyStatus(frame: JsonObject) {
-        val status = runCatching {
-            ApiJson.json.decodeFromString(StatusFrame.serializer(), frame.toString())
-        }.getOrNull() ?: return
+        val status = StatusFrame.fromMessage(frame) ?: return
         val battery = status.battery
         val safety = status.driveSafety
         _state.update {
@@ -287,8 +284,5 @@ class ControlViewModel(
             }
     }
 }
-
-private fun JsonObject.stringField(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 private fun JsonObject.longField(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull

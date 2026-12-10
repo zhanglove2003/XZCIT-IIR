@@ -5,11 +5,10 @@
 from __future__ import annotations
 
 import logging
-import secrets
 import signal
 import threading
 
-from iir_common.auth import admin_token_from_env
+from iir_common.auth import admin_token_from_env, admin_token_matches
 
 from .gatt import GattServer, available
 from .protocol import CHAR_PROV_RESULT_UUID, encode_result
@@ -19,21 +18,11 @@ from .state import Provisioner
 _LOGGER = logging.getLogger(__name__)
 
 
-def verify_token(token: str) -> bool:
-    """Constant-time token check against the shared admin-token source.
-
-    Fails closed when the token is missing, empty, or not configured; the raw
-    token is never logged.
-    对共享管理员令牌源做常量时间比较。令牌缺失、为空或未配置时失败关闭；
-    原始令牌绝不落日志。
+def verify_token(token: object) -> bool:
+    """Verify the provisioning credential against the current daemon configuration.
+    使用守护进程当前配置校验配网凭据。
     """
-    expected = admin_token_from_env()
-    if not expected or not token or not isinstance(token, str):
-        return False
-    try:
-        return secrets.compare_digest(token.encode('utf-8'), expected.encode('utf-8'))
-    except (UnicodeError, AttributeError):
-        return False
+    return admin_token_matches(token, admin_token_from_env())
 
 
 def main() -> int:

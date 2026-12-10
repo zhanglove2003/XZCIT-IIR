@@ -311,6 +311,30 @@ def test_status_non_200_skips_gate(tmp_path, ota_server, monkeypatch):
     assert ota_server.calls(name, "/api/ota/upload") == []
 
 
+@pytest.mark.parametrize("interlocks", [42, [{"lock_id": ["LOCK-1"], "passed": True}]])
+def test_malformed_interlocks_skip_only_the_affected_robot(tmp_path, ota_server, monkeypatch, interlocks):
+    package = _write_package(tmp_path)
+    ota_server.configure("bad-status", interlocks=interlocks)
+    ota_server.configure("healthy")
+    robots = []
+    for name in ("bad-status", "healthy"):
+        token_env = _robot_token_env(name)
+        monkeypatch.setenv(token_env, "tok")
+        robots.append(_robot(name, ota_server.url(name), token_env))
+    manifest = _write_manifest(tmp_path, robots, package)
+
+    code, out = _run_cli(["--fleet", manifest, "--no-canary", "--json"])
+
+    assert code == 0
+    assert [(row["robot"], row["result"]) for row in json.loads(out)] == [
+        ("bad-status", "SKIPPED_GATE"), ("healthy", "SUCCESS"),
+    ]
+    assert ota_server.calls("bad-status", "/api/ota/upload") == []
+    assert ota_server.calls("bad-status", "/api/ota/apply") == []
+    assert ota_server.calls("bad-status", "/api/ota/rollback") == []
+    assert len(ota_server.calls("healthy", "/api/ota/apply")) == 1
+
+
 def test_apply_failure_triggers_rollback(tmp_path, ota_server, monkeypatch):
     """Apply failure triggers POST /api/ota/rollback and records ROLLED_BACK.
     apply 失败后自动 POST /api/ota/rollback 并记 ROLLED_BACK。

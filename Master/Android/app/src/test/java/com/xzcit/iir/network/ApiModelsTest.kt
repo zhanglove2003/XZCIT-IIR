@@ -1,7 +1,9 @@
 package com.xzcit.iir.network
 
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,16 +49,26 @@ class ApiModelsTest {
     }
 
     @Test
-    fun prefsRoundTripPreservesValues() {
-        val original = Prefs(
-            manualSteerInvert = true,
-            cameraRotationDeg = 270,
-            rtspPublishUrl = "rtsp://192.168.1.50:8554/front",
-            webPort = 9443,
-            forceHttps = false,
-        )
-        val encoded = ApiJson.json.encodeToString(Prefs.serializer(), original)
-        assertEquals(original, ApiJson.json.decodeFromString(Prefs.serializer(), encoded))
+    fun prefsEnvelopeDecodesPersistedPreferences() {
+        for (name in listOf("default", "updated")) {
+            val record = requireNotNull(javaClass.getResourceAsStream("/$name.json"))
+                .bufferedReader().use { it.readText() }
+            val expected = ApiJson.json.parseToJsonElement(record).jsonObject
+            val envelope = ApiJson.json.decodeFromString(
+                PrefsEnvelope.serializer(),
+                """{"ok":true,"prefs":$record}""",
+            )
+            assertTrue(envelope.ok)
+            val prefs = requireNotNull(envelope.prefs)
+            assertEquals(expected.getValue("manual_steer_invert").jsonPrimitive.boolean, prefs.manualSteerInvert)
+            assertEquals(expected.getValue("camera_rotation_deg").jsonPrimitive.int, prefs.cameraRotationDeg)
+            assertEquals(expected.getValue("rtsp_publish_url").jsonPrimitive.content, prefs.rtspPublishUrl)
+            assertEquals(expected.getValue("web_port").jsonPrimitive.int, prefs.webPort)
+            assertEquals(expected.getValue("force_https").jsonPrimitive.boolean, prefs.forceHttps)
+
+            val encoded = ApiJson.json.encodeToString(Prefs.serializer(), prefs)
+            assertEquals(prefs, ApiJson.json.decodeFromString(Prefs.serializer(), encoded))
+        }
     }
 
     @Test
@@ -72,16 +84,17 @@ class ApiModelsTest {
 
     @Test
     fun statusFrameDecodesNestedPartialPayload() {
-        val frame = ApiJson.json.decodeFromString(
-            StatusFrame.serializer(),
+        val message = ApiJson.json.parseToJsonElement(
             """{
               "t":"status",
               "mode":"manual",
               "battery":{"percent":87,"charging":true,"state":"ok"},
               "nodes":{"camera_node":"ok"},
-              "drive_safety":{"state":"ok","allowed":true}
+              "drive_safety":{"state":"ok","allowed":true},
+              "future_field":"ignored"
             }""",
-        )
+        ).jsonObject
+        val frame = requireNotNull(StatusFrame.fromMessage(message))
 
         assertEquals("status", frame.t)
         assertEquals("manual", frame.mode)
@@ -91,6 +104,18 @@ class ApiModelsTest {
         assertEquals("unknown", frame.nodes?.lidarNode)
         assertTrue(frame.driveSafety?.allowed == true)
         assertNull(frame.chassis)
+    }
+
+    @Test
+    fun statusFrameIgnoresUnrelatedAndMalformedMessages() {
+        for (message in listOf(
+            """{"t":"pong"}""",
+            """{}""",
+            """{"t":["status"]}""",
+            """{"t":"status","battery":{"percent":"unknown"}}""",
+        )) {
+            assertNull(message, StatusFrame.fromMessage(ApiJson.json.parseToJsonElement(message).jsonObject))
+        }
     }
 
     @Test

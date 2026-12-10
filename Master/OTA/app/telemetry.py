@@ -9,6 +9,8 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
+from iir_common.ota_telemetry import is_fresh_age
+
 from .interlocks import InterlockInputs
 
 
@@ -56,7 +58,7 @@ class GatewayStateReader:
             if type(snapshot.get(field)) is not bool:
                 raise TelemetryError(f'invalid telemetry field: {field}')
         age = self.clock() - snapshot['timestamp']
-        if age < 0 or age > 2.0:
+        if not is_fresh_age(age):
             raise TelemetryError(f'telemetry stale or future-dated: age={age}')
         if not 0 <= snapshot['battery_pct'] <= 100:
             raise TelemetryError('battery_pct outside 0..100')

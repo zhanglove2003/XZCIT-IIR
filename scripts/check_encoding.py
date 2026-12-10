@@ -16,6 +16,7 @@ Enforces AI_EXECUTION_PLAN Section 1.1 across source, config, build, and doc fil
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import sys
 from typing import Iterable
@@ -23,18 +24,21 @@ from typing import Iterable
 # File extensions subject to UTF-8 (no BOM) and LF enforcement.
 # 需要强制执行 UTF-8（无 BOM）与 LF 校验的文件扩展名集合。
 TARGET_EXTENSIONS: frozenset[str] = frozenset({
-    ".c", ".h", ".cpp", ".hpp",
+    ".c", ".h", ".cpp", ".hpp", ".s", ".ld", ".ioc", ".in",
     ".py", ".rs",
-    ".ts", ".tsx", ".js", ".css", ".html",
-    ".yaml", ".yml", ".xml", ".json",
-    ".cmake", ".md", ".sh", ".service", ".toml", ".txt",
+    ".ts", ".tsx", ".js", ".cjs", ".css", ".html",
+    ".kt", ".kts", ".pro", ".properties",
+    ".msg", ".srv",
+    ".yaml", ".yml", ".xml", ".json", ".tsv",
+    ".cmake", ".md", ".sh", ".service", ".target", ".toml", ".txt",
+    ".cfg", ".conf", ".ini", ".pa",
 })
 
 # Exact filenames (without relying on suffix) subject to enforcement.
 # 需要强制校验的特定文件名集合（不依赖扩展名）。
 TARGET_FILENAMES: frozenset[str] = frozenset({
-    "CMakeLists.txt",
-    ".editorconfig",
+    "CMakeLists.txt", "Cargo.lock", "Caddyfile", "wp5.env.example",
+    ".editorconfig", ".gitattributes", ".gitignore",
 })
 
 # Directory names skipped during recursive repository scans.
@@ -69,15 +73,18 @@ def should_skip_path(path: pathlib.Path, root: pathlib.Path) -> bool:
     """Return True if any directory component or vendor SDK prefix should be skipped.
     当路径包含应跳过目录层级或属于只读第三方原厂 SDK 前缀时返回 True。
     """
-    if any(part in SKIP_DIR_NAMES for part in path.parts):
+    relative = path.relative_to(root) if path.is_relative_to(root) else path
+    if any(part in SKIP_DIR_NAMES for part in relative.parts):
         return True
     try:
-        rel_posix = path.resolve().relative_to(root.resolve()).as_posix()
+        resolved = path.resolve().relative_to(root)
     except ValueError:
-        rel_posix = path.as_posix()
+        resolved = relative
+    rel_posix = resolved.as_posix()
     return any(
-        rel_posix == prefix or rel_posix.startswith(prefix + "/")
+        candidate == prefix or candidate.startswith(prefix + "/")
         for prefix in SKIP_PATH_PREFIXES
+        for candidate in (relative.as_posix(), rel_posix)
     )
 
 
@@ -125,24 +132,23 @@ def collect_files(root: pathlib.Path, paths: list[str], scan_all: bool) -> list[
     """Collect candidate files from explicit CLI paths or the repository tree.
     从命令行显式路径或仓库目录树中收集待校验文件列表。
     """
+    root = root.resolve()
+    locations = [root / item for item in paths] if paths and not scan_all else [root]
     candidates: list[pathlib.Path] = []
-    if paths and not scan_all:
-        for item in paths:
-            p = pathlib.Path(item)
-            if not p.is_absolute():
-                p = root / p
-            if p.is_dir():
-                for child in sorted(p.rglob("*")):
-                    if child.is_file() and not should_skip_path(child, root) and is_target_file(child):
-                        candidates.append(child)
-            elif p.is_file():
-                if not should_skip_path(p, root) and is_target_file(p):
-                    candidates.append(p)
-        return candidates
-
-    for p in sorted(root.rglob("*")):
-        if p.is_file() and not should_skip_path(p, root) and is_target_file(p):
-            candidates.append(p)
+    for location in locations:
+        if location.is_file():
+            if is_target_file(location) and not should_skip_path(location, root):
+                candidates.append(location)
+        elif location.is_dir() and not should_skip_path(location, root):
+            files: list[pathlib.Path] = []
+            for current, directories, filenames in os.walk(location):
+                directory = pathlib.Path(current)
+                directories[:] = [name for name in directories if not should_skip_path(directory / name, root)]
+                for name in filenames:
+                    child = directory / name
+                    if is_target_file(child) and child.is_file() and not should_skip_path(child, root):
+                        files.append(child)
+            candidates.extend(sorted(files))
     return candidates
 
 

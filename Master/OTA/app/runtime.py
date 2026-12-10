@@ -4,12 +4,15 @@
 
 from __future__ import annotations
 
-import os
 import math
+import os
 import subprocess
 import time
 
+from iir_common.ota_telemetry import is_fresh_age
+
 from .backends import FlashError, HostUpdater, ModelUpdater
+from .settings import Settings
 from .stm32_flasher import Stm32Flasher
 from .telemetry import TelemetryError
 
@@ -34,9 +37,7 @@ class StoppedChassisFlasher:
     刷写前停止串口桥。
     """
 
-    def __init__(self, flasher, command_runner, *,
-                 chassis_service: str = 'iir-chassis.service',
-                 chassis_scope: str = 'user'):
+    def __init__(self, flasher, command_runner, *, chassis_service: str, chassis_scope: str):
         self.flasher = flasher
         self.command_runner = command_runner
         self.chassis_service = chassis_service
@@ -53,23 +54,20 @@ class StoppedChassisFlasher:
         return self.flasher.flash(firmware, version=version, progress=progress)
 
 
-def build_backends(settings, *, command_runner=subprocess.run):
+def build_backends(settings: Settings, *, command_runner=subprocess.run):
     """Create production flashing and release update backends.
     创建生产刷写与发布更新后端。
     """
-    chassis_service = getattr(settings, 'chassis_service', 'iir-chassis.service')
-    chassis_scope = getattr(settings, 'chassis_scope', 'user')
-    flash_cmd_device = getattr(settings, 'flash_cmd_device', '/dev/iir_chassis')
-    host_restart_unit = getattr(settings, 'host_restart_unit', 'iir.target')
+    host_restart_unit = settings.host_restart_unit
     flasher = StoppedChassisFlasher(
         Stm32Flasher(device=settings.flash_device,
-                     cmd_device=flash_cmd_device,
+                     cmd_device=settings.flash_cmd_device,
                      init_seq=settings.flash_init_seq,
                      exit_seq=settings.flash_exit_seq,
                      command_runner=command_runner),
         command_runner,
-        chassis_service=chassis_service,
-        chassis_scope=chassis_scope)
+        chassis_service=settings.chassis_service,
+        chassis_scope=settings.chassis_scope)
 
     def run(command, *, env=None):
         try:
@@ -100,14 +98,14 @@ def build_backends(settings, *, command_runner=subprocess.run):
                          health_check=vision_health))
 
 
-def build_version_verifier(settings, state_reader, *, start=None, clock=time.time,
+def build_version_verifier(settings: Settings, state_reader, *, start=None, clock=time.time,
                            monotonic=time.monotonic, sleep=time.sleep,
                            command_runner=subprocess.run):
     """Start the bridge and validate a fresh post-flash runtime version.
     启动串口桥并验证刷写后的新鲜运行版本。
     """
-    chassis_service = getattr(settings, 'chassis_service', 'iir-chassis.service')
-    chassis_scope = getattr(settings, 'chassis_scope', 'user')
+    chassis_service = settings.chassis_service
+    chassis_scope = settings.chassis_scope
 
     def default_start():
         try:
@@ -133,7 +131,7 @@ def build_version_verifier(settings, state_reader, *, start=None, clock=time.tim
                     raise ValueError('invalid firmware timestamp')
                 version = snapshot['fw_version']
                 now = clock()
-                if after < timestamp <= now and now - timestamp <= 2.0:
+                if after < timestamp and is_fresh_age(now - timestamp):
                     if version != expected:
                         raise VersionVerificationError(f'firmware version mismatch: expected {expected}, got {version}')
                     return version

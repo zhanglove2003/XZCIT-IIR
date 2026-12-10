@@ -1,261 +1,38 @@
 /* =====================================================================
- * app-status.js — 系统状态域：日志页、相机帧、概览/连接/控制/位姿/路线渲染
- * Status domain: logs page, camera frames, overview/conn/ctrl/pose/route renderers.
- * 零构建原生 IIFE：注册到 window.C50C.App.Status，由 app.js 启动时注册脏位渲染。
+ * app-status.js — 系统状态域：概览、连接、控制状态与位姿渲染
+ * Status domain: overview, connection, control status, and pose rendering.
+ * 零构建原生 IIFE：提供 App.Status，由 app.js 注册渲染任务。
  * ===================================================================== */
 (function () {
   'use strict';
   var C = window.C50C = window.C50C || {};
   var A = C.App = C.App || {};
   var Store = C.Store;
-  var F = Store.FLAGS;
   var ui = Store.state.ui;
-  var state = A.state = A.state || {};
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function num(v, d, u) { return A.util.num(v, d, u); }
-  function esc(s) { return A.util.esc(s); }
-  function led(el, st) { return A.util.led(el, st); }
-  function setB(el, t, q) { return A.util.setB(el, t, q); }
-  function midEllide(el, t) { return A.util.midEllide(el, t); }
-  function toast(m, k) { return A.util.toast(m, k); }
-  function onUnauthorized(m) { return A.util.onUnauthorized(m); }
+  var { $, T, num, led, setB, midEllide, toast } = C.Ui;
   /* cross-domain forwarders. */
   function setGear(v) { return A.Teleop.setGear(v); }
   function syncPadHint() { return A.Teleop.syncPadHint(); }
-  function applyMicSnapshot(m) { return A.Audio.applyMicSnapshot(m); }
-  function renderMic(a) { return A.Audio.renderMic(a); }
-  function syncSpkFill(e) { return A.Audio.syncSpkFill(e); }
-
-  /* ================= 日志页 ================= */
-
-  // 筛选状态：时间 / 类型 / 方向 / 关键字。服务端环形缓冲 ≤50 条（<500），
-  // 全部在前端即时过滤渲染——无分页、无加载动画。
-  var logFilter = state.logFilter = state.logFilter || { time: 'all', type: '', dir: '', q: '' };
-  // 日志抓取：失败不再静默吞掉——页顶挂一行错误 + 「重试」，成功自动撤掉。
-  // 失败时不覆盖上一次的数据，避免界面闪空。
-  function fetchLogs() {
-    if (!ui.authed) return;
-    var token = Store.getToken();
-    if (!token) return;
-    var btn = $('btn-log-refresh');
-    if (btn) { btn.disabled = true; T(btn, '刷新中…'); }
-    function done() {
-      if (btn) { btn.disabled = false; T(btn, '刷新'); }
-    }
-    fetch('/api/wslog', {
-      headers: { 'Authorization': 'Bearer ' + token },
-    })
-      .then(function (r) {
-        if (r.status === 401) onUnauthorized('日志接口未登录或令牌已失效');
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      })
-      .then(function (d) {
-        state.logErr = '';
-        Store.applyLogs(d);
-        renderLogErr();
-      })
-      .catch(function (e) {
-        state.logErr = '控制帧读取失败（' + (e && e.message ? e.message : '网络不可达') + '）';
-        renderLogErr();
-      })
-      .then(done, done);
-  }
-
-  function renderLogErr() {
-    var box = $('log-err');
-    if (!box) return;
-    if (!state.logErr) { box.hidden = true; box.innerHTML = ''; return; }
-    box.hidden = false;
-    box.innerHTML = '<div class="err-row"><span></span><button class="btn ghost" type="button">重试</button></div>';
-    box.firstChild.firstChild.textContent = state.logErr;
-    box.querySelector('button').addEventListener('click', fetchLogs);
-  }
-
-  function hhmmss(unixSec) {
-    var d = new Date(unixSec * 1000);
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-  }
-
-  function logTypeName(it) {
-    return (it.detail && it.detail.t) || '(其他)';
-  }
-
-  function logMinT() {
-    if (logFilter.time === 'today') {
-      var d = new Date(); d.setHours(0, 0, 0, 0);
-      return d.getTime() / 1000;
-    }
-    var now = Date.now() / 1000;
-    if (logFilter.time === '7d') return now - 7 * 86400;
-    if (logFilter.time === '30d') return now - 30 * 86400;
-    return 0;
-  }
-
-  function syncLogTypes(items) {
-    var sel = $('log-type');
-    var seen = {};
-    for (var i = items.length - 1; i >= 0; i--) seen[logTypeName(items[i])] = true;
-    var names = Object.keys(seen).sort();
-    var html = '<option value="">全部类型</option>';
-    for (i = 0; i < names.length; i++) html += '<option value="' + esc(names[i]) + '">' + esc(names[i]) + '</option>';
-    if (sel._lastHtml !== html) {
-      sel._lastHtml = html;
-      sel.innerHTML = html;
-      if (names.indexOf(logFilter.type) < 0) { sel.value = ''; logFilter.type = ''; }
-      else sel.value = logFilter.type;
-    }
-  }
-
-  function renderLogs() {
-    var data = Store.state.logs;
-    syncLogTypes(data.items);
-    var minT = logMinT();
-    var q = logFilter.q;
-    var shown = 0;
-    var html = '';
-    for (var i = data.items.length - 1; i >= 0; i--) {
-      var it = data.items[i];
-      if (minT && it.t < minT) continue;
-      if (logFilter.dir && it.kind !== logFilter.dir) continue;
-      if (logFilter.type && logTypeName(it) !== logFilter.type) continue;
-      if (q && JSON.stringify(it.detail).toLowerCase().indexOf(q) < 0) continue;
-      shown++;
-      html += '<li><span class="log-t">' + hhmmss(it.t) + '</span>' +
-        '<span class="log-kind ' + (it.kind === 'tx' ? 'tx' : 'rx') + '">' + it.kind + '</span>' +
-        '<span class="log-detail">' + esc(JSON.stringify(it.detail)) + '</span></li>';
-    }
-    T($('log-count'), shown + '/' + data.items.length);
-    T($('log-age'), data.lastFrameAge == null ? '无帧' : '最后帧 ' + data.lastFrameAge + 's 前');
-    var list = $('log-list');
-    // 有帧但筛掉光了 ≠ 没有帧：前者提示改条件，后者提示桥没在跑
-    if (!shown) {
-      html = '<li class="empty-state">' +
-        (data.items.length ? '没有符合条件的记录' : '还没有控制帧，检查垫片服务 c50c-web-bridge') +
-        '</li>';
-    }
-    if (list._lastHtml !== html) { list._lastHtml = html; list.innerHTML = html; }
-  }
-
-  function bindLogs() {
-    $('btn-log-refresh').addEventListener('click', fetchLogs);
-    $('log-auto').addEventListener('change', function (e) { ui.autoLog = e.target.checked; });
-    document.querySelectorAll('[data-logt]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        document.querySelectorAll('[data-logt]').forEach(function (b) {
-          b.classList.toggle('active', b === btn);
-        });
-        logFilter.time = btn.getAttribute('data-logt');
-        renderLogs();
-      });
-    });
-    $('log-type').addEventListener('change', function (e) {
-      logFilter.type = e.target.value; renderLogs();
-    });
-    $('log-search').addEventListener('input', function (e) {
-      logFilter.q = e.target.value.trim().toLowerCase(); renderLogs();
-    });
-    // 更多筛选 popover：外点 / Esc 关闭，关闭后焦点回填触发按钮
-    // （键盘用户不能“打开后焦点掉进虚空”）
-    function closeMore() {
-      var pop = $('log-more-pop');
-      if (pop.hidden) return;
-      pop.hidden = true;
-      $('btn-log-more').setAttribute('aria-expanded', 'false');
-    }
-    $('btn-log-more').addEventListener('click', function (e) {
-      e.stopPropagation();
-      var pop = $('log-more-pop');
-      var opening = pop.hidden;
-      pop.hidden = !opening;
-      $('btn-log-more').setAttribute('aria-expanded', String(opening));
-      // 打开后把焦点送进 popover（第一个单选项），Esc 才有“回到按钮”的落点
-      if (opening) {
-        var first = pop.querySelector('input[name="log-dir"]');
-        if (first) first.focus();
-      } else {
-        $('btn-log-more').focus();
-      }
-    });
-    document.addEventListener('click', function (e) {
-      var pop = $('log-more-pop');
-      if (!pop.hidden && !pop.contains(e.target) && e.target !== $('btn-log-more')) closeMore();
-    });
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      if ($('log-more-pop').hidden) return;
-      e.stopPropagation();
-      closeMore();
-      $('btn-log-more').focus();
-    });
-    document.querySelectorAll('input[name="log-dir"]').forEach(function (r) {
-      r.addEventListener('change', function (e) {
-        logFilter.dir = e.target.value; renderLogs();
-      });
-    });
-    setInterval(function () {
-      if (ui.authed && ui.page === 'control' && ui.ctlTab === 'logs' && ui.autoLog && !document.hidden) fetchLogs();
-    }, 2000);
-  }
-
-  /* ================= 相机 ================= */
-
-  function onImgFrame() {
-    var img = Store.state.img;
-    if (!img || !img.d) return;
-    state.camImg.src = 'data:' + (img.mime || 'image/png') + ';base64,' + img.d;
-  }
-
-  function camFrame() {
-    if (!state.camDirty || ui.page !== 'control') return;
-    state.camDirty = false;
-    var cv = $('cam');
-    var cx = cv.getContext('2d');
-    var deg = ((Number(state.camRotationDeg) || 0) % 360 + 360) % 360;
-    var swap = (deg === 90 || deg === 270);
-    var tw = swap ? 480 : 640;
-    var th = swap ? 640 : 480;
-    if (cv.width !== tw || cv.height !== th) {
-      cv.width = tw;
-      cv.height = th;
-    }
-    if (deg === 0) {
-      cx.drawImage(state.camImg, 0, 0, tw, th);
-    } else {
-      cx.save();
-      cx.clearRect(0, 0, tw, th);
-      cx.translate(tw / 2, th / 2);
-      cx.rotate(deg * Math.PI / 180);
-      var dw = swap ? th : tw;
-      var dh = swap ? tw : th;
-      cx.drawImage(state.camImg, -dw / 2, -dh / 2, dw, dh);
-      cx.restore();
-    }
-    // 辅助线（九宫格 + 十字细线）叠在视频上，默认关；只在开启时画
-    if (ui.guide) {
-      cx.strokeStyle = 'rgba(231,233,239,0.5)';
-      cx.lineWidth = 1;
-      for (var i = 1; i < 3; i++) {
-        var x = cv.width * i / 3, y = cv.height * i / 3;
-        cx.beginPath(); cx.moveTo(x, 0); cx.lineTo(x, cv.height); cx.stroke();
-        cx.beginPath(); cx.moveTo(0, y); cx.lineTo(cv.width, y); cx.stroke();
-      }
-      // 中心十字：比网格线淡一档，不抢视觉
-      cx.strokeStyle = 'rgba(231,233,239,0.35)';
-      cx.beginPath(); cx.moveTo(cv.width / 2, 0); cx.lineTo(cv.width / 2, cv.height); cx.stroke();
-      cx.beginPath(); cx.moveTo(0, cv.height / 2); cx.lineTo(cv.width, cv.height / 2); cx.stroke();
-    }
-  }
 
   /* ================= DOM 渲染器（rAF 里按脏位批量执行） ================= */
 
-  var NAV_TEXT = { idle: '待命', active: '导航中', succeeded: '已到达', failed: '失败', canceling: '取消中', canceled: '已取消' };
-  function navStateText(s) { return NAV_TEXT[s] || s || '—'; }
-
   var PATROL_TEXT = { idle: '空闲', running: '巡逻中', paused: '暂停', stopped: '已停止', error: '异常' };
+
+  var ULTRASONIC_DISPLAY = {
+    offline: { text: '离线', tone: false, detail: '底盘无新鲜遥测，无法获取超声波状态' },
+    missing: { text: '—', tone: null },
+    latched: { text: '锁存', tone: false, detail: '近距障碍触发安全门闩，需「重启超声波」恢复' },
+    ok: { text: '正常', tone: true },
+    fault: { text: '故障', tone: false, detail: '超声波读数无效，安全门拒绝行驶' },
+  };
+
+  function ultrasonicDisplay(chassis, sample) {
+    if (!chassis || chassis.state !== 'fresh') return ULTRASONIC_DISPLAY.offline;
+    if (!sample) return ULTRASONIC_DISPLAY.missing;
+    if (sample.latched) return ULTRASONIC_DISPLAY.latched;
+    return sample.ok ? ULTRASONIC_DISPLAY.ok : ULTRASONIC_DISPLAY.fault;
+  }
 
   /* 设备节点全中文：键名→中文标签（概览卡与判读条共用），状态值→在线/离线 */
   var NODE_CN = {
@@ -417,12 +194,8 @@
       var v = nodes[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    // 底盘无新鲜状态时，不能将缺失的测距判为传感器故障。
-    var usd = st.drive_safety && st.drive_safety.ultrasonic;
-    var usOffline = ch.state !== 'fresh';
-    var usBad = !!usd && (usd.latched || !usd.ok);
-    setB($('ov-n-us'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      usOffline ? false : !usd ? null : !usBad);
+    var ultrasonic = ultrasonicDisplay(ch, st.drive_safety && st.drive_safety.ultrasonic);
+    setB($('ov-n-us'), ultrasonic.text, ultrasonic.tone);
 
     // 主机/网络原始转储卡已撤（调试信息不上操作界面）
 
@@ -449,14 +222,9 @@
         (typeof bat.percent === 'number' ? ' ' + bat.percent + '%' : ''),
         detail: bat.text || '' });
     }
-    var usd = st.drive_safety && st.drive_safety.ultrasonic;
-    if (ch.state !== 'fresh') {
-      out.push({ ov: 'nodes', text: '超声波离线', detail: '底盘无新鲜遥测，无法获取超声波状态' });
-    } else if (usd && (usd.latched || !usd.ok)) {
-      // 超声波已并入设备节点卡，异常时高亮该卡
-      out.push({ ov: 'nodes', text: usd.latched ? '超声波锁存' : '超声波故障',
-        detail: usd.latched ? '近距障碍触发安全门闩，需「重启超声波」恢复'
-                            : '超声波读数无效，安全门拒绝行驶' });
+    var ultrasonic = ultrasonicDisplay(ch, st.drive_safety && st.drive_safety.ultrasonic);
+    if (ultrasonic.detail) {
+      out.push({ ov: 'nodes', text: '超声波' + ultrasonic.text, detail: ultrasonic.detail });
     }
     if ((st.task || {}).state === 'error') {
       out.push({ ov: 'task', text: '任务异常', detail: (st.task || {}).text || '巡航任务进入异常状态' });
@@ -570,69 +338,20 @@
     // 只读与已登录模式下均显示实时相机帧率。
     T($('cam-fps'), st.image_fps > 0 ? num(st.image_fps, 1, ' fps') : '');
 
-    // 传感器设置卡（全部按「状态」行同格式：可重启的看健康/在线性，
-    // 喇叭/矩阵麦克风按 status.audio 看设备在位性，无后台服务不提供重启；
-    // 超声波不再显示米数，距离只在安全门内部生效）
+    // 传感器设置卡：显示各节点在线性及底盘提供的超声波状态与读数。
     var usd = ds.ultrasonic;
-    var usOffline = !st.chassis || st.chassis.state !== 'fresh';
-    setB($('sn-us-st'), usOffline ? '离线' : !usd ? '—' : usd.latched ? '锁存' : usd.ok ? '正常' : '故障',
-      usOffline ? false : !usd ? null : (usd.latched || !usd.ok) ? false : true);
+    var ultrasonic = ultrasonicDisplay(st.chassis, usd);
+    setB($('sn-us-st'), ultrasonic.text, ultrasonic.tone);
     var usDist = (st.chassis && typeof st.chassis.ultrasonic_m === 'number')
       ? st.chassis.ultrasonic_m
       : (usd && typeof usd.distance_m === 'number' ? usd.distance_m : null);
-    T($('sn-us-dist'), usOffline ? '—' : usDist !== null ? num(usDist, 2, ' m') : (!usd ? '—' : usd.ok ? '无回波' : '—'));
+    T($('sn-us-dist'), ultrasonic === ULTRASONIC_DISPLAY.offline
+      ? '—' : usDist !== null ? num(usDist, 2, ' m') : (usd && usd.ok ? '无回波' : '—'));
     [['sn-cam-st', 'camera_node'], ['sn-lidar-st', 'lidar_node'],
      ['sn-ch-st', 'chassis_status_node']].forEach(function (pair) {
       var v = (st.nodes || {})[pair[1]];
       setB($(pair[0]), NODE_STATE_TEXT[v] || '离线', v === 'online');
     });
-    var audio = st.audio;
-    var spkOn = !!(audio && typeof audio === 'object' && audio.speaker);
-    if (audio && typeof audio === 'object') {
-      setB($('sn-spk-st'), audio.speaker ? '在线' : '未检测到', !!audio.speaker);
-      setB($('sn-mic-st'), audio.mic_usb ? '在线' : '未检测到', !!audio.mic_usb);
-    } else {
-      setB($('sn-spk-st'), '无数据', null);
-      setB($('sn-mic-st'), '无数据', null);
-    }
-    // 喇叭音量：没检测到喇叭就置灰，避免对着空设备调音量自我安慰；
-    // 用户正在拖动的这半秒不回写，防止状态帧把滑块弹回去。
-    // audio.volume 是板端 5 s 一轮的快照，刚调完音量时还是旧值——
-    // spkPend 未清（回执定值 / 状态帧追上 / 8 s 超时）前整块不回写，
-    // 否则数字会被旧值压住「等一会儿才变」。
-    var spkVol = $('spk-vol');
-    var spkBtn = $('btn-spk-test');
-    if (spkVol) {
-      spkVol.disabled = !spkOn;
-      if (spkBtn) spkBtn.disabled = !spkOn;
-      var volVal = audio && typeof audio === 'object' ? audio.volume : null;
-      if (typeof volVal === 'number') {
-        if (state.spkPend && (volVal === state.spkPend.v || Date.now() - state.spkPend.t > 8000)) state.spkPend = null;
-        if (!state.spkPend) {
-          if (document.activeElement !== spkVol) spkVol.value = volVal;
-          spkVol.setAttribute('aria-valuetext', volVal + '%');
-          syncSpkFill(spkVol);
-          T($('spk-vol-v'), volVal + '%');
-        }
-      } else {
-        state.spkPend = null;
-        spkVol.setAttribute('aria-valuetext', '不可用');
-        T($('spk-vol-v'), '—');
-      }
-    }
-    if (audio && typeof audio === 'object' && audio.mic && typeof audio.mic === 'object') {
-      applyMicSnapshot(audio.mic);
-    }
-    renderMic(audio);
-
-    var nav = st.nav || {};
-    T($('nav-state'), navStateText(nav.state));
-    setB($('nav-state'), $('nav-state').textContent,
-      nav.state === 'succeeded' ? true : nav.state === 'failed' ? false
-        : nav.state === 'active' ? 'warn' : null);
-    T($('nav-goal'), nav.goal
-      ? nav.goal.x.toFixed(2) + ', ' + nav.goal.y.toFixed(2)
-      : '—');
 
     var patrol = st.patrol || {};
     if (patrol.locked && ui.gear !== 0) setGear(0);
@@ -680,39 +399,23 @@
     }
   }
 
+  var poseWasUsable = null;
   /** 位姿新鲜度不在脏位上（断流是「没有新帧」），每帧 rAF 比对一次状态，
    *  只在新鲜↔过期翻转时补一次卡片与画布重绘。 */
   function watchPose() {
     var now = Store.poseUsable();
-    if (now === state.poseWasUsable) return;
-    state.poseWasUsable = now;
+    if (now === poseWasUsable) return;
+    poseWasUsable = now;
     renderPose();
     C.MapView.invalidate();
   }
 
-  function renderRoute() {
-    T($('wp-count'), String(ui.draft.length));
-    var html = '';
-    for (var i = 0; i < ui.draft.length; i++) {
-      html += '<li><span>#' + (i + 1) + '</span><span>' + ui.draft[i].x.toFixed(2) + ', ' + ui.draft[i].y.toFixed(2) + '</span></li>';
-    }
-    var list = $('wp-list');
-    if (list._lastHtml !== html) { list._lastHtml = html; list.innerHTML = html; }
-  }
-
   A.Status = {
-    bind: bindLogs,
-    fetchLogs: fetchLogs,
     renderOverview: renderOverview,
     renderCtrl: renderCtrl,
     renderConn: renderConn,
     renderPose: renderPose,
-    renderRoute: renderRoute,
-    renderLogs: renderLogs,
-    onImgFrame: onImgFrame,
-    camFrame: camFrame,
     watchPose: watchPose,
     overviewSkeleton: overviewSkeleton,
-    navStateText: navStateText,
   };
 })();

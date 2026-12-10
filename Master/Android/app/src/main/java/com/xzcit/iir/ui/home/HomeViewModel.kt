@@ -15,24 +15,25 @@ import com.xzcit.iir.network.OtaProgress
 import com.xzcit.iir.network.OtaStatusResponse
 import com.xzcit.iir.network.SelfTestReport
 import com.xzcit.iir.network.StatusFrame
+import com.xzcit.iir.network.stringField
+import com.xzcit.iir.ota.ApkInstaller
 import com.xzcit.iir.ota.LatestManifest
 import com.xzcit.iir.ota.OtaCoordinator
 import com.xzcit.iir.ota.OtaState
 import com.xzcit.iir.ota.VersionCompare
+import com.xzcit.iir.ui.BleDeviceDiscovery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 
@@ -100,7 +101,7 @@ class HomeViewModel(
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     private var monitorJob: Job? = null
-    private var scanJob: Job? = null
+    private val bleDiscovery = BleDeviceDiscovery(viewModelScope, ble::scan)
     private var testJob: Job? = null
     private var otaJob: Job? = null
 
@@ -173,29 +174,11 @@ class HomeViewModel(
 
     /** Toggle BLE discovery of `XZCIT-IIR-*` devices. 开始/停止 BLE 设备扫描。 */
     fun toggleBleScan() {
-        if (scanJob?.isActive == true) {
-            scanJob?.cancel()
-            scanJob = null
-            _state.update { it.copy(scanningBle = false) }
-            return
-        }
-        _state.update { it.copy(scanningBle = true, bleDevices = emptyList(), message = "") }
-        scanJob = viewModelScope.launch {
-            ble.scan()
-                .catch { error ->
-                    _state.update { it.copy(scanningBle = false, message = error.message ?: "BLE 扫描失败") }
-                }
-                .collect { device ->
-                    _state.update { current ->
-                        if (current.bleDevices.any { it.address == device.address }) {
-                            current
-                        } else {
-                            current.copy(bleDevices = current.bleDevices + device)
-                        }
-                    }
-                }
-            _state.update { it.copy(scanningBle = false) }
-        }
+        bleDiscovery.toggle(
+            onStart = { _state.update { it.copy(scanningBle = true, bleDevices = emptyList(), message = "") } },
+            onDevice = { device -> _state.update { it.copy(bleDevices = it.bleDevices + device) } },
+            onStop = { error -> _state.update { it.copy(scanningBle = false, message = error ?: it.message) } },
+        )
     }
 
     /**
@@ -338,7 +321,7 @@ class HomeViewModel(
             runCatching {
                 val file = ota.download(entry)
                 when (scope) {
-                    OtaScope.APP -> ota.installApk(context, file)
+                    OtaScope.APP -> ApkInstaller.install(context, file)
                     OtaScope.FIRMWARE -> ota.applyFirmware(file)
                     OtaScope.HOST -> ota.applyHost(file)
                 }
@@ -377,10 +360,7 @@ class HomeViewModel(
     }
 
     private fun applyControlFrame(frame: JsonObject) {
-        if (frame.stringField("t") != "status") return
-        val status = runCatching {
-            ApiJson.json.decodeFromString(StatusFrame.serializer(), frame.toString())
-        }.getOrNull() ?: return
+        val status = StatusFrame.fromMessage(frame) ?: return
         _state.update { it.copy(status = status) }
     }
 
@@ -437,8 +417,5 @@ class HomeViewModel(
         }.getOrNull().orEmpty()
     }
 }
-
-private fun JsonObject.stringField(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 private fun JsonObject.intField(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull

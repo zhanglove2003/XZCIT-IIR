@@ -39,11 +39,6 @@ VER=""
 TAG=""
 DOWNLOAD_BASE=""
 EFFECTIVE_MODE=""
-PROXY_ARGS=()
-
-if [ -n "$PROXY" ]; then
-    PROXY_ARGS=(-x "$PROXY")
-fi
 
 log() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
 warn() { printf '[%s] WARN: %s\n' "$PROG" "$*" >&2; }
@@ -154,8 +149,8 @@ parse_args() {
         die 2 "invalid --version: $VERSION (expected latest or vX.Y.Z)"
     fi
 
-    # Rebuild proxy args after parsing so --proxy on the CLI is honoured.
-    # 解析后再构建代理参数，确保命令行 --proxy 生效。
+    # Build curl's proxy arguments from the final CLI value.
+    # 按命令行最终代理值构建 curl 参数。
     PROXY_ARGS=()
     if [ -n "$PROXY" ]; then
         PROXY_ARGS=(-x "$PROXY")
@@ -208,9 +203,9 @@ asset_url() {
 sha256_file() {
     local path=$1
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$path" | cut -d' ' -f1
+        sha256sum < "$path" | cut -d' ' -f1
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$path" | cut -d' ' -f1
+        shasum -a 256 < "$path" | cut -d' ' -f1
     else
         python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$path"
     fi
@@ -358,16 +353,16 @@ assemble_bundle() {
 
     # Inner release tree: extract master/xzcit_iir_master.tar.gz (yields deploy/ + Master/).
     # 内层发布树：解包 master/xzcit_iir_master.tar.gz（得到 deploy/ 与 Master/）。
-    tar -xzf "$ota" -C "$tmp_ota" master/xzcit_iir_master.tar.gz \
+    tar -xzf - -C "$tmp_ota" master/xzcit_iir_master.tar.gz < "$ota" \
         || die 1 "OTA package missing master/xzcit_iir_master.tar.gz"
-    tar -xzf "$tmp_ota/master/xzcit_iir_master.tar.gz" -C "$BUNDLE_DIR/releases/$VER" \
+    tar -xzf - -C "$BUNDLE_DIR/releases/$VER" < "$tmp_ota/master/xzcit_iir_master.tar.gz" \
         || die 1 "inner master bundle is corrupt"
 
-    tar -xzf "$ota" -C "$tmp_ota" firmware/xzcit_iir_diff.bin \
+    tar -xzf - -C "$tmp_ota" firmware/xzcit_iir_diff.bin < "$ota" \
         || die 1 "OTA package missing firmware/xzcit_iir_diff.bin"
     cp -f "$tmp_ota/firmware/xzcit_iir_diff.bin" "$BUNDLE_DIR/firmware/xzcit_iir_diff.bin"
 
-    tar -xzf "$assets" -C "$tmp_assets" \
+    tar -xzf - -C "$tmp_assets" < "$assets" \
         || die 1 "assets package is corrupt"
     cp -f "$tmp_assets/third_party/mediamtx/mediamtx" "$BUNDLE_DIR/third_party/mediamtx/mediamtx"
     cp -f "$tmp_assets/third_party/caddy/caddy" "$BUNDLE_DIR/third_party/caddy/caddy"

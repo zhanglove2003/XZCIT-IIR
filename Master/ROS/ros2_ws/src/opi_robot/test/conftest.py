@@ -5,10 +5,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for path in (SRC, HERE, os.path.join(os.path.dirname(SRC), 'iir_lidar_geometry')):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 import fake_ros  # noqa: E402
 

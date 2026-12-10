@@ -24,6 +24,7 @@
 本包已适配 ``App/protocol/protocol_v3.c`` 与重构后的 XZCIT-IIR STM32 HAL 固件，
 由 ``protocol_v3`` 会话握手、逐帧序号与 500 ms 串口看门狗共同保护控制输出。
 """
+from ..checksum import check_bcc as check_bcc
 
 # ---- 协议常量（来源见模块 docstring 行号）----
 FRAME_HEADER = 0x7B          # data_task.h:12
@@ -42,14 +43,6 @@ WIRE_LIMIT_MPS = 32.767
 # balance_task.c:2566）。固件是静默截断，本模块默认只检查不截断，
 # 超限是否放行由上层显式决定。
 FIRMWARE_SPEED_LIMIT_MPS = 3.5
-
-
-def check_bcc(data: bytes) -> int:
-    """与固件 ``Check_BCC``（data_task.c:73-80）一致：逐字节异或。"""
-    bcc = 0
-    for b in data:
-        bcc ^= b
-    return bcc
 
 
 def _to_int16_be(value_milli: int) -> tuple[int, int]:

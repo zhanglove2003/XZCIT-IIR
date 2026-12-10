@@ -7,8 +7,6 @@ by the bridge when building the encoder command from persisted preferences.
 构建编码命令时被相机桥复用。
 """
 
-import json
-
 VALID_ROTATIONS = (0, 90, 180, 270)
 DEFAULT_ROTATION = 180
 DEFAULT_PUBLISH_URL = 'rtsp://127.0.0.1:8554/camera'
@@ -20,7 +18,7 @@ def normalize_rotation(deg):
     """
     try:
         value = int(deg)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return DEFAULT_ROTATION
     return value if value in VALID_ROTATIONS else DEFAULT_ROTATION
 
@@ -61,15 +59,3 @@ def resolve_publish_url(prefs_url, default=DEFAULT_PUBLISH_URL):
         return default
     trimmed = prefs_url.strip()
     return trimmed if trimmed else default
-
-
-def load_prefs(path):
-    """Load the preference JSON; missing/unparsable data yields ``{}``.
-    加载偏好 JSON；缺失或解析失败时返回 ``{}``，不抛异常。
-    """
-    try:
-        with open(path, encoding='utf-8') as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}

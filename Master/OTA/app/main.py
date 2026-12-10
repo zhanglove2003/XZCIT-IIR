@@ -9,29 +9,40 @@ must not be ``PartOf=iir.target``. Production uses real machine state and backen
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
-import json
 import logging
 import shutil
-
 import time
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import BinaryIO
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 
-from iir_common.auth import verify_admin_bearer
+from iir_common.http_auth import verify_admin_bearer
+from iir_common.websocket import WebSocketBroadcast
 
 from .runtime import build_backends, build_version_verifier, VersionVerificationError
 from .telemetry import GatewayStateReader, TelemetryError
-from .interlocks import InterlockInputs, all_passed, evaluate_interlocks
+from .interlocks import all_passed, evaluate_interlocks, evaluate_vehicle_interlocks
 from .manifest import LoadedPackage, PackageError, load_package, remove_tree
 from .models import ApplyRequest, InterlockStatus, OtaStatus, UploadPreview
 from .settings import Settings
+
+
+@dataclass(frozen=True)
+class VerifiedUpload:
+    """An upload ID bound to the package that passed precheck.
+    绑定上传编号与通过预检的升级包。
+    """
+
+    package_id: str
+    package: LoadedPackage
 
 
 class OtaState:
@@ -40,51 +51,17 @@ class OtaState:
     """
 
     def __init__(self):
-        self.package: LoadedPackage | None = None
-        self.package_id = ''
+        self.upload: VerifiedUpload | None = None
         self.busy = False
         self.last_job: dict | None = None
-        self.history: list[dict] = []
+        self.history: deque[dict] = deque(maxlen=20)
         self.progress = 0
         self.stage = 'IDLE'
 
-
-class ConnectionManager:
-    """Fan out OTA progress messages to connected management clients.
-    向已连接管理客户端广播 OTA 进度消息。
-    """
-
-    def __init__(self):
-        self._clients: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register one WebSocket client.
-        接受并登记一个 WebSocket 客户端。
-        """
-        await websocket.accept()
-        async with self._lock:
-            self._clients.add(websocket)
-
-    async def disconnect(self, websocket: WebSocket) -> None:
-        """Remove one WebSocket client.
-        移除一个 WebSocket 客户端。
-        """
-        async with self._lock:
-            self._clients.discard(websocket)
-
-    async def broadcast(self, payload: dict) -> None:
-        """Send a JSON payload to all connected clients.
-        向所有已连接客户端发送 JSON 载荷。
-        """
-        text = json.dumps(payload, ensure_ascii=False)
-        async with self._lock:
-            targets = list(self._clients)
-        for websocket in targets:
-            try:
-                await websocket.send_text(text)
-            except Exception:
-                await self.disconnect(websocket)
+    def finish_job(self, job: dict) -> None:
+        self.last_job = job
+        self.history.append(dict(job))
+        self.busy = False
 
 
 def create_app(settings: Settings | None = None, *,
@@ -106,7 +83,7 @@ def create_app(settings: Settings | None = None, *,
     provider = interlock_provider if interlock_provider is not None else reader
     verify_version = version_verifier if version_verifier is not None else build_version_verifier(settings, reader)
     state = OtaState()
-    manager = ConnectionManager()
+    manager = WebSocketBroadcast()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -149,7 +126,7 @@ def create_app(settings: Settings | None = None, *,
             interlocks=await run_in_threadpool(evaluate_interlocks, inputs),
             busy=state.busy,
             last_job=state.last_job,
-            history=state.history[-20:],
+            history=list(state.history),
             stage=state.stage, percent=state.progress,
         )
 
@@ -164,20 +141,17 @@ def create_app(settings: Settings | None = None, *,
             raise HTTPException(status_code=400, detail='package must be a .tar.gz')
         package_id = uuid.uuid4().hex[:16]
         archive = settings.package_dir / f'{package_id}.tar.gz'
-        with archive.open('wb') as stream:
-            shutil.copyfileobj(file.file, stream)
         work = settings.work_dir / package_id
         state.busy = True
         try:
-            loaded = await run_in_threadpool(load_package, archive, work)
+            loaded = await run_in_threadpool(_store_and_load_package, file.file, archive, work)
+            if state.upload is not None:
+                remove_tree(state.upload.package.package_dir)
+            state.upload = VerifiedUpload(package_id, loaded)
         except PackageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             state.busy = False
-        if state.package is not None:
-            remove_tree(state.package.package_dir)
-        state.package = loaded
-        state.package_id = package_id
         artifacts = {
             name: {'path': str(path), 'version': loaded.manifest.artifacts[name].version}
             for name, path in loaded.artifact_paths.items()
@@ -199,28 +173,36 @@ def create_app(settings: Settings | None = None, *,
             raise HTTPException(status_code=400, detail='invalid scope')
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        if state.package is None or state.package_id != request.package_id:
+        selected = state.upload
+        if selected is None or selected.package_id != request.package_id:
             raise HTTPException(status_code=404, detail='package not found; upload first')
         inputs = await current_inputs()
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        if state.package_id != request.package_id:
+        if state.upload is not selected:
             raise HTTPException(status_code=409, detail='package changed during precheck; upload again')
-        inputs.manifest_target = state.package.manifest.target.model_dump()
-        interlocks = evaluate_interlocks(inputs)
+        package = selected.package
+        interlocks = evaluate_interlocks(replace(inputs, manifest_target=package.manifest.target.model_dump()))
         if not all_passed(interlocks):
             raise HTTPException(status_code=409, detail={'code': 'OTA_INTERLOCK_BLOCKED', 'interlocks': [item.model_dump() for item in interlocks]})
+        job = {'job_id': uuid.uuid4().hex[:12], 'scope': scope, 'status': 'running'}
+        previous_progress = state.stage, state.progress
         state.busy = True
         state.stage = 'PRECHECK'
         state.progress = 0
-        await manager.broadcast({'t': 'ota_progress', 'stage': state.stage, 'percent': 0})
-        job = {'job_id': uuid.uuid4().hex[:12], 'scope': scope, 'status': 'running'}
+        try:
+            await manager.broadcast({'t': 'ota_progress', 'stage': state.stage, 'percent': 0})
+        except BaseException:
+            # No backend has started, so restore the last settled progress.
+            state.stage, state.progress = previous_progress
+            state.busy = False
+            raise
         try:
             if scope in ('all', 'firmware'):
-                firmware = state.package.artifact_paths.get('firmware')
+                firmware = package.artifact_paths.get('firmware')
                 if firmware is None:
                     raise HTTPException(status_code=400, detail='firmware artifact missing')
-                expected = state.package.manifest.artifacts['firmware'].version
+                expected = package.manifest.artifacts['firmware'].version
                 if not expected:
                     raise ValueError('firmware artifact target version missing')
                 result = await run_in_threadpool(
@@ -240,26 +222,26 @@ def create_app(settings: Settings | None = None, *,
                     raise VersionVerificationError(f'FAILED_VERSION_VERIFY: {exc}') from exc
                 job['firmware']['version'] = actual
             if scope in ('all', 'master'):
-                master = state.package.artifact_paths.get('master_bundle')
+                master = package.artifact_paths.get('master_bundle')
                 if master is None:
                     raise HTTPException(status_code=400, detail='master_bundle artifact missing')
-                entry = state.package.manifest.artifacts['master_bundle']
+                entry = package.manifest.artifacts['master_bundle']
                 result = await run_in_threadpool(
                     host_updater.apply, master,
-                    version=entry.version or state.package.manifest.release_version,
+                    version=entry.version or package.manifest.release_version,
                     expected_sha256=entry.sha256)
                 job['master'] = result
                 _require_success(result, job, 'OTA_HOST_UPDATE_FAILED')
             if scope in ('all', 'model'):
-                model = state.package.artifact_paths.get('rknn_model')
+                model = package.artifact_paths.get('rknn_model')
                 if model is None:
                     raise HTTPException(status_code=400, detail='rknn_model artifact missing')
-                entry = state.package.manifest.artifacts['rknn_model']
+                entry = package.manifest.artifacts['rknn_model']
                 model_kwargs = {
-                    'version': entry.version or state.package.manifest.release_version,
+                    'version': entry.version or package.manifest.release_version,
                     'expected_sha256': entry.sha256,
                 }
-                labels = (state.package.label_paths or {}).get('rknn_model')
+                labels = (package.label_paths or {}).get('rknn_model')
                 if labels is not None:
                     model_kwargs['labels_file'] = labels
                 result = await run_in_threadpool(
@@ -277,9 +259,7 @@ def create_app(settings: Settings | None = None, *,
             job['code'] = job['status'] if job['status'] == 'FAILED_VERSION_VERIFY' else 'OTA_BACKEND_FAILED'
             state.stage = job['status']
         finally:
-            state.busy = False
-            state.last_job = job
-            state.history.append(dict(job))
+            state.finish_job(job)
             await manager.broadcast({'t': 'ota_progress', 'stage': state.stage,
                                      'percent': state.progress, 'job': job})
         if job['status'] != 'SUCCESS':
@@ -296,7 +276,7 @@ def create_app(settings: Settings | None = None, *,
         inputs = await current_inputs()
         if state.busy:
             raise HTTPException(status_code=409, detail='another OTA job is running')
-        checks = evaluate_interlocks(inputs)[:3]
+        checks = evaluate_vehicle_interlocks(inputs)
         if not all_passed(checks):
             raise HTTPException(status_code=409, detail='OTA_INTERLOCK_BLOCKED')
         state.busy = True
@@ -310,10 +290,8 @@ def create_app(settings: Settings | None = None, *,
         except Exception as exc:
             job.update(status='FAILED', code='OTA_ROLLBACK_FAILED', message=str(exc))
         finally:
-            state.busy = False
-            state.last_job = job
             state.stage = job['status']
-            state.history.append(dict(job))
+            state.finish_job(job)
         if job['status'] == 'FAILED':
             raise HTTPException(status_code=500, detail=job)
         await manager.broadcast({'t': 'ota_progress', 'stage': 'ROLLED_BACK', 'percent': 0, 'job': job})
@@ -329,21 +307,19 @@ def create_app(settings: Settings | None = None, *,
         except HTTPException:
             await websocket.close(code=4401)
             return
-        await manager.connect(websocket)
-        try:
-            await websocket.send_json({'t': 'ota_status', 'stage': state.stage,
-                                       'percent': state.progress, 'busy': state.busy})
-            while True:
-                try:
-                    await asyncio.wait_for(websocket.receive_text(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    await websocket.send_json({'t': 'ping'})
-        except WebSocketDisconnect:
-            pass
-        finally:
-            await manager.disconnect(websocket)
+
+        async def snapshot() -> dict:
+            return {'t': 'ota_status', 'stage': state.stage, 'percent': state.progress, 'busy': state.busy}
+
+        await manager.serve(websocket, snapshot)
 
     return app
+
+
+def _store_and_load_package(source: BinaryIO, archive: Path, work: Path) -> LoadedPackage:
+    with archive.open('wb') as stream:
+        shutil.copyfileobj(source, stream)
+    return load_package(archive, work)
 
 
 def _require_success(result: dict, job: dict, code: str) -> None:

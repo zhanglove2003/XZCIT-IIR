@@ -2,9 +2,8 @@
 //!
 //! 数据面（契约 frameMap）：垫片（deploy/ros_bridge_shim.py）逐字复刻旧
 //! web_debug.py Bridge 的订阅与转换，把「垫片帧」批量 POST 到
-//! `POST /bridge/frames`；本模块按 FakeEngine 的写入路径落库——
-//! img/scan/map/pose 写 `fake::media_slot()`（Arc 换新 = last-wins，
-//! fake.rs:269-298 同款），状态类帧写本模块原始缓存 `Raw`，由 20Hz
+//! `POST /bridge/frames`；img/scan/map/pose 通过 `media::MediaStore` 发布最新帧，
+//! 状态类帧写本模块原始缓存 `Raw`，由 20Hz
 //! 装配任务折算进 `StateStore.update`（state.rs:400-404），最终由
 //! ws_video.rs 的既有节流逻辑推给浏览器。
 //!
@@ -43,13 +42,12 @@ pub(crate) use std::time::{Duration, Instant};
 pub(crate) use axum::Router;
 pub(crate) use axum::body::Bytes;
 pub(crate) use axum::extract::{DefaultBodyLimit, Query};
-pub(crate) use axum::http::{HeaderMap, StatusCode, header};
-pub(crate) use axum::response::{IntoResponse, Response};
+pub(crate) use axum::http::{HeaderMap, StatusCode};
+pub(crate) use axum::response::Response;
 pub(crate) use axum::routing::{get, post};
 pub(crate) use serde_json::{Value, json};
 
 pub(crate) use crate::Config;
-pub(crate) use crate::fake::{self, GridPub};
 pub(crate) use crate::safety::{self, Hub};
 pub(crate) use crate::state::{
     BatteryView, ChassisView, CmdView, CmdViews, CruiseView, DriveSafetyView, ImuView, NodesView,

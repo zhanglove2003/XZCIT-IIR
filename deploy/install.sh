@@ -60,7 +60,8 @@ bash "$IIR_DEPLOY_DIR/install-python-deps.sh"
 # 对 BLE 配网包做编译检查，使语法错误在部署阶段失败，而不是等到
 # iir-ble-prov.service 启动时才暴露。
 python3 -m compileall -q "$root/Master/BLE"
-"$IIR_PYTHON" -m pip install --index-url "${IIR_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}" aiohttp numpy sherpa-onnx piper-tts "$root/Master/ROS/ros2_ws/src/iir_interaction"
+"$IIR_PYTHON" -m pip install --index-url "${IIR_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}" \
+    piper-tts "$root/Master/ROS/ros2_ws/src/iir_interaction[asr]"
 # piper-tts' console script has gone missing from the venv while the package
 # stayed installed (seen on the board); the audio service spawns `piper` by name,
 # so guarantee the wrapper exists next to the interpreter.
@@ -71,10 +72,10 @@ install -D -m 0755 "$IIR_DEPLOY_DIR/piper.sh" "$(dirname "$IIR_PYTHON")/piper"
 set +u
 source "$IIR_ROS_SETUP"
 set -u
-colcon build --base-paths "$root/Master/ROS/ros2_ws/src" --packages-select iir_interfaces c50c_odom c50c_uart3 opi_robot iir_vision_rknn iir_interaction iir_navigation --build-base "$root/Master/ROS/ros2_ws/build" --install-base "$root/Master/ROS/ros2_ws/install"
+bash "$IIR_DEPLOY_DIR/build-ros-workspace.sh" "$root/Master/ROS/ros2_ws"
 prebuilt_web="$root/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
 if command -v cargo >/dev/null 2>&1; then
-    cargo build --offline --release --manifest-path "$root/Master/Web-Next/Cargo.toml"
+    cargo build --offline --locked --release --manifest-path "$root/Master/Web-Next/Cargo.toml"
 elif [ -x "$prebuilt_web" ] || { [ -n "${IIR_WEB_BIN:-}" ] && [ -x "${IIR_WEB_BIN}" ]; }; then
     printf 'cargo not installed on target; using prebuilt web_next binary\n' >&2
 else

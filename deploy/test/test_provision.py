@@ -25,6 +25,7 @@ from pathlib import Path
 
 DEPLOY_DIR = Path(__file__).resolve().parents[1]
 PROVISION = DEPLOY_DIR / "provision-robot.sh"
+EXPORT_USB = DEPLOY_DIR / "export-usb-bundle.sh"
 ENV_SCHEMA = DEPLOY_DIR / "ENV_SCHEMA.md"
 
 STEP_ORDER = ("precheck", "hostname", "network", "secrets_tls",
@@ -101,7 +102,7 @@ class _ProvisionRobotCaseBase(unittest.TestCase):
             lines = ["# non-interactive answers"]
             lines.extend(f"{key}={value}" for key, value in merged.items())
             text = "\n".join(lines) + "\n"
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="")
         return path
 
     def _manifest(self, version="1.2.3", with_venv=True):
@@ -425,6 +426,43 @@ class ProvisionRobotDryRunTest(_ProvisionRobotCaseBase):
             result = self._run(*self._dry_args(wheel_bundle, config))
             self._assert_exit(result, 0)
 
+    def test_usb_export_round_trips_through_provisioner(self):
+        source = self._make_bundle(bundle_dir=self.tmp / "export source")
+        bundle = self.tmp / "USB bundle"
+        config = self._write_config()
+        firmware = source / "firmware/xzcit_iir_diff.bin"
+        # An exporter input can contain both runtimes. Prefer the venv first,
+        # then re-export with wheels only to exercise replacement of the venv.
+        (source / "wheelhouse").mkdir()
+        (source / "wheelhouse/example.whl").write_bytes(b"wheel")
+        command = ["bash", str(EXPORT_USB), "--usb-dir", str(bundle),
+                   "--source-root", str(source), "--firmware", str(firmware)]
+        env = {key: value for key, value in self._base_env().items()
+               if not key.startswith("IIR_BUNDLE_")}
+        env["IIR_RELEASE_VERSION"] = "1.2.3"
+
+        for active, absent in (("venv", "wheelhouse"), ("wheelhouse", "venv")):
+            with self.subTest(runtime=active):
+                if active == "wheelhouse":
+                    shutil.rmtree(source / "venv")
+                plan = subprocess.run([*command, "--dry-run"], env=env,
+                                      capture_output=True, text=True, timeout=120)
+                self._assert_exit(plan, 0)
+                if active == "venv":
+                    self.assertFalse(bundle.exists())
+                export = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+                self._assert_exit(export, 0)
+                actual = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+                expected = self._manifest(with_venv=active == "venv")
+                del expected["entries"][absent]
+                self.assertRegex(actual.pop("created_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+                del expected["created_at"]
+                self.assertEqual(actual, expected)
+                self.assertIn(f"{bundle}/{active}", plan.stdout)
+                self.assertFalse((bundle / absent).exists())
+                self._assert_exit(self._run(*self._dry_args(bundle, config)), 0)
+                self._assert_no_writes()
+
     def test_help_exits_zero_and_documents_the_cli(self):
         for flag in ("--help", "-h"):
             with self.subTest(flag=flag):
@@ -447,51 +485,66 @@ class ProvisionRobotFailureTest(_ProvisionRobotCaseBase):
     def test_missing_or_invalid_bundle_exits_one(self):
         valid_config = self._write_config()
 
-        def _broken_manifest(mutator):
-            bundle = self._make_bundle(bundle_dir=self.tmp / "case-bundle")
+        def _broken_manifest(name, mutator, message):
+            bundle = self._make_bundle(bundle_dir=self.tmp / name)
             doc = self._manifest()
             mutator(doc)
             self._write_manifest(bundle, doc)
-            return bundle
+            return name, bundle, message
 
         cases = []
 
         empty_dir = self.tmp / "empty-bundle"
         empty_dir.mkdir()
-        cases.append(("missing-manifest", empty_dir))
+        cases.append(("missing-manifest", empty_dir, "bundle manifest missing"))
 
         bad_json = self.tmp / "bad-json"
         bad_json.mkdir()
         (bad_json / "manifest.json").write_text("{not json", encoding="utf-8")
-        cases.append(("invalid-json", bad_json))
+        cases.append(("invalid-json", bad_json, "unreadable manifest"))
 
-        cases.append(("missing-directory", self.tmp / "no-such-bundle"))
-        cases.append(("schema-version",
-                      _broken_manifest(lambda d: d.update(schema_version=2))))
-        cases.append(("bundle-format",
-                      _broken_manifest(lambda d: d.update(bundle_format="zip"))))
-        cases.append(("release-version",
-                      _broken_manifest(lambda d: d.pop("release_version"))))
-        cases.append(("missing-entry", _broken_manifest(
-            lambda d: d["entries"].pop("release_tree"))))
-        cases.append(("absolute-entry", _broken_manifest(
-            lambda d: d["entries"].update(mediamtx_bin="/usr/bin/mediamtx"))))
-        cases.append(("dotdot-entry", _broken_manifest(
-            lambda d: d["entries"].update(caddy_bin="../escape/caddy"))))
-        cases.append(("pipe-character", _broken_manifest(
-            lambda d: d.update(release_version="1.2.3|oops"))))
-        cases.append(("no-runtime", self._make_bundle(
-            bundle_dir=self.tmp / "bundle-no-runtime", with_venv=False)))
+        array_root = self._make_bundle(bundle_dir=self.tmp / "array-root")
+        self._write_manifest(array_root, [])
+        cases.append(("array-root", array_root, "manifest root must be an object"))
+
+        cases.append(("missing-directory", self.tmp / "no-such-bundle",
+                      "bundle directory is not accessible"))
+        cases.extend([
+            _broken_manifest("schema-version", lambda d: d.update(schema_version=2),
+                             "manifest schema_version/bundle_format mismatch"),
+            _broken_manifest("bundle-format", lambda d: d.update(bundle_format="zip"),
+                             "manifest schema_version/bundle_format mismatch"),
+            _broken_manifest("release-version", lambda d: d.pop("release_version"),
+                             "manifest release_version missing"),
+            _broken_manifest("array-entries", lambda d: d.update(entries=["release_tree"]),
+                             "manifest entries must be an object"),
+            _broken_manifest("null-entries", lambda d: d.update(entries=None),
+                             "manifest entries must be an object"),
+            _broken_manifest("omitted-entries", lambda d: d.pop("entries"),
+                             "manifest entries.release_tree missing"),
+            _broken_manifest("missing-entry", lambda d: d["entries"].pop("release_tree"),
+                             "manifest entries.release_tree missing"),
+            _broken_manifest("absolute-entry", lambda d: d["entries"].update(mediamtx_bin="/usr/bin/mediamtx"),
+                             "manifest entry path escapes the bundle root"),
+            _broken_manifest("dotdot-entry", lambda d: d["entries"].update(caddy_bin="../escape/caddy"),
+                             "manifest entry path escapes the bundle root"),
+            _broken_manifest("pipe-character", lambda d: d.update(release_version="1.2.3|oops"),
+                             "manifest entry contains an unsupported '|' character"),
+        ])
+        no_runtime = self._make_bundle(bundle_dir=self.tmp / "bundle-no-runtime", with_venv=False)
+        cases.append(("no-runtime", no_runtime, "bundle provides neither a venv directory nor a wheelhouse"))
 
         missing_payload = self._make_bundle(bundle_dir=self.tmp / "bundle-payload")
         shutil.rmtree(missing_payload / "models")
-        cases.append(("missing-payload", missing_payload))
+        cases.append(("missing-payload", missing_payload, "bundle entry missing: models"))
 
-        for name, bundle in cases:
+        for name, bundle, message in cases:
             with self.subTest(case=name):
                 result = self._run(*self._dry_args(bundle, valid_config))
                 self._assert_exit(result, 1)
                 self.assertIn("ERROR:", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
                 self.assertNotIn("plan:", result.stdout)
                 self._assert_no_writes()
 

@@ -317,6 +317,66 @@ static void test_changed_ir_target_invalidates_pending_motor_output(void)
     assert(!BSP_CanDock_OutputCurrent(&snapshot, &live, 10u));
 }
 
+static void test_dock_debounce_keeps_target_and_refreshes_telemetry(void)
+{
+    const uint8_t idle[8] = {0};
+    const uint8_t first[8] = {0xffu, 0x9cu, 0u, 0u, 0u, 0xc8u, 0x04u, 0u};
+    const uint8_t changed[8] = {0xffu, 0x9cu, 0u, 0u, 0u, 0x64u, 0x24u, 0xffu};
+    BSP_CanDock_State live;
+    BSP_CanDock_State decoded = {0};
+
+    BSP_CanDock_ApplyStatusFrame(idle, 100u);
+    BSP_CanDock_ApplyStatusFrame(first, 110u);
+    BSP_CanDock_GetState(&live);
+    const uint32_t generation = live.target_generation;
+    assert(fabsf(live.red_vz_rad_s - 0.20f) < 1e-6f);
+
+    BSP_CanDock_ParseFrame182(changed, &decoded);
+    assert(decoded.ir_mask == 0x29u && decoded.red_state == 2u);
+    assert(decoded.charging_current_ma == -30 && !decoded.charging);
+
+    BSP_CanDock_ApplyStatusFrame(changed, 120u);
+    BSP_CanDock_ApplyStatusFrame(changed, 269u);
+    BSP_CanDock_GetState(&live);
+    assert(live.target_generation == generation);
+    assert(fabsf(live.red_vz_rad_s - 0.20f) < 1e-6f);
+    assert(live.ir_mask == decoded.ir_mask && live.red_state == decoded.red_state);
+    assert(live.charging_current_ma == decoded.charging_current_ma);
+
+    BSP_CanDock_ApplyStatusFrame(changed, 270u);
+    BSP_CanDock_GetState(&live);
+    assert(live.target_generation != generation);
+    assert(fabsf(live.red_vz_rad_s - 0.10f) < 1e-6f);
+
+    BSP_CanDock_ApplyStatusFrame(idle, 280u);
+    BSP_CanDock_GetState(&live);
+    assert(live.red_state == 0u && live.red_vz_rad_s == 0.0f);
+}
+
+static void test_dock_charging_current_wire_boundaries(void)
+{
+    const struct {
+        uint8_t raw;
+        int16_t milliamps;
+        bool charging;
+    } cases[] = {
+        {33u, 990, false},
+        {34u, 1020, true},
+        {128u, 3840, true},
+        {129u, -3810, false},
+    };
+    uint8_t frame[8] = {0xffu, 0x9cu, 0u, 0u, 0u, 0xc8u, 0x04u, 0u};
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        BSP_CanDock_State decoded = {0};
+        frame[7] = cases[i].raw;
+        BSP_CanDock_ParseFrame182(frame, &decoded);
+        assert(decoded.charging_current_ma == cases[i].milliamps);
+        assert(decoded.charging == cases[i].charging);
+        const float expected_target = cases[i].charging ? 0.0f : 0.20f;
+        assert(fabsf(decoded.red_vz_rad_s - expected_target) < 1e-6f);
+    }
+}
+
 static void test_reenabling_dock_changes_target_generation(void)
 {
     BSP_CanDock_State st = {0};
@@ -641,6 +701,8 @@ int main(void)
     test_revoked_ir_target_remains_a_forced_stop();
     test_expired_ir_permission_keeps_host_motion_stopped();
     test_changed_ir_target_invalidates_pending_motor_output();
+    test_dock_debounce_keeps_target_and_refreshes_telemetry();
+    test_dock_charging_current_wire_boundaries();
     test_reenabling_dock_changes_target_generation();
     test_dock_revocation_clears_on_disable_and_stop();
     test_can_silence_without_recharge_does_not_lockout_remote();

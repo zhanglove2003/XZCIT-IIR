@@ -1,14 +1,15 @@
-"""Unit tests for ``app.protocol`` framing, UUIDs and payload codecs.
-``app.protocol`` 分片、UUID 与报文编解码的单元测试。
+"""Unit tests for ``BLE.app.protocol`` framing, UUIDs and payload codecs.
+``BLE.app.protocol`` 分片、UUID 与报文编解码的单元测试。
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from app.protocol import (
+from BLE.app.protocol import (
     BLE_PROTO_VER,
     CHAR_PROV_RESULT_UUID,
     CHAR_STATUS_UUID,
@@ -43,10 +44,19 @@ def test_gatt_uuid_constants_match_contract():
     assert BLE_PROTO_VER == 1
 
 
-def test_feed_more_then_last_reassembles_payload():
-    assembler = ChunkAssembler(max_payload=64)
-    assert assembler.feed(b'\x01{"ssid":') is None
-    assert assembler.feed(b'\x00"IIR-AP"}') == b'{"ssid":"IIR-AP"}'
+def _android_fragment_cases():
+    fixture = Path(__file__).with_name('fixtures') / 'ble-fragments.tsv'
+    for line in fixture.read_text(encoding='ascii').splitlines():
+        name, _mtu, payload, fragments = line.split('\t')
+        yield pytest.param(bytes.fromhex(payload), [bytes.fromhex(fragment) for fragment in fragments.split()], id=name)
+
+
+@pytest.mark.parametrize('payload, fragments', list(_android_fragment_cases()))
+def test_feed_reassembles_android_fragments(payload, fragments):
+    assembler = ChunkAssembler()
+    for fragment in fragments[:-1]:
+        assert assembler.feed(fragment) is None
+    assert assembler.feed(fragments[-1]) == payload
 
 
 def test_feed_is_usable_again_after_last_chunk():

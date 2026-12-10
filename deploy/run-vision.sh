@@ -3,10 +3,7 @@
 # 通过已安装的 ROS 2 工作空间启动纯巡检抓拍。
 set -euo pipefail
 : "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 launch_args=(
     "backend:=passthrough"
     "capture_dir:=${IIR_CAPTURE_DIR:-$HOME/.cache/iir/captures}"

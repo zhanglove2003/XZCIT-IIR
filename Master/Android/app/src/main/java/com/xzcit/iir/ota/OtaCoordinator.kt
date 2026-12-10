@@ -1,6 +1,5 @@
 package com.xzcit.iir.ota
 
-import android.content.Context
 import com.xzcit.iir.network.IirHttpClient
 import com.xzcit.iir.network.NetworkException
 import kotlinx.coroutines.Dispatchers
@@ -145,9 +144,6 @@ class OtaCoordinator(
 
     /** Subscribe to `/ws/ota/progress` frames for upload/apply progress. 订阅 `/ws/ota/progress` 进度帧。 */
     fun progressFlow(): Flow<JsonObject> = client.otaProgressFlow()
-
-    /** Install a downloaded APK through the system installer. 通过系统安装器安装已下载的 APK。 */
-    fun installApk(context: Context, apk: File) = ApkInstaller.install(context, apk)
 
     private suspend fun applyScope(scope: String, file: File) {
         _state.value = OtaState.Uploading(0)

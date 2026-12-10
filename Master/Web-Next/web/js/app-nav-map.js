@@ -1,8 +1,8 @@
 /* =====================================================================
  * app-nav-map.js — 导航/地图域：地图模式、选点导航/航点、巡航、重定位、
- *                    传感器重启、喇叭/麦克风控制（控制页绑定）
+ *                    传感器重启（控制页绑定）
  * Nav/map domain: map modes, click-to-goal/waypoints, patrol, relocalize,
- *                 sensor restart, speaker/mic controls (control-page bindings).
+ *                 sensor restart (control-page bindings).
  * 零构建原生 IIFE：注册到 window.C50C.App.NavMap，由 app.js 启动时 bind()。
  * ===================================================================== */
 (function () {
@@ -12,19 +12,37 @@
   var Store = C.Store;
   var F = Store.FLAGS;
   var ui = Store.state.ui;
-  var state = A.state = A.state || {};
+  var mapStaleWas = null;
+  var mapAgeShown = -1;
 
-  function $(id) { return A.util.$(id); }
-  function T(el, text) { return A.util.T(el, text); }
-  function toast(m, k) { return A.util.toast(m, k); }
-  function ui_confirm(el, t, ok) { return A.util.ui_confirm(el, t, ok); }
-  function requireAuth(a) { return A.util.requireAuth(a); }
-  /* cross-domain forwarders (resolved at call time after app.js loads A.util). */
+  var { $, T, setB, toast, ui_confirm } = C.Ui;
+  /* Cross-domain calls are resolved when handled. */
   function isManualLocked() { return A.Teleop.isManualLocked(); }
-  function applyMicSnapshot(m) { return A.Audio.applyMicSnapshot(m); }
-  function renderMic(a) { return A.Audio.renderMic(a); }
-  function syncSpkFill(e) { return A.Audio.syncSpkFill(e); }
-  function navStateText(s) { return A.Status.navStateText(s); }
+
+  var NAV_TEXT = { idle: '待命', active: '导航中', succeeded: '已到达', failed: '失败', canceling: '取消中', canceled: '已取消' };
+  function navStateText(s) { return NAV_TEXT[s] || s || '—'; }
+
+  function renderNavigation() {
+    var st = Store.state.status;
+    if (!st) return;
+    var nav = st.nav || {};
+    setB($('nav-state'), navStateText(nav.state),
+      nav.state === 'succeeded' ? true : nav.state === 'failed' ? false
+        : nav.state === 'active' ? 'warn' : null);
+    T($('nav-goal'), nav.goal
+      ? nav.goal.x.toFixed(2) + ', ' + nav.goal.y.toFixed(2)
+      : '—');
+  }
+
+  function renderRoute() {
+    T($('wp-count'), String(ui.draft.length));
+    var html = '';
+    for (var i = 0; i < ui.draft.length; i++) {
+      html += '<li><span>#' + (i + 1) + '</span><span>' + ui.draft[i].x.toFixed(2) + ', ' + ui.draft[i].y.toFixed(2) + '</span></li>';
+    }
+    var list = $('wp-list');
+    if (list._lastHtml !== html) { list._lastHtml = html; list.innerHTML = html; }
+  }
 
   /* ================= 地图页控件 ================= */
 
@@ -43,15 +61,15 @@
     var stale = age !== null && age * 1000 > Store.MAP_STALE_MS;
     var el = $('map-age');
     if (!el) return;
-    if (stale !== state.mapStaleWas) {
-      state.mapStaleWas = stale;
+    if (stale !== mapStaleWas) {
+      mapStaleWas = stale;
       el.hidden = !stale;
-      if (!stale) state.mapAgeShown = -1;
+      if (!stale) mapAgeShown = -1;
     }
     if (!stale) return;
     var sec = Math.round(age);
-    if (sec === state.mapAgeShown) return;
-    state.mapAgeShown = sec;
+    if (sec === mapAgeShown) return;
+    mapAgeShown = sec;
     // Static map /map publishes once via transient_local QoS; label it clearly as loaded age.
     // 静态底图由 map_server 持久化单次发布，提示为静态栅格已加载时长而非错误断流。
     T(el, '静态底图已就绪（' + sec + ' 秒前加载）');
@@ -74,9 +92,7 @@
       record.setAttribute('aria-pressed', recording ? 'true' : 'false');
     }
     function mappingRequest(method, path) {
-      return fetch(path, { method: method, headers: {
-        Authorization: 'Bearer ' + Store.getToken(),
-      } }).then(function (response) {
+      return Store.fetchWithAdminToken(path, { method: method }).then(function (response) {
         return response.json().then(function (body) {
           if (!response.ok) throw new Error(body.message || body.error || '地图录入请求失败');
           return body;
@@ -92,7 +108,7 @@
       }).catch(function (error) { toast(error.message, 'bad'); });
     });
     record.addEventListener('click', function () {
-      if (!requireAuth('地图录入')) return;
+      if (!C.Auth.require('地图录入')) return;
       record.disabled = true;
       mappingRequest('POST', recording ? '/api/mapping/stop' : '/api/mapping/start')
         .then(function (body) {
@@ -102,17 +118,17 @@
         .finally(function () { record.disabled = false; });
     });
     $('m-nav').addEventListener('click', function () {
-      if (!requireAuth('导航选点')) return;
+      if (!C.Auth.require('导航选点')) return;
       if (!mapReadyOrExplain()) return;
       setMapMode(ui.mapMode === 'nav' ? 'pan' : 'nav');
     });
     $('m-way').addEventListener('click', function () {
-      if (!requireAuth('录入航点')) return;
+      if (!C.Auth.require('录入航点')) return;
       if (!mapReadyOrExplain()) return;
       setMapMode(ui.mapMode === 'way' ? 'pan' : 'way');
     });
     $('m-clear').addEventListener('click', function () {
-      if (!requireAuth('清空航点')) return;
+      if (!C.Auth.require('清空航点')) return;
       if (!ui.draft.length) return;
       ui_confirm($('m-clear'), '再点确认清空', function () {
         ui.draft.length = 0;
@@ -124,13 +140,13 @@
     $('m-fit').addEventListener('click', function () { C.MapView.fit(); });
 
     Store.on('way_click', function (p) {
-      if (!requireAuth('录入航点')) return;
+      if (!C.Auth.require('录入航点')) return;
       ui.draft.push({ x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000 });
       Store.mark(F.ROUTE);
     });
 
     Store.on('nav_click', function (p) {
-      if (!requireAuth('导航')) return;
+      if (!C.Auth.require('导航')) return;
       if (isManualLocked()) {
         toast('当前已锁停，请先点击「恢复」解锁后再导航', 'bad');
         return;
@@ -156,7 +172,7 @@
     Store.on('manual_error', function () { setRelocBusy(false); });
     Store.on('ws_close', function () { setRelocBusy(false); });
     relocBtn.addEventListener('click', function () {
-      if (!requireAuth('重定位')) return;
+      if (!C.Auth.require('重定位')) return;
       // 全局扫描-地图匹配重定位（旧栈 relocalize.py 同款）：垫片用 /map 栅格
       // + 最近 /scan 做 360° 三阶段匹配求真实位姿，不依赖当前位姿——这正是
       // AMCL 漂移/丢失时的自救手段。画面若有位姿则附带（后端仅校验记录）。
@@ -175,7 +191,7 @@
       }
     });
     $('btn-us-rearm').addEventListener('click', function () {
-      if (!requireAuth('重启超声波')) return;
+      if (!C.Auth.require('重启超声波')) return;
       C.WS.send({ t: 'ultrasonic_rearm' });
     });
     // 传感器重启：服务端白名单映射 systemd --user 单元（相机/雷达同属
@@ -183,95 +199,14 @@
     [['btn-sn-cam', 'camera', '重启相机'], ['btn-sn-lidar', 'lidar', '重启雷达'],
      ['btn-sn-chassis', 'chassis', '重启底盘']].forEach(function (p) {
       $(p[0]).addEventListener('click', function () {
-        if (!requireAuth(p[2])) return;
+        if (!C.Auth.require(p[2])) return;
         if (C.WS.send({ t: 'sensor_restart', sensor: p[1] })) {
           toast(p[2] + '指令已下发，恢复需十几秒', 'ok');
         }
       });
     });
-    // 喇叭：测试三声 + 音量条（松手才下发，拖动过程只更新读数，避免
-    // 每个像素一条命令）。音量持久化在 es8388 的 PCM 控件里，刷新后
-    // 由 status.audio.volume 回填。
-    $('btn-spk-test').addEventListener('click', function () {
-      if (!requireAuth('测试喇叭')) return;
-      C.WS.send({ t: 'speaker_test' });
-    });
-    // 矩阵麦克风：按下录音，再按结束；录制完成可经车体喇叭回放。
-    var micUi = state.micUi;
-    var micRecBtn = $('btn-mic-rec');
-    var micPlayBtn = $('btn-mic-play');
-    if (micRecBtn) {
-      micRecBtn.addEventListener('click', function () {
-        if (micUi.pending || micUi.phase === 'starting' || micUi.phase === 'stopping' || micUi.playing) return;
-        var stopping = micUi.recording;
-        if (!requireAuth(stopping ? '结束录音' : '麦克风录音')) return;
-        var cmd = stopping ? 'mic_record_stop' : 'mic_record_start';
-        micUi.pending = stopping ? 'stop' : 'start';
-        micUi.pendingAt = Date.now();
-        if (!C.WS.send({ t: cmd })) {
-          micUi.pending = null;
-          toast('控制通道未连接，无法操作麦克风', 'bad');
-        }
-        renderMic(Store.state.status && Store.state.status.audio);
-      });
-    }
-    if (micPlayBtn) {
-      micPlayBtn.addEventListener('click', function () {
-        if (!micUi.has_recording || micUi.recording || micUi.playing || micUi.pending) return;
-        if (!requireAuth('播放录音')) return;
-        micUi.pending = 'play';
-        micUi.pendingAt = Date.now();
-        if (!C.WS.send({ t: 'mic_play' })) {
-          micUi.pending = null;
-          toast('控制通道未连接，无法播放录音', 'bad');
-        }
-        renderMic(Store.state.status && Store.state.status.audio);
-      });
-    }
-    function clearMicPending() {
-      if (!micUi.pending) return;
-      micUi.pending = null;
-      renderMic(Store.state.status && Store.state.status.audio);
-    }
-    Store.on('mic_reply', function (m) {
-      micUi.pending = null;
-      if (m && m.mic) applyMicSnapshot(m.mic);
-      renderMic(Store.state.status && Store.state.status.audio);
-    });
-    Store.on('manual_error', clearMicPending);
-    Store.on('ws_close', clearMicPending);
-    var vol = $('spk-vol');
-    vol.addEventListener('input', function () {
-      state.spkPend = { v: Number(vol.value), t: Date.now() };
-      T($('spk-vol-v'), vol.value + '%');
-      vol.setAttribute('aria-valuetext', vol.value + '%');
-      syncSpkFill(vol);
-    });
-    vol.addEventListener('change', function () {
-      if (!requireAuth('调节音量')) return;
-      state.spkPend = { v: Number(vol.value), t: Date.now(), sent: true };
-      C.WS.send({ t: 'speaker_volume', volume: Number(vol.value) });
-    });
-    Store.on('sensor_reply', function (m) {
-      // 音量命令的回执带板端回读真值（amixer 会取整到原始刻度），
-      // 到手立刻定值，不等 5 s 快照；只认最近一次已发送的调整，
-      // 拖动中途（sent 已被 input 刷掉）的旧回执不抢。
-      // 失败回执 volume 为 null，也要清 pending 让状态帧恢复板端真值
-      if (!m) return;
-      if (!m.ok) {
-        if (state.spkPend && state.spkPend.sent) state.spkPend = null;
-        return;
-      }
-      if (typeof m.volume !== 'number') return;
-      if (!state.spkPend || !state.spkPend.sent) return;
-      state.spkPend = { v: m.volume, t: Date.now() };
-      vol.value = m.volume;
-      vol.setAttribute('aria-valuetext', m.volume + '%');
-      T($('spk-vol-v'), m.volume + '%');
-      syncSpkFill(vol);
-    });
     $('btn-nav-home').addEventListener('click', function () {
-      if (!requireAuth('回场')) return;
+      if (!C.Auth.require('回场')) return;
       if (isManualLocked()) {
         toast('当前已锁停，请先点击「恢复」解锁后再回场', 'bad');
         return;
@@ -284,16 +219,16 @@
       }
     });
     $('btn-nav-cancel').addEventListener('click', function () {
-      if (!requireAuth('取消导航')) return;
+      if (!C.Auth.require('取消导航')) return;
       C.WS.send({ t: 'nav_cancel' });
     });
     $('btn-patrol-save').addEventListener('click', function () {
-      if (!requireAuth('保存路线')) return;
+      if (!C.Auth.require('保存路线')) return;
       if (!ui.draft.length) { toast('请先用「录入航点」点选航点', 'bad'); return; }
       C.WS.send({ t: 'patrol_save', points: ui.draft.slice() });
     });
     $('btn-patrol-start').addEventListener('click', function () {
-      if (!requireAuth('开始巡航')) return;
+      if (!C.Auth.require('开始巡航')) return;
       // 巡航一旦启动车会自己动：走二次确认（第一次点击只切确认态）
       ui_confirm($('btn-patrol-start'), '再点确认发车', function () {
         C.WS.send({ t: 'patrol_start' });
@@ -309,7 +244,7 @@
       });
     });
     $('btn-motion-rearm').addEventListener('click', function () {
-      if (!requireAuth('恢复')) return;
+      if (!C.Auth.require('恢复')) return;
       C.WS.send({ t: 'motion_rearm' });
     });
 
@@ -325,10 +260,6 @@
       }
     });
     Store.on('nav_reply', function (m) {
-      if (Store.state.status && m && typeof m === 'object') {
-        Store.state.status.nav = m;
-        Store.mark(F.CTRL | F.ROUTE);
-      }
       if (m.error) { toast('导航：' + m.error, 'bad'); return; }
       var st = m.state || '';
       if (st === 'sending') {
@@ -344,6 +275,8 @@
 
   A.NavMap = {
     bind: bindMap,
+    renderNavigation: renderNavigation,
+    renderRoute: renderRoute,
     watchMap: watchMap,
     setMapMode: setMapMode,
   };

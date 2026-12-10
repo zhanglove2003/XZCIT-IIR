@@ -1,7 +1,7 @@
 """Frame the mixed v3 uplink before dispatching complete frames.
 先按完整帧划分 v3 上行混合字节流，再分发给对应解析器。
 """
-from .chassis_cmd import check_bcc
+from .checksum import check_bcc
 
 
 class UplinkStreamParser:

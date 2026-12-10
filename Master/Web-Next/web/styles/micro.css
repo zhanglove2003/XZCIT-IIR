@@ -331,7 +331,7 @@
   background: color-mix(in oklab, var(--accent) 12%, var(--bg2));
 }
 
-/* 二次确认态（app.js ui_confirm）：按钮自己变色喊「再点一次」，
+/* 二次确认态（ui.js ui_confirm）：按钮自己变色喊「再点一次」，
  * 3 秒后自动还原。用 warn 色而不是 bad——还没执行，只是待确认。 */
 .btn.cfm {
   --ring-c: var(--warn);

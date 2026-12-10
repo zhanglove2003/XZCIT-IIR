@@ -1,6 +1,6 @@
 /* =====================================================================
- * C50C app.js — 入口/shell：通用工具、哈希路由、主题切换、统一鉴权、启动编排
- * Entry/shell: shared util, hash routing, theme, unified auth, boot orchestration.
+ * C50C app.js — 入口/shell：哈希路由、主题切换、统一鉴权、启动编排
+ * Entry/shell: hash routing, theme, unified auth, boot orchestration.
  * 蓝图 §5：
  *  - 4 页路由 #/overview #/control #/map #/logs（扁平一级导航）；
  *  - 非活跃页 content-visibility:hidden + inert（layout.css + 此处切换）；
@@ -9,12 +9,14 @@
  *    先比对 el._lastText 再写 textContent（§5.2.4）。
  *
  * 功能域经 window.C50C.App 命名空间装配（零构建原生 IIFE，单向状态流
- * store.js → scheduler.js(rAF) → app-status.js）：
+ * store.js → scheduler.js(rAF) → 各功能模块）：
  *   C50C.App.Teleop  = app-teleop.js  （遥控与接管）
  *   C50C.App.NavMap  = app-nav-map.js （导航/地图控制）
  *   C50C.App.Audio   = app-audio.js   （音频/对讲）
- *   C50C.App.Status  = app-status.js  （系统状态渲染）
- * 本文件只保留 shell 职责：C50C.App.util（跨域工具）+ 鉴权 + 路由 + 启动。
+ *   C50C.App.Status = app-status.js  （系统状态）
+ *   C50C.App.Logs   = app-logs.js    （控制帧日志）
+ *   C50C.App.Camera = app-camera.js  （相机预览与截图）
+ * 本文件负责鉴权、路由和启动。
  * ===================================================================== */
 (function () {
   'use strict';
@@ -25,122 +27,7 @@
   var ui = Store.state.ui;
   var A = (C.App = C.App || {});
 
-  function $(id) { return document.getElementById(id); }
-
-  /* ================= 通用工具 ================= */
-
-  /** 写文本：与上次相同则跳过 DOM 写入（蓝图 §5.2.4） */
-  function T(el, text) {
-    if (!el) return;
-    if (el._lastText !== text) {
-      el._lastText = text;
-      el.textContent = text;
-      // 值被省略号截断时给出完整值（hover 才能看到）；没截断就不挂
-      // title，免得每个数字都弹出同文案的 tooltip。
-      if (el.scrollWidth > el.clientWidth + 1) el.title = text;
-      else el.removeAttribute('title');
-    }
-  }
-
-  function num(v, digits, unit) {
-    if (typeof v !== 'number' || !isFinite(v)) return '—';
-    var s = v.toFixed(digits);
-    if (parseFloat(s) === 0) s = (0).toFixed(digits); // 微小负值别显示成 "-0.0"
-    return s + (unit || '');
-  }
-
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
-
-  function led(el, state) {
-    if (!el) return;
-    var cls = 'led' + (state === 'on' ? ' on' : state === 'warn' ? ' warn' : state === 'bad' ? ' bad' : '');
-    if (el._lastLedCls !== cls) { el._lastLedCls = cls; el.className = cls; }
-  }
-
-  function setB(el, text, quality) {
-    if (!el) return;
-    T(el, text);
-    var cls = quality === true ? 'ok-t' : quality === false ? 'bad-t' : quality === 'warn' ? 'warn-t' : '';
-    if (el._lastMono === undefined) el._lastMono = el.classList.contains('mono');
-    if (el._lastBCls !== cls) {
-      el._lastBCls = cls;
-      el.className = (el._lastMono ? 'mono ' : '') + cls;
-    }
-  }
-
-  /**
-   * 中间省略：文本超宽时保头保尾（尾段常含频段后缀 _5G 这类关键信息），
-   * CSS text-overflow 只会截尾所以这里用 JS 拼 head…tail。按 scrollWidth
-   * 估平均字宽得出字符预算，比例字体估算有偏差，超宽时逐字符回退兜底。
-   */
-  function midEllide(el, text) {
-    T(el, text);
-    if (el.scrollWidth <= el.clientWidth) return;
-    var cw = el.scrollWidth / text.length;
-    var n = Math.max(3, Math.floor(el.clientWidth / cw) - 1);
-    var head = Math.ceil((n - 1) / 2), tail = n - 1 - head;
-    var s2 = text.slice(0, head) + '…' + text.slice(text.length - tail);
-    T(el, s2);
-    var tries = 3;
-    while (el.scrollWidth > el.clientWidth && tries-- > 0 && s2.length > 4) {
-      head = Math.max(1, head - 1);
-      s2 = text.slice(0, head) + '…' + text.slice(text.length - tail);
-      T(el, s2);
-    }
-  }
-
-  /**
-   * 危险按钮的二次确认：第一次点击只把按钮切成「确认态」（文案换成确认
-   * 语 + warn 描边），3 秒内再点才执行；超时或失焦自动还原。不弹窗——
-   * 极简裁决下危险操作原地确认即可；急停（btn-estop）不走这里，必须一击
-   * 生效。返回 true 表示「已执行」，调用方好决定要不要续做。
-   */
-  function ui_confirm(el, text, onOk) {
-    if (!el) return false;
-    var armed = el._cfm;
-    if (armed) {
-      clearTimeout(armed.timer);
-      el._cfm = null;
-      el.textContent = armed.orig;
-      el.classList.remove('cfm');
-      el.removeEventListener('blur', armed.reset);
-      onOk();
-      return true;
-    }
-    var orig = el.textContent;
-    function reset() {
-      if (!el._cfm) return;
-      clearTimeout(el._cfm.timer);
-      el._cfm = null;
-      el.textContent = orig;
-      el.classList.remove('cfm');
-      el.removeEventListener('blur', reset);
-    }
-    el._cfm = { orig: orig, timer: setTimeout(reset, 3000), reset: reset };
-    el.textContent = text;
-    el.classList.add('cfm');
-    el.addEventListener('blur', reset);
-    return false;
-  }
-
-  function toast(message, kind) {
-    if (!message) return;
-    var wrap = $('toasts');
-    var el = document.createElement('div');
-    el.className = 'toast' + (kind ? ' ' + kind : '');
-    el.textContent = message;
-    wrap.appendChild(el);
-    while (wrap.children.length > 4) wrap.removeChild(wrap.firstChild);
-    requestAnimationFrame(function () { el.classList.add('show'); });
-    setTimeout(function () {
-      el.classList.remove('show');
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 300);
-    }, 3800);
-  }
+  var { $, T, toast } = C.Ui;
 
   /* ================= 路由（#/overview /control） ================= */
 
@@ -156,7 +43,7 @@
       C.OTA.setActive(onControl && ui.ctlTab === 'ota');
     }
     if (onControl && ui.ctlTab === 'logs') {
-      A.Status.fetchLogs();
+      A.Logs.refresh();
     }
   }
 
@@ -174,7 +61,7 @@
   function applyRoute(page, first) {
     var prev = ui.page;
     ui.page = page;
-    if ((page !== 'control' || !ui.authed) && A.state.interaction) A.state.interaction.stopAll();
+    if (page !== 'control' || !ui.authed) A.Audio.stopAll();
 
     var swap = function () {
       for (var key in PAGE_TITLES) {
@@ -214,9 +101,10 @@
 
   var THEME_KEY = 'c50c-color-scheme';
   var themeMeta = document.querySelector('meta[name="color-scheme"]');
+  var darkPreference = window.matchMedia('(prefers-color-scheme: dark)');
 
   function systemScheme() {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return darkPreference.matches ? 'dark' : 'light';
   }
 
   function renderedScheme() {
@@ -224,21 +112,17 @@
     return (c === 'light dark') ? systemScheme() : c;
   }
 
-  function applyTheme(value) {
-    themeMeta.content = value;
-    Store.mark(F.THEME);
-  }
-
   function bindTheme() {
     $('theme-toggle').addEventListener('click', function () {
       // 目标 = 当前「渲染值」的反面；与系统一致时不落存储（可被系统拉回）
       var target = renderedScheme() === 'dark' ? 'light' : 'dark';
       var apply = function () {
+        var followSystem = target === systemScheme();
         try {
-          if (target === systemScheme()) localStorage.removeItem(THEME_KEY);
+          if (followSystem) localStorage.removeItem(THEME_KEY);
           else localStorage.setItem(THEME_KEY, target);
         } catch (e) { /* 存储被禁仍即时生效 */ }
-        applyTheme(target === systemScheme() ? 'light dark' : target);
+        themeMeta.content = followSystem ? 'light dark' : target;
       };
       // 同路由 swap：隐藏页签回调被推迟会导致 meta color-scheme 与渲染脱节
       if (document.startViewTransition && !document.hidden) document.startViewTransition(apply);
@@ -246,7 +130,8 @@
     });
     // 其他标签页改动时同步
     window.addEventListener('storage', function (e) {
-      if (e.key === THEME_KEY) applyTheme(e.newValue || 'light dark');
+      if (e.key !== THEME_KEY) return;
+      themeMeta.content = e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'light dark';
     });
   }
 
@@ -287,9 +172,7 @@
   function setAuthed(on) {
     var changed = ui.authed !== on;
     ui.authed = !!on;
-    if (on && changed && A.Settings && typeof A.Settings.load === 'function') {
-      A.Settings.load();
-    }
+    if (on && changed) A.Settings.load();
     var lockedHint = $('ctl-locked-hint');
     var ctlMain = $('ctl-main');
     // Mask and inert the entire Control body when unauthenticated; only Overview stays open.
@@ -303,7 +186,7 @@
     syncAuthButton();
     A.Teleop.syncPadHint();
     if (!on) {
-      if (A.state.interaction) A.state.interaction.stopAll();
+      A.Audio.stopAll();
       A.Teleop.releaseAll();
       if (ui.gear !== 0) A.Teleop.setGear(0);
     }
@@ -335,7 +218,6 @@
     require: requireAuth,
     logout: logout,
     onUnauthorized: onUnauthorized,
-    getToken: function () { return Store.getToken(); },
   };
 
   function verifyToken(token) {
@@ -370,7 +252,6 @@
       }
       if (pane) pane.hidden = !active;
     });
-    if (name === 'map') Store.mark(F.MAPTEX);
     syncSubModuleTimers();
     C.Spotlight.refresh();
   }
@@ -533,14 +414,6 @@
     syncAuthButton();
   }
 
-  /* ================= 跨域共享工具出口 ================= */
-
-  A.util = {
-    $: $, T: T, num: num, esc: esc, led: led, setB: setB, midEllide: midEllide,
-    ui_confirm: ui_confirm, toast: toast,
-    requireAuth: requireAuth, openAuthDialog: openAuthDialog, onUnauthorized: onUnauthorized,
-  };
-
   /* ================= 启动 ================= */
 
   function boot() {
@@ -560,22 +433,27 @@
     bindCtlTabs();
     A.Teleop.bind();
     A.NavMap.bind();
-    A.Status.bind();
+    A.Audio.bindDevices();
+    A.Logs.bind();
+    A.Camera.bind();
+    A.Settings.bind();
 
-    Scheduler.frame(A.Status.camFrame);
-    Scheduler.frame(C.Radar.create($('radar'), ['control']).frame);
+    Scheduler.frame(A.Camera.frame);
+    Scheduler.frame(C.Radar.create($('radar'), ['control'], renderedScheme).frame);
     Scheduler.frame(A.Status.watchPose);
     Scheduler.frame(A.NavMap.watchMap);
-    C.MapView.init($('map'));
+    C.MapView.init($('map'), renderedScheme);
     Scheduler.frame(C.MapView.frame);
 
     Scheduler.task(F.STATUS, A.Status.renderOverview);
     Scheduler.task(F.CTRL, A.Status.renderCtrl);
+    Scheduler.task(F.CTRL, A.Audio.renderDevices);
+    Scheduler.task(F.CTRL, A.NavMap.renderNavigation);
     Scheduler.task(F.POSE, A.Status.renderPose);
     Scheduler.task(F.CONN, A.Status.renderConn);
-    Scheduler.task(F.ROUTE, A.Status.renderRoute);
-    Scheduler.task(F.LOGS, A.Status.renderLogs);
-    Scheduler.task(F.IMG, A.Status.onImgFrame);
+    Scheduler.task(F.ROUTE, A.NavMap.renderRoute);
+    Scheduler.task(F.LOGS, A.Logs.render);
+    Scheduler.task(F.IMG, A.Camera.receive);
 
     Store.on('toast', function (d) { toast(d.message, d.kind); });
     Store.on('manual_started', function () { toast('手动控制已接管', 'ok'); });

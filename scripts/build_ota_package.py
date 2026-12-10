@@ -12,7 +12,6 @@ tar.gz consumed by the OTA agent.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shutil
 import tarfile
@@ -20,13 +19,13 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__:
+    from .release_digest import sha256_file
+else:
+    from release_digest import sha256_file
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+
+_HOST_HEALTH_ENTRY = 'deploy/health.sh'
 
 
 def _artifact(staging: Path, source: Path, relative: str, version: str,
@@ -37,7 +36,7 @@ def _artifact(staging: Path, source: Path, relative: str, version: str,
     entry = {
         'path': relative,
         'version': version,
-        'sha256': _sha256(destination),
+        'sha256': sha256_file(destination),
         'size_bytes': destination.stat().st_size,
     }
     entry.update(extra)
@@ -57,12 +56,10 @@ def _host_bundle(work: Path, binary: Path, deploy_dir: Path) -> Path:
     构造 HostUpdater 期望的主机内层发布包。
 
     Layout: the deploy tree plus the gateway binary at the path deploy scripts
-    resolve at runtime. The required entry deploy/health.sh is validated before
-    returning so a broken bundle never reaches the manifest.
-    布局：deploy 目录树以及起停脚本运行时解析的网关二进制路径；返回前校验必需
-    条目 deploy/health.sh，保证坏包不会进入清单。
+    resolve at runtime.
+    布局包含 deploy 目录树和起停脚本运行时解析的网关二进制路径。
     """
-    health = deploy_dir / 'health.sh'
+    health = deploy_dir / Path(_HOST_HEALTH_ENTRY).name
     if not health.is_file():
         raise FileNotFoundError(f'missing required deploy entry: {health}')
     work.mkdir(parents=True, exist_ok=True)
@@ -70,9 +67,6 @@ def _host_bundle(work: Path, binary: Path, deploy_dir: Path) -> Path:
     with tarfile.open(bundle, 'w:gz') as tar:
         tar.add(deploy_dir, arcname='deploy')
         tar.add(binary, arcname='Master/Web-Next/target/release/web_next')
-    with tarfile.open(bundle, 'r:gz') as tar:
-        if 'deploy/health.sh' not in tar.getnames():
-            raise ValueError('inner host bundle missing deploy/health.sh')
     return bundle
 
 
@@ -92,16 +86,18 @@ def build_package(output: Path, version: str, *, firmware: Path | None = None,
             artifacts['firmware'] = _artifact(staging, firmware, 'firmware/xzcit_iir_diff.bin', version)
         if master_bundle:
             if master_bundle.name.endswith('.tar.gz') and _is_gzip(master_bundle):
-                with tarfile.open(master_bundle, 'r:gz') as tar:
-                    if 'deploy/health.sh' not in tar.getnames():
-                        raise ValueError('master bundle missing deploy/health.sh')
                 source = master_bundle
+                description = 'master bundle'
             elif master_deploy_dir is not None:
                 source = _host_bundle(Path(temp) / 'host', master_bundle, master_deploy_dir)
+                description = 'inner host bundle'
             else:
                 raise ValueError(
-                    '--master-bundle must be a gzip tar (with deploy/health.sh); '
+                    f'--master-bundle must be a gzip tar (with {_HOST_HEALTH_ENTRY}); '
                     'pass --master-deploy-dir to wrap a raw binary')
+            with tarfile.open(source, 'r:gz') as tar:
+                if _HOST_HEALTH_ENTRY not in tar.getnames():
+                    raise ValueError(f'{description} missing {_HOST_HEALTH_ENTRY}')
             artifacts['master_bundle'] = _artifact(
                 staging, source, 'master/xzcit_iir_master.tar.gz', version)
         if model:

@@ -4,22 +4,15 @@ set -euo pipefail
 
 : "${IIR_DEPLOY_DIR:?}" "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
 root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
-mkdir -p "$HOME/.cache/iir"
-exec 9>"$HOME/.cache/iir/nav-mapping.lock"
-if ! flock -n 9; then
-    printf '建图或导航服务正在运行，无法开始地图录入\n' >&2
-    exit 1
-fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/nav-mapping-common.sh"
+acquire_nav_mapping_lock '建图或导航服务正在运行，无法开始地图录入'
 
 lidar_port="${IIR_LIDAR_PORT:-/dev/iir_lidar}"
 if [[ ! -c "$lidar_port" ]]; then
     printf '未找到雷达串口：%s\n' "$lidar_port" >&2
     exit 1
 fi
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 
 pids=()
 cleanup() {
@@ -33,18 +26,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' INT TERM
 
-ros2 launch opi_robot robot.launch.py \
-    "lidar_port:=$lidar_port" enable_cmd_vel:=false \
-    "body_half_length:=${IIR_BODY_HALF_LENGTH:-0.2}" \
-    "body_half_width:=${IIR_BODY_HALF_WIDTH:-0.2}" \
-    "body_center_x:=${IIR_BODY_CENTER_X:--0.08}" &
+configure_perception "$root" "$lidar_port" false
+"${robot_command[@]}" &
 pids+=("$!")
-ros2 run tf2_ros static_transform_publisher \
-    --x 0.105 --y 0 --z 0.25 --qx 0 --qy 0 --qz 0 --qw 1 \
-    --frame-id base_link --child-frame-id laser &
+"${laser_tf_command[@]}" &
 pids+=("$!")
-ros2 run robot_localization ekf_node --ros-args -r __node:=ekf_filter_node \
-    --params-file "${IIR_EKF_PARAMS:-$root/Master/ROS/config/ekf.yaml}" &
+"${ekf_command[@]}" &
 pids+=("$!")
 
 wait_topic() {

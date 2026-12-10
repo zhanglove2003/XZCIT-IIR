@@ -27,14 +27,27 @@ elif sys.argv[1:] == ['-g', 'NAME', 'connection', 'show']:
     hostname = tools / 'hostname'
     hostname.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_HOSTNAME"\n')
     hostname.chmod(0o755)
-    env = os.environ | {'PATH': f'{tools}:{os.environ["PATH"]}', 'CALL_LOG': str(call_log),
+    env = os.environ | {'TEST_COMMANDS': tools.as_posix(), 'CALL_LOG': str(call_log),
                         'DEVICE_TYPE': device, 'PROFILES': profiles,
                         'TEST_HOSTNAME': host, 'LIST_STATUS': str(list_status)}
-    result = subprocess.run(['bash', str(SCRIPT)], input='example-test-password\n',
-                            env=env, text=True, capture_output=True)
+    env.pop('BASH_ENV', None)
+    result = subprocess.run(
+        ['bash', '-ec', 'tools=$(cd "$TEST_COMMANDS" && pwd)\n'
+         'export PATH="$tools:$PATH"\n'
+         'test "$(command -v nmcli)" = "$tools/nmcli"\n'
+         'test "$(command -v hostname)" = "$tools/hostname"\n'
+         'exec bash "$1"', 'bash', str(SCRIPT)],
+        input=b'example-test-password\n', env=env, capture_output=True,
+    )
     import json
     calls = [json.loads(line) for line in call_log.read_text().splitlines()] if call_log.exists() else []
     return result, calls
+
+
+LOOKUP_CALLS = [
+    ['-g', 'GENERAL.TYPE', 'device', 'show', 'wlan0'],
+    ['-g', 'NAME', 'connection', 'show'],
+]
 
 
 def test_creates_low_priority_hotspot_without_disrupting_existing_connection(tmp_path):
@@ -59,16 +72,18 @@ def test_creates_low_priority_hotspot_without_disrupting_existing_connection(tmp
 def test_refuses_to_replace_an_existing_hotspot_profile(tmp_path):
     result, calls = run_installer(tmp_path, profiles='Redmi_5G\niir-fallback-hotspot\n')
     assert result.returncode != 0
-    assert not any(call[:2] == ['connection', 'add'] for call in calls)
+    assert calls == LOOKUP_CALLS
+    assert '已存在'.encode() in result.stderr
 
 
 def test_rejects_invalid_ssid_before_changing_network(tmp_path):
     result, calls = run_installer(tmp_path, host='x' * 33)
     assert result.returncode != 0
-    assert not any(call[:2] == ['connection', 'add'] for call in calls)
+    assert calls == []
+    assert '主机名不能用作 Wi-Fi 名称'.encode() in result.stderr
 
 
 def test_does_not_add_profile_if_nmcli_cannot_list_connections(tmp_path):
     result, calls = run_installer(tmp_path, list_status=1)
     assert result.returncode != 0
-    assert not any(call[:2] == ['connection', 'add'] for call in calls)
+    assert calls == LOOKUP_CALLS

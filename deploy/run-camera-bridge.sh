@@ -9,8 +9,7 @@
 # 不提供这些模块，因此先 source ROS 环境脚本（与 run-gateway.sh 同一做法）。
 set -euo pipefail
 : "${IIR_DEPLOY_DIR:?}" "${IIR_PYTHON:?}" "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
+root=$(cd "$IIR_DEPLOY_DIR/.." && pwd)
+export PYTHONPATH="$root/Master:${PYTHONPATH:-}"
 exec "$IIR_PYTHON" "$IIR_DEPLOY_DIR/camera_rtsp_bridge.py"

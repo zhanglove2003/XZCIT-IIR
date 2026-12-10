@@ -5,7 +5,7 @@
  *    ping/pong 测 RTT；上行控制消息；下行 status 只进 Store。
  *  - motion_license 由独立 Blob Worker 每 100ms 在自己的 /ws 连接上发送
  *    （seq 严格递增，ttl 550ms），主线程卡顿不影响许可续期。
- *  - /ws/video 媒体通道：仅在 control / map 页开启，消息只进 Store。
+ *  - /ws/video 媒体通道：仅在已登录的 control 页开启，消息只进 Store。
  * ===================================================================== */
 (function () {
   'use strict';
@@ -151,6 +151,7 @@
         Store.emit('patrol_reply', m);
         break;
       case 'nav_status':
+        Store.applyNavReply(m);
         Store.emit('nav_reply', m);
         break;
       default:
@@ -291,7 +292,7 @@
   }
 
   /* ------------------------------------------------------------------
-   * /ws/video 媒体通道（control / map 页开启；标签页隐藏时挂起）
+   * /ws/video 媒体通道（已登录的 control 页开启；标签页隐藏时挂起）
    * ------------------------------------------------------------------ */
 
   var video = null;
@@ -302,35 +303,39 @@
     // 不以 document.hidden 为门：后台页签仍收帧入 Store（画布绘制自然停拍），
     // 与旧实现一致；页签隐藏→可见的挂起/恢复由 visibilitychange 处理。
     if (!videoWant || video) return;
+    clearTimeout(videoTimer);
     var s;
     try { s = new WebSocket(wsURL('/ws/video')); } catch (e) { scheduleVideo(); return; }
     video = s;
     connChanged();
 
-    s.onopen = function () { connChanged(); };
-    s.onmessage = function (e) { onVideoMsg(e); };
-    s.onerror = function () { try { s.close(); } catch (err) { /* ignore */ } };
+    s.onopen = function () { if (video === s) connChanged(); };
+    s.onmessage = function (e) { if (video === s) onVideoMsg(e); };
+    s.onerror = function () { if (video === s) closeVideo(s); };
     s.onclose = function () {
+      if (video !== s) return;
       video = null;
       connChanged();
-      if (videoWant) scheduleVideo();
+      scheduleVideo();
     };
   }
 
   function scheduleVideo() {
-    clearTimeout(videoTimer);
     videoTimer = setTimeout(connectVideo, RECONNECT_MS);
   }
 
-  function closeVideo() {
+  function disconnectVideo() {
     clearTimeout(videoTimer);
-    videoWant = false;
     if (video) {
-      var s = video;
+      var closing = video;
       video = null;
-      try { s.close(); } catch (err) { /* ignore */ }
+      closeVideo(closing);
     }
     connChanged();
+  }
+
+  function closeVideo(socket) {
+    try { socket.close(); } catch (err) { /* ignore */ }
   }
 
   function onVideoMsg(e) {
@@ -350,23 +355,11 @@
     if (worker) worker.postMessage({ type: 'gate', v: document.hidden });
     if (document.hidden) {
       // 隐藏页签：挂起视频通道（rAF 已停，收帧无意义），回前台立即重连
-      var want = videoWant;
-      if (want) { closeVideoInternal(); }
-      videoWant = want;
+      if (videoWant) disconnectVideo();
     } else if (videoWant) {
       connectVideo();
     }
   });
-
-  function closeVideoInternal() {
-    clearTimeout(videoTimer);
-    if (video) {
-      var s = video;
-      video = null;
-      try { s.close(); } catch (err) { /* ignore */ }
-    }
-    connChanged();
-  }
 
   /* ------------------------------------------------------------------
    * 对外接口
@@ -388,12 +381,10 @@
     setPage: function (page) {
       sendView();
       var want = page === 'control' && !!ui.authed;
-      if (want && !videoWant) {
-        videoWant = true;
-        connectVideo();
-      } else if (!want && videoWant) {
-        closeVideo();
-      }
+      if (want === videoWant) return;
+      videoWant = want;
+      if (want) connectVideo();
+      else disconnectVideo();
     },
   };
 })();

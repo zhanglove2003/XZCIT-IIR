@@ -9,7 +9,7 @@ import tarfile
 
 import pytest
 
-from test_security_flow import Backend, HEADERS, client_for
+from .test_security_flow import Backend, HEADERS, client_for, safe_inputs
 
 
 def package_bytes():
@@ -62,3 +62,20 @@ def test_successful_rollback_is_not_upgrade_success(tmp_path):
         response = client.post('/api/ota/rollback', headers=HEADERS)
         assert response.status_code == 200
         assert response.json()['status'] == 'ROLLED_BACK'
+
+
+@pytest.mark.parametrize('field,value', [
+    ('vx_mps', 0.01), ('vz_rad_s', -0.02), ('nav_active', True),
+    ('patrol_active', True), ('dock_active', True), ('sos_active', True),
+    ('battery_pct', 29.9),
+])
+def test_vehicle_interlock_blocks_both_rollback_backends(tmp_path, field, value):
+    inputs = safe_inputs()
+    setattr(inputs, field, value)
+    host, model = Backend(), Backend()
+    with client_for(tmp_path, host_updater=host, model_updater=model,
+                    interlock_provider=lambda: inputs) as client:
+        response = client.post('/api/ota/rollback', headers=HEADERS)
+        assert response.status_code == 409
+        assert response.json()['detail'] == 'OTA_INTERLOCK_BLOCKED'
+        assert host.calls == model.calls == []

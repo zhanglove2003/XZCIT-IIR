@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.manifest import PackageError, load_package
+from OTA.app.manifest import PackageError, extract_package, load_package
 
 
 def _make_package(tmp_path: Path, *, include: bool = True) -> Path:
@@ -104,3 +104,33 @@ def test_load_package_rejects_corrupt_archive(tmp_path):
     """
     with pytest.raises((PackageError, tarfile.TarError)):
         load_package(_make_package(tmp_path, include=False), tmp_path / 'work')
+
+
+def test_extract_package_discards_partial_work_on_unsupported_entry(tmp_path):
+    archive = tmp_path / 'package.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        info = tarfile.TarInfo('first.bin')
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b'a'))
+        directory_link = tarfile.TarInfo('alias')
+        directory_link.type = tarfile.SYMTYPE
+        directory_link.linkname = 'first.bin'
+        tar.addfile(directory_link)
+
+    work = tmp_path / 'work'
+    with pytest.raises(PackageError, match='links are not allowed in OTA packages'):
+        extract_package(archive, work)
+    assert not work.exists()
+
+
+def test_extract_package_does_not_adopt_installed_file_modes(tmp_path):
+    archive = tmp_path / 'package.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        payload = b'stable payload'
+        info = tarfile.TarInfo('payload.bin')
+        info.size = len(payload)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(payload))
+    target = extract_package(archive, tmp_path / 'work')
+    assert (target / 'payload.bin').read_bytes() == payload
+    assert not (target / 'payload.bin').stat().st_mode & 0o111

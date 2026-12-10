@@ -30,10 +30,7 @@ if [ ! -e "$device" ]; then
     exit 1
 fi
 
-set +u
-source "$IIR_ROS_SETUP"
-source "$IIR_ROS_WS_SETUP"
-set -u
+source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
 
 cd "$root"
 exec ros2 run c50c_uart3 c50c_uart3_node --ros-args \

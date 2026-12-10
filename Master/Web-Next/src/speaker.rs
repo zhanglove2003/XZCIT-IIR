@@ -11,12 +11,13 @@
 //! 安全边界：所有外部命令带超时，失败原样回传错误字符串，不 panic；
 //! 阻塞调用只在 spawn_blocking 里跑，不占 tokio worker。
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::wav;
 
 /// 提示音参数：3 声 880 Hz / 120 ms，间隔 90 ms（总时长 ~0.54 s）。
 const TONE_HZ: f64 = 880.0;
@@ -40,7 +41,9 @@ fn write_test_tone() -> std::io::Result<PathBuf> {
     let tone_n = rate * TONE_MS as usize / 1000;
     let gap_n = rate * GAP_MS as usize / 1000;
     let fade = rate / 100; // 10 ms 淡入淡出，避免爆音
-    let mut pcm: Vec<i16> = Vec::with_capacity(rate);
+    let frame_bytes = usize::from(wav::BYTES_PER_FRAME);
+    let audio_frames = tone_n * TONE_COUNT as usize + gap_n * (TONE_COUNT - 1) as usize;
+    let mut pcm = Vec::with_capacity(audio_frames * frame_bytes);
     for k in 0..TONE_COUNT {
         for i in 0..tone_n {
             let mut a = 1.0f64;
@@ -50,34 +53,15 @@ fn write_test_tone() -> std::io::Result<PathBuf> {
                 a = (tone_n - i) as f64 / fade as f64;
             }
             let s = 12_000.0 * a * (std::f64::consts::TAU * TONE_HZ * i as f64 / rate as f64).sin();
-            pcm.push(s as i16);
+            pcm.extend_from_slice(&(s as i16).to_le_bytes());
         }
         if k + 1 < TONE_COUNT {
-            pcm.extend(std::iter::repeat(0i16).take(gap_n));
+            pcm.resize(pcm.len() + gap_n * frame_bytes, 0);
         }
-    }
-
-    let mut body: Vec<u8> = Vec::with_capacity(pcm.len() * 2 + 44);
-    let data_len = (pcm.len() * 2) as u32;
-    body.extend_from_slice(b"RIFF");
-    body.extend_from_slice(&(36 + data_len).to_le_bytes());
-    body.extend_from_slice(b"WAVEfmt ");
-    body.extend_from_slice(&16u32.to_le_bytes());
-    body.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    body.extend_from_slice(&1u16.to_le_bytes()); // 单声道
-    body.extend_from_slice(&RATE.to_le_bytes());
-    body.extend_from_slice(&(RATE * 2).to_le_bytes()); // byte rate
-    body.extend_from_slice(&2u16.to_le_bytes()); // block align
-    body.extend_from_slice(&16u16.to_le_bytes()); // bits
-    body.extend_from_slice(b"data");
-    body.extend_from_slice(&data_len.to_le_bytes());
-    for s in &pcm {
-        body.extend_from_slice(&s.to_le_bytes());
     }
 
     let path = std::env::temp_dir().join(format!("wbnext-speaker-{}.wav", std::process::id()));
-    let mut f = std::fs::File::create(&path)?;
-    f.write_all(&body)?;
+    wav::write_pcm16_mono(std::fs::File::create(&path)?, &pcm, RATE)?;
     Ok(path)
 }
 
@@ -265,12 +249,31 @@ mod tests {
         let p = write_test_tone().unwrap();
         let bytes = std::fs::read(&p).unwrap();
         std::fs::remove_file(&p).ok();
-        assert!(bytes.len() > 44);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
-        // 三声 + 两段间隔 ≈ 0.54 s @48k mono 16bit ≈ 51.8 KB
-        let samples = (bytes.len() - 44) / 2;
-        assert!(samples > RATE as usize / 2, "samples={samples}");
+        assert_eq!(
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            48_000
+        );
+        assert_eq!(&bytes[36..40], b"data");
+
+        let tone_bytes = 5_760 * 2;
+        let gap_bytes = 4_320 * 2;
+        let data_len = 3 * tone_bytes + 2 * gap_bytes;
+        assert_eq!(
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+            data_len as u32
+        );
+        let pcm = &bytes[44..];
+        assert_eq!(pcm.len(), data_len);
+        let tone = &pcm[..tone_bytes];
+        assert_eq!(&tone[..2], &[0, 0]);
+        assert!(tone.iter().any(|&byte| byte != 0));
+        for section in pcm[tone_bytes..].chunks_exact(gap_bytes + tone_bytes) {
+            let (gap, repeated_tone) = section.split_at(gap_bytes);
+            assert!(gap.iter().all(|&byte| byte == 0));
+            assert_eq!(repeated_tone, tone);
+        }
     }
 
     #[test]

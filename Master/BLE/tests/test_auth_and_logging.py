@@ -6,15 +6,18 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app import gatt
-from app.main import main as run_main
-from app.main import verify_token
-from app.protocol import CHAR_PROV_RESULT_UUID
-from app.settings import Settings
+from BLE.app import gatt
+from BLE.app.main import main as run_main
+from BLE.app.main import verify_token
+from BLE.app.protocol import CHAR_PROV_RESULT_UUID
+from BLE.app.settings import Settings
 
 _GOOD_TOKEN = 'good-token'
 _SECRET = 'S3cretPass!'
@@ -65,9 +68,27 @@ def _valid_cfg(**overrides):
     return cfg
 
 
+def test_daemon_imports_without_http_dependencies():
+    service = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, '-I', '-S', '-B', '-c',
+         'import sys; sys.path[:0] = sys.argv[1:]; import app.__main__',
+         str(service), str(service.parent)],
+        cwd=service, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_verify_token_accepts_matching_token(monkeypatch):
     monkeypatch.setenv('IIR_ADMIN_TOKEN', _GOOD_TOKEN)
     assert verify_token(_GOOD_TOKEN) is True
+
+
+def test_verify_token_compares_utf8_bytes_without_normalizing(monkeypatch):
+    monkeypatch.setenv('IIR_ADMIN_TOKEN', '令牌é')
+    assert verify_token('令牌é') is True
+    assert verify_token('令牌e\u0301') is False
+    assert verify_token('令牌é ') is False
 
 
 def test_verify_token_rejects_mismatch(monkeypatch):
@@ -212,8 +233,8 @@ def test_write_config_never_logs_password_or_token(tmp_path, caplog):
 
 
 def test_main_exits_one_when_dbus_unavailable(caplog):
-    caplog.set_level(logging.ERROR, logger='app.main')
-    with patch('app.main.available', return_value=False):
+    caplog.set_level(logging.ERROR, logger='BLE.app.main')
+    with patch('BLE.app.main.available', return_value=False):
         assert run_main() == 1
     assert 'BLE GATT unavailable' in caplog.text
 
@@ -222,12 +243,12 @@ def test_main_returns_one_when_gatt_start_fails(tmp_path):
     settings = Settings(prefs_path=tmp_path / 'prefs.json')
     fake_server = MagicMock()
     fake_server.start.side_effect = RuntimeError('register failed')
-    with patch('app.main.available', return_value=True), \
-         patch('app.main.Settings.from_env', return_value=settings), \
-         patch('app.main.GattServer', return_value=fake_server), \
-         patch('app.main.Provisioner', return_value=MagicMock()), \
-         patch('app.main.threading.Event', return_value=MagicMock()), \
-         patch('app.main.signal.signal'):
+    with patch('BLE.app.main.available', return_value=True), \
+         patch('BLE.app.main.Settings.from_env', return_value=settings), \
+         patch('BLE.app.main.GattServer', return_value=fake_server), \
+         patch('BLE.app.main.Provisioner', return_value=MagicMock()), \
+         patch('BLE.app.main.threading.Event', return_value=MagicMock()), \
+         patch('BLE.app.main.signal.signal'):
         assert run_main() == 1
     fake_server.stop.assert_called_once_with()
 
@@ -236,12 +257,12 @@ def test_main_starts_server_and_stops_on_signal(tmp_path):
     settings = Settings(prefs_path=tmp_path / 'prefs.json')
     fake_server = MagicMock()
     fake_provisioner = MagicMock()
-    with patch('app.main.available', return_value=True), \
-         patch('app.main.Settings.from_env', return_value=settings), \
-         patch('app.main.GattServer', return_value=fake_server) as server_cls, \
-         patch('app.main.Provisioner', return_value=fake_provisioner) as prov_cls, \
-         patch('app.main.threading.Event', return_value=MagicMock()), \
-         patch('app.main.signal.signal') as signal_cls:
+    with patch('BLE.app.main.available', return_value=True), \
+         patch('BLE.app.main.Settings.from_env', return_value=settings), \
+         patch('BLE.app.main.GattServer', return_value=fake_server) as server_cls, \
+         patch('BLE.app.main.Provisioner', return_value=fake_provisioner) as prov_cls, \
+         patch('BLE.app.main.threading.Event', return_value=MagicMock()), \
+         patch('BLE.app.main.signal.signal') as signal_cls:
         assert run_main() == 0
 
     fake_server.start.assert_called_once_with()
@@ -259,6 +280,6 @@ def test_main_starts_server_and_stops_on_signal(tmp_path):
 
 
 def test_package_entrypoint_exposes_main():
-    from app import __main__ as entrypoint
+    from BLE.app import __main__ as entrypoint
 
     assert entrypoint.main is run_main

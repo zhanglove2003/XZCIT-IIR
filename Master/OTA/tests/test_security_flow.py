@@ -7,11 +7,11 @@ import hashlib
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.backends import FlashResult
-from app.interlocks import InterlockInputs
-from app.main import create_app
-from app.settings import Settings
-from test_api import _package_bytes
+from OTA.app.backends import FlashResult
+from OTA.app.interlocks import InterlockInputs
+from OTA.app.main import create_app
+from OTA.app.settings import Settings
+from .test_api import _package_bytes
 
 
 TOKEN = 'offline-admin-token-with-32-characters'
@@ -90,10 +90,13 @@ def test_version_mismatch_has_distinct_failure(tmp_path):
         response = client.post('/api/ota/apply', headers=HEADERS, json={'package_id': package['package_id'], 'scope': 'firmware'})
         assert response.status_code == 500
         assert response.json()['detail']['status'] == 'FAILED_VERSION_VERIFY'
+        status = client.get('/api/ota/status', headers=HEADERS)
+        assert status.status_code == 200, status.text
+        assert status.json()['last_job'] == response.json()['detail']
 
 
 def test_unavailable_telemetry_blocks_apply(tmp_path):
-    from app.telemetry import TelemetryError
+    from OTA.app.telemetry import TelemetryError
     def unavailable():
         raise TelemetryError('state source unavailable')
     backend = Backend()
@@ -141,6 +144,20 @@ def test_progress_socket_requires_admin(tmp_path, headers, code):
         assert failure.value.code == code
 
 
+def test_progress_socket_sends_initial_state_and_job_events(tmp_path):
+    with client_for(tmp_path) as client:
+        with client.websocket_connect('/ws/ota/progress', headers=HEADERS) as ws:
+            assert ws.receive_json() == {'t': 'ota_status', 'stage': 'IDLE', 'percent': 0, 'busy': False}
+            package = client.post('/api/ota/upload', headers=HEADERS,
+                                  files={'file': ('test.tar.gz', _package_bytes(tmp_path))}).json()
+            response = client.post('/api/ota/apply', headers=HEADERS,
+                                   json={'package_id': package['package_id'], 'scope': 'firmware'})
+            assert response.status_code == 200, response.text
+            assert ws.receive_json() == {'t': 'ota_progress', 'stage': 'PRECHECK', 'percent': 0}
+            assert ws.receive_json() == {'t': 'ota_progress', 'stage': 'DONE', 'percent': 100,
+                                         'job': response.json()}
+
+
 def test_settings_prefers_iir_admin_token_with_ota_fallback(monkeypatch):
     """Settings read IIR_ADMIN_TOKEN first and fall back to IIR_OTA_ADMIN_TOKEN.
     配置优先读取 IIR_ADMIN_TOKEN，未设置时回退读取 IIR_OTA_ADMIN_TOKEN。
@@ -154,7 +171,7 @@ def test_settings_prefers_iir_admin_token_with_ota_fallback(monkeypatch):
 
 
 def test_version_timeout_cannot_complete_job(tmp_path):
-    from app.runtime import VersionVerificationError
+    from OTA.app.runtime import VersionVerificationError
     def timeout(expected, after):
         raise VersionVerificationError('firmware version verification timeout')
     with client_for(tmp_path, version_verifier=timeout) as client:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -46,18 +47,26 @@ STUB_CURL = textwrap.dedent("""\
     out=""
     method="GET"
     url=""
+    proxy_args=()
     while [ $# -gt 0 ]; do
         case "$1" in
             -o) out=$2; shift 2 ;;
             -X) method=$2; shift 2 ;;
-            -F|-H|-d|-x|--retry) shift 2 ;;
+            -x) proxy_args+=("$2"); shift 2 ;;
+            -F|-H|-d|--retry) shift 2 ;;
             -fSL|-fsS|-fsSL|-C|-sS|-L) shift ;;
             -*) shift ;;
             *) url=$1; shift ;;
         esac
     done
     if [ -n "${STUB_LOG:-}" ]; then
-        printf '%s %s\\n' "$method" "$url" >> "$STUB_LOG"
+        {
+            printf '%s %s' "$method" "$url"
+            for proxy in "${proxy_args[@]}"; do
+                printf '\\t%s' "$proxy"
+            done
+            printf '\\n'
+        } >> "$STUB_LOG"
     fi
     case "$url" in
         *api/ota/status) exit 0 ;;
@@ -207,12 +216,12 @@ class BootstrapGithubTestCase(unittest.TestCase):
 
     def _env(self, extra: dict | None = None) -> dict:
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("IIR_")}
+               if not k.startswith("IIR_") and k != "BASH_ENV"}
         env.update({
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.cfg),
             "IIR_OTA_ROOT": str(self.root),
-            "IIR_BOOTSTRAP_BUNDLE_DIR": str(self.bundle),
+            "IIR_BOOTSTRAP_BUNDLE_DIR": self.bundle.as_posix(),
             "IIR_BOOTSTRAP_WORK_DIR": str(self.work),
             "IIR_BOOTSTRAP_CURL": str(self.stub_bin / "curl"),
             "IIR_BOOTSTRAP_SKIP_PLATFORM_CHECK": "1",
@@ -226,9 +235,10 @@ class BootstrapGithubTestCase(unittest.TestCase):
             env.update({k: str(v) for k, v in extra.items()})
         return env
 
-    def _run(self, *args: str, extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, extra_env: dict | None = None,
+             script: Path = BOOTSTRAP) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", str(BOOTSTRAP), *args],
+            ["bash", str(script), *args],
             cwd=str(self.tmp), env=self._env(extra_env),
             capture_output=True, text=True, timeout=120, check=False)
 
@@ -280,6 +290,26 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertIn(
             f"https://mirror.example/rel/{ASSETS_TAG}/{ASSETS_NAME}", result.stdout)
 
+    def test_latest_lookup_uses_final_cli_proxy(self) -> None:
+        latest_api = f"https://api.github.com/repos/{REPO}/releases/latest"
+        (self.stub_src / "latest").write_text(json.dumps({"tag_name": TAG}), encoding="utf-8")
+        initial = "http://first.example:8080"
+        final = "socks5h://final.example:1080"
+        cases = (
+            ((), []),
+            (("--proxy", initial), [initial]),
+            (("--proxy", initial, f"--proxy={final}"), [final]),
+            (("--proxy", initial, "--proxy="), []),
+        )
+        for args, proxies in cases:
+            with self.subTest(args=args):
+                self.stub_log.write_text("", encoding="utf-8")
+                result = self._run("--dry-run", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"tag: {TAG}", result.stdout)
+                calls = self.stub_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(calls, ["\t".join([f"GET {latest_api}", *proxies])])
+
     def test_sha256_mismatch_aborts_and_cleans_up(self) -> None:
         self._write_sums(ota_sha="0" * 64)
         result = self._run("--version", VERSION, "--mode", "install")
@@ -290,7 +320,11 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertFalse((self.bundle / "releases").exists())
 
     def test_install_auto_assembles_bundle_and_launches(self) -> None:
-        result = self._run("--version", VERSION, "--mode", "auto")
+        # Named-file checksum output escapes newlines on Unix and backslashes in Windows paths.
+        self.work = self.tmp / ("work\ncache" if os.name == "posix" else "work cache")
+        standalone = self.tmp / BOOTSTRAP.name
+        shutil.copyfile(BOOTSTRAP, standalone)
+        result = self._run("--version", VERSION, "--mode", "auto", script=standalone)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("fake-provision-ok", result.stdout)
 
@@ -310,13 +344,24 @@ class BootstrapGithubTestCase(unittest.TestCase):
         self.assertEqual(manifest["bundle_format"], "iir-usb-bundle")
         self.assertEqual(manifest["release_version"], VERSION)
         self.assertEqual(manifest["entries"]["release_tree"], f"releases/{VERSION}")
+        self.assertEqual(manifest["entries"]["venv"], "")
         self.assertEqual(manifest["entries"]["wheelhouse"], "wheelhouse")
         self.assertEqual(
             manifest["entries"]["firmware"], f"firmware/{FIRMWARE_NAME}")
 
         marker = self.provision_marker.read_text(encoding="utf-8").splitlines()
         self.assertIn("--bundle-dir", marker)
-        self.assertIn(str(self.bundle), marker)
+        marker_dir = marker[marker.index("--bundle-dir") + 1]
+        self.assertEqual(Path(marker_dir), self.bundle)
+
+        check = subprocess.run(
+            ["bash", str(DEPLOY_DIR / "provision-robot.sh"), "--dry-run",
+             "--bundle-dir", str(self.bundle), "--root", str(self.root),
+             "--state-dir", str(self.tmp / "state"), "--config-dir", str(self.cfg)],
+            cwd=self.tmp, env=self._env(), capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn(f"release {VERSION})", check.stdout)
 
     def test_ros_source_skipped_when_package_already_installable(self) -> None:
         self._write_dep_shims("  Candidate: 1.4.2-1ubuntu1")

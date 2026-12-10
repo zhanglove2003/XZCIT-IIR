@@ -24,6 +24,8 @@
 
   var canvas = null;
   var ctx = null;
+  var getScheme;
+  var drawnScheme = '';
   var rect = { w: 0, h: 0, dpr: 1 };
 
   var view = { cx: 0, cy: 0, scale: 40 };      // 相机中心（世界 m）与比例
@@ -32,21 +34,13 @@
   var texTheme = '';
   var texGeom = null;                          // {w,h,res,ox,oy}
   var decoding = false;
-  var decodeFailed = false;
+  var failedSeq = null;
+  var decoderUnavailable = false;
   var needsDraw = false;
   var firstFitDone = false;
 
   var drag = null;                             // {sx,sy,cx,cy,moved}
   var trail = [];                              // 位姿轨迹（最新在后）
-
-  function isDark() {
-    var content = document.querySelector('meta[name="color-scheme"]').content;
-    if (content === 'dark') return true;
-    if (content === 'light') return false;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  }
-
-  function themeKey() { return isDark() ? 'dark' : 'light'; }
 
   /* ---------------- 世界 ⇄ 屏幕（CSS 像素） ---------------- */
 
@@ -70,43 +64,45 @@
 
   /* ---------------- 栅格解码与纹理重建 ---------------- */
 
-  function ensureTexture() {
+  function ensureTexture(theme) {
     var m = Store.state.map;
     if (!m || !m.d || !m.w || !m.h) return;
-    var theme = themeKey();
     if (tex && texSeq === m.seq && texTheme === theme) return;
-    if (decoding || decodeFailed) return;
-    decoding = true;
-
-    var bin;
-    try { bin = atob(m.d); } catch (e) { decoding = false; decodeFailed = true; return; }
-    var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (decoding || decoderUnavailable || failedSeq === m.seq) return;
 
     if (typeof DecompressionStream === 'undefined') {
-      decoding = false;
-      decodeFailed = true;
+      decoderUnavailable = true;
+      needsDraw = true;
       console.error('[map] 浏览器缺少 DecompressionStream，无法解压栅格');
       return;
     }
 
-    new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')))
-      .arrayBuffer()
-      .then(function (buf) {
-        decoding = false;
-        var cur = Store.state.map;
-        if (!cur || cur.seq !== m.seq) return;   // 已有更新帧，等下一轮
-        buildTexture(cur, new Uint8Array(buf), theme);
-      })
-      .catch(function (e) {
-        decoding = false;
-        decodeFailed = true;
-        console.error('[map] 栅格解压失败', e);
-      });
+    decodeTexture(m);
+  }
+
+  async function decodeTexture(m) {
+    decoding = true;
+    try {
+      var bin = atob(m.d);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+      var buf = await new Response(stream).arrayBuffer();
+      var cur = Store.state.map;
+      if (!cur || cur.seq !== m.seq) return;   // 已有更新帧，等下一轮
+      var data = new Uint8Array(buf);
+      if (data.length < cur.w * cur.h) throw new Error('Incomplete map grid');
+      buildTexture(cur, data, getScheme());
+    } catch (e) {
+      failedSeq = m.seq;
+      needsDraw = true;
+      console.error('[map] 栅格解压失败', e);
+    } finally {
+      decoding = false;
+    }
   }
 
   function buildTexture(m, data, theme) {
-    if (data.length < m.w * m.h) return;
     var makeCanvas = typeof OffscreenCanvas !== 'undefined'
       ? function (w, h) { return new OffscreenCanvas(w, h); }
       : function (w, h) {
@@ -203,10 +199,10 @@
     ctx.fillText(text, p.x, p.y);
   }
 
-  function draw(now) {
+  function draw(theme) {
     var w = rect.w, h = rect.h, dpr = rect.dpr;
     if (!w || !h) return;
-    var dark = isDark();
+    var dark = theme === 'dark';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = dark ? '#101218' : '#eef1f5';
@@ -223,6 +219,8 @@
       ctx.drawImage(tex, 0, 0, g.w * g.res * view.scale, g.h * g.res * view.scale);
       ctx.restore();
     } else {
+      var map = Store.state.map;
+      var decodeFailed = decoderUnavailable || (map && map.seq === failedSeq);
       var waiting = decodeFailed ? '栅格解压失败' : '等待地图…';
       ctx.fillStyle = dark ? 'rgba(231,233,239,0.4)' : 'rgba(27,30,38,0.45)';
       ctx.font = '12px ui-monospace, monospace';
@@ -402,9 +400,10 @@
 
   /* ---------------- 初始化与调度接口 ---------------- */
 
-  function init(el) {
+  function init(el, resolveScheme) {
     canvas = el;
     ctx = canvas.getContext('2d');
+    getScheme = resolveScheme;
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(function (entries) {
         var e = entries[entries.length - 1];
@@ -436,7 +435,11 @@
       var F = Store.FLAGS;
       // 地图已并入控制页第三 tab：仅在控制页渲染
       if (Store.state.ui.page === 'control') {
-        if (flags & F.MAPTEX) ensureTexture();
+        var scheme = getScheme();
+        var schemeChanged = scheme !== drawnScheme;
+        // The current map sequence and palette drive decoding, including after an older decode finishes.
+        // 以当前地图序号和主题驱动解压，旧帧解压结束后也能处理新帧。
+        ensureTexture(scheme);
         if (flags & F.POSE) {
           var pose = Store.poseUsable() ? Store.state.pose : null;
           if (pose) {
@@ -446,8 +449,11 @@
           needsDraw = true;
         }
         if (flags & F.ROUTE) needsDraw = true;
-        if (flags & F.THEME) { texTheme = ''; ensureTexture(); needsDraw = true; }
-        if (needsDraw) { draw(now); needsDraw = false; }
+        if (needsDraw || schemeChanged) {
+          draw(scheme);
+          drawnScheme = scheme;
+          needsDraw = false;
+        }
       } else {
         needsDraw = true;   // 回到控制页时强制重绘一帧
       }

@@ -29,6 +29,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::Config;
+use crate::state::ManualView;
 
 // ---------------------------------------------------------------------------
 // 时间基准：进程内单调时钟（旧实现 time.monotonic 的对应物）。
@@ -194,6 +195,19 @@ impl Manual {
             login_takeover_session: None,
         }
     }
+
+    pub(crate) fn view(&self, now_ms: u64) -> ManualView {
+        ManualView {
+            active: self.owner.is_some(),
+            beats: self.beats,
+            direction: self.direction.clone(),
+            input: self.speed,
+            remaining: self
+                .deadline_ms
+                .map(|deadline| ((deadline as f64 - now_ms as f64) / 1000.0).max(0.0)),
+            stops: self.stops,
+        }
+    }
 }
 
 /// 航点路线（patrol.py::validate_route 的产物；航向按指向下一点计算）。
@@ -277,6 +291,24 @@ impl NavGoal {
             error: String::new(),
             rid: None,
         }
+    }
+
+    /// Build the public view from the caller's already borrowed navigation state.
+    /// 调用方直接用已借用的导航状态生成公开视图。
+    pub(crate) fn view(&self) -> Value {
+        let now = now_ms();
+        json!({
+            "state": self.state,
+            "goal": self.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
+            "age": self.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
+            "feedback": Value::Null,
+            "feedback_age": Value::Null,
+            "result": self.result,
+            "error": self.error,
+            "plan_error": "",
+            "client": crate::ros::ota_nav_evidence(now).1,
+            "seq": self.seq,
+        })
     }
 }
 
@@ -1153,7 +1185,7 @@ impl Hub {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
-        let nav = self.nav_view_locked(&ctl);
+        let nav = ctl.nav.view();
         json!({
             "t": "patrol_status",
             "map_id": patrol.route.as_ref().map(|r| r.map_id.clone()),
@@ -1194,7 +1226,7 @@ impl Hub {
         let mut ctl = self.control.lock().expect("control poisoned");
         if !x.is_finite() || !y.is_finite() || th.is_some_and(|t| !t.is_finite()) {
             ctl.nav.error = "目标坐标不是数字".to_string();
-            return (false, self.nav_view_locked(&ctl));
+            return (false, ctl.nav.view());
         }
         let now = now_ms();
         ctl.nav.seq += 1;
@@ -1203,7 +1235,7 @@ impl Hub {
         ctl.nav.goal_t_ms = Some(now);
         ctl.nav.result.clear();
         ctl.nav.error.clear();
-        (true, self.nav_view_locked(&ctl))
+        (true, ctl.nav.view())
     }
 
     /// 取消当前单点导航或清除残留目标（nav_cancel）。巡航运行中一并停止巡航；无目标且已在 idle 时返回 (false, view)。
@@ -1215,7 +1247,7 @@ impl Hub {
         let has_residual = ctl.nav.goal.is_some() || ctl.nav.state != "idle";
         if !active_motion && !has_residual {
             ctl.nav.error = "当前没有导航目标".to_string();
-            return (false, self.nav_view_locked(&ctl));
+            return (false, ctl.nav.view());
         }
         if patrol_running {
             ctl.patrol.status = "stopped";
@@ -1230,32 +1262,13 @@ impl Hub {
             String::new()
         };
         ctl.nav.error.clear();
-        (true, self.nav_view_locked(&ctl))
+        (true, ctl.nav.view())
     }
 
     /// 导航状态视图（nav_goal.py::_snapshot_locked 的字段）。
     pub fn nav_view(&self) -> Value {
         let ctl = self.control.lock().expect("control poisoned");
-        self.nav_view_locked(&ctl)
-    }
-
-    fn nav_view_locked(&self, ctl: &Control) -> Value {
-        let nav = &ctl.nav;
-        let now = now_ms();
-        json!({
-            "state": nav.state,
-            "goal": nav.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
-            "age": nav.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
-            "feedback": Value::Null,
-            "feedback_age": Value::Null,
-            "result": nav.result,
-            "error": nav.error,
-            "plan_error": "",
-            // Use live bridge + action server evidence rather than hardcoding true.
-            // 使用真实桥接与动作服务端在线证据，而不是硬编码 true。
-            "client": crate::ros::ota_nav_evidence(now).1,
-            "seq": nav.seq,
-        })
+        ctl.nav.view()
     }
 
     // -- 超声波 / 重定位 ---------------------------------------------------

@@ -5,44 +5,28 @@
 (function () {
   'use strict';
   var C = (window.C50C = window.C50C || {});
+  var Store = C.Store;
+  var escapeHtml = C.escapeHtml;
   var state = { active: false, timer: 0, packageId: '', busy: false };
+  var statusSequence = 0;
+  var lastStatusUpdate = 0;
 
   function $(id) { return document.getElementById(id); }
-  function esc(value) {
-    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
-    });
-  }
   function setText(id, value) { var el = $(id); if (el) el.textContent = value; }
   function percentText(value) { return String(Math.max(0, Math.min(100, Number(value) || 0))) + '%'; }
-
-  function currentToken() {
-    if (C.Store && typeof C.Store.getToken === 'function') return C.Store.getToken();
-    return '';
-  }
 
   function syncAuthUi(authed) {
     var loginBtn = $('ota-login-btn');
     if (loginBtn) loginBtn.hidden = !!authed;
   }
 
-  function requireAuth(action) {
-    if (C.Auth && typeof C.Auth.require === 'function') return C.Auth.require(action || '系统升级');
-    return !!currentToken();
-  }
-
   function request(url, options) {
-    var token = currentToken();
-    if (!token) {
+    if (!Store.getToken()) {
       syncAuthUi(false);
       setText('ota-auth-status', '请先登录以查看升级状态并执行系统升级');
       return Promise.reject(new Error('请先登录'));
     }
-    options = options || {};
-    options.headers = Object.assign({}, options.headers, {
-      'Authorization': 'Bearer ' + token
-    });
-    return fetch(url, options);
+    return Store.fetchWithAdminToken(url, options);
   }
 
   function renderStatus(data) {
@@ -53,8 +37,8 @@
     var list = $('ota-interlocks');
     if (list) {
       list.innerHTML = (data.interlocks || []).map(function (item) {
-        return '<li class="' + (item.passed ? 'ok' : 'bad') + '"><b>' + esc(item.lock_id) +
-          ' ' + esc(item.name) + '</b><span>' + esc(item.detail) + '</span></li>';
+        return '<li class="' + (item.passed ? 'ok' : 'bad') + '"><b>' + escapeHtml(item.lock_id) +
+          ' ' + escapeHtml(item.name) + '</b><span>' + escapeHtml(item.detail) + '</span></li>';
       }).join('');
     }
     var allGreen = (data.interlocks || []).length === 5 && data.interlocks.every(function (i) { return i.passed; });
@@ -70,8 +54,10 @@
   }
 
   function refresh() {
-    var token = currentToken();
+    var token = Store.getToken();
+    var sequence = ++statusSequence;
     if (!token) {
+      lastStatusUpdate = sequence;
       syncAuthUi(false);
       setText('ota-auth-status', '请先登录以查看升级状态并执行系统升级');
       var list = $('ota-interlocks');
@@ -83,18 +69,28 @@
     syncAuthUi(true);
     request('/api/ota/status').then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      setText('ota-auth-status', '已认证');
       return r.json();
-    })
-      .then(renderStatus).catch(function (error) {
-        var apply = $('ota-apply-btn'); if (apply) apply.disabled = true;
-        setText('ota-auth-status', '状态请求失败：' + error.message);
-        setText('ota-busy', 'OTA 状态不可用');
-      });
+    }).then(function (data) {
+      if (!acceptStatus(sequence, token)) return;
+      setText('ota-auth-status', '已认证');
+      renderStatus(data);
+    }).catch(function (error) {
+      if (!acceptStatus(sequence, token)) return;
+      var apply = $('ota-apply-btn'); if (apply) apply.disabled = true;
+      setText('ota-auth-status', '状态请求失败：' + error.message);
+      setText('ota-busy', 'OTA 状态不可用');
+    });
+  }
+
+  // A pending poll can finish while another is running, but results only move forward.
+  function acceptStatus(sequence, token) {
+    if (sequence < lastStatusUpdate || token !== Store.getToken()) return false;
+    lastStatusUpdate = sequence;
+    return true;
   }
 
   function upload(file) {
-    if (!requireAuth('上传升级包')) return;
+    if (!C.Auth.require('上传升级包')) return;
     if (!file || !/\.tar\.gz$/i.test(file.name)) { setText('ota-upload-result', '请选择 .tar.gz 离线包'); return; }
     var form = new FormData(); form.append('file', file);
     setText('ota-upload-result', '正在预检…');
@@ -108,7 +104,7 @@
   }
 
   function apply() {
-    if (!requireAuth('开始系统升级')) return;
+    if (!C.Auth.require('开始系统升级')) return;
     if (!state.packageId || state.busy) return;
     if (!window.confirm('确认开始 OTA 升级？升级期间请勿断电。')) return;
     state.busy = true;
@@ -120,7 +116,7 @@
   }
 
   function rollback() {
-    if (!requireAuth('回滚系统版本')) return;
+    if (!C.Auth.require('回滚系统版本')) return;
     if (!window.confirm('确认回滚到上一版本？')) return;
     request('/api/ota/rollback', { method: 'POST' }).then(function (r) {
       return r.json().then(function (body) { if (!r.ok) throw new Error(body.detail || r.status); return body; });
@@ -132,7 +128,7 @@
   function bind() {
     var loginBtn = $('ota-login-btn');
     if (loginBtn) loginBtn.addEventListener('click', function () {
-      if (C.Auth && typeof C.Auth.openDialog === 'function') C.Auth.openDialog('系统升级');
+      C.Auth.openDialog('系统升级');
     });
     var input = $('ota-file'); if (input) input.addEventListener('change', function () {
       if (input.files && input.files[0]) upload(input.files[0]);
@@ -153,7 +149,11 @@
     if (on === state.active) return;
     state.active = on;
     if (on) { refresh(); state.timer = setInterval(refresh, 5000); }
-    else { clearInterval(state.timer); state.timer = 0; }
+    else {
+      lastStatusUpdate = ++statusSequence;
+      clearInterval(state.timer);
+      state.timer = 0;
+    }
   }
 
   function setPage(page) {

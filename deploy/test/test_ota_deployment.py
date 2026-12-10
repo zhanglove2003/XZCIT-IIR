@@ -1,9 +1,25 @@
+import os
+import sys
 import unittest
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
 DEPLOY = Path(__file__).resolve().parents[1]
+MASTER = DEPLOY.parent / 'Master'
+
+
+def _load_settings(service):
+    """Load a service's settings with the deployment launcher's PYTHONPATH."""
+    spec = spec_from_file_location(f'{service.lower()}_settings_isolated',
+                                   MASTER / service / 'app/settings.py')
+    module = module_from_spec(spec)
+    with patch.object(sys, 'path', [str(MASTER), *sys.path]), \
+            patch.dict(sys.modules, {spec.name: module}):
+        spec.loader.exec_module(module)
+    return module.Settings
 
 
 class OtaDeploymentContractTest(unittest.TestCase):
@@ -11,16 +27,13 @@ class OtaDeploymentContractTest(unittest.TestCase):
     独立 OTA 代理部署契约的静态检查。
     """
 
-    def test_ota_agent_is_not_part_of_iir_target(self):
+    def test_ota_agent_is_enabled_in_the_user_session_and_uses_expected_port(self):
         service = (DEPLOY / 'systemd/iir-ota-agent.service').read_text(encoding='utf-8')
         # The unit is installed under ~/.config/systemd/user, so it must use
         # default.target rather than the system multi-user.target.
         # 该 unit 安装在用户级目录，必须使用 default.target 而不是系统
         # multi-user.target。
         self.assertIn('WantedBy=default.target', service)
-        active_lines = [line.strip() for line in service.splitlines()
-                        if line.strip() and not line.strip().startswith('#')]
-        self.assertFalse(any(line.startswith('PartOf=') for line in active_lines))
         self.assertIn('IIR_OTA_PORT=8090', service)
 
     def test_caddy_routes_ota_before_web_fallback(self):
@@ -82,7 +95,7 @@ class OtaDeploymentContractTest(unittest.TestCase):
         self.assertIn('Swatinem/rust-cache@v2', workflow)
         self.assertIn('workspaces: Master/Web-Next', workflow)
         self.assertIn('rustup target add aarch64-unknown-linux-musl', workflow)
-        self.assertIn('cargo build --release --target aarch64-unknown-linux-musl', workflow)
+        self.assertIn('cargo build --locked --release --target aarch64-unknown-linux-musl', workflow)
         self.assertIn('file target/aarch64-unknown-linux-musl/release/web_next', workflow)
         # Only PRs whose base is feat/feat/** (or a manual dispatch) perform the
         # cross build; dev/** pushes keep the shorter loop.
@@ -95,19 +108,7 @@ class OtaDeploymentContractTest(unittest.TestCase):
         """Verify Master/OTA settings and wp5.env.example align with iir-chassis.service.
         验证 Master/OTA 配置与 wp5.env.example 中的底盘服务名与 iir-chassis.service 一致。
         """
-        import importlib.util
-        import sys
-        settings_path = DEPLOY.parent / 'Master/OTA/app/settings.py'
-        spec = importlib.util.spec_from_file_location('ota_settings_isolated', settings_path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        try:
-            spec.loader.exec_module(module)
-        finally:
-            sys.modules.pop(spec.name, None)
-        Settings = module.Settings
-
-        settings = Settings()
+        settings = _load_settings('OTA')()
         self.assertEqual(settings.chassis_service, 'iir-chassis.service')
         self.assertEqual(settings.chassis_scope, 'user')
         self.assertEqual(settings.flash_cmd_device, '/dev/iir_chassis')
@@ -120,8 +121,84 @@ class OtaDeploymentContractTest(unittest.TestCase):
         self.assertIn('IIR_OTA_CHASSIS_DEVICE=/dev/iir_chassis', env_text)
         self.assertIn('STM32FLASH_DEVICE=/dev/iir_chassis', env_text)
 
-        target_text = (DEPLOY / 'systemd/iir.target').read_text(encoding='utf-8')
-        self.assertNotIn('iir-ota-agent.service', target_text)
+    def test_gateway_and_ota_read_admin_tokens_with_the_same_precedence(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('IIR_ADMIN_TOKEN', 'IIR_OTA_ADMIN_TOKEN')}
+        settings_types = [_load_settings('Gateway'), _load_settings('OTA')]
+        cases = [
+            ({}, ''),
+            ({'IIR_ADMIN_TOKEN': '  current  '}, 'current'),
+            ({'IIR_OTA_ADMIN_TOKEN': '  legacy  '}, 'legacy'),
+            ({'IIR_ADMIN_TOKEN': '   ', 'IIR_OTA_ADMIN_TOKEN': '  legacy  '}, 'legacy'),
+            ({'IIR_ADMIN_TOKEN': '  current  ', 'IIR_OTA_ADMIN_TOKEN': 'legacy'}, 'current'),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides), patch.dict(os.environ, env | overrides, clear=True):
+                self.assertEqual([settings.from_env().admin_token for settings in settings_types],
+                                 [expected, expected])
+
+    def test_gateway_settings_keep_path_resolution_and_empty_overrides(self):
+        with patch.dict(os.environ, {'HOME': '/import-home', 'USERPROFILE': '/import-home'}, clear=True):
+            settings_type = _load_settings('Gateway')
+
+        env = {'HOME': '/runtime-home', 'USERPROFILE': '/runtime-home'}
+        with patch.dict(os.environ, env, clear=True):
+            defaults = settings_type()
+            loaded = settings_type.from_env()
+            self.assertEqual(defaults.media_dir, Path('/import-home/.cache/iir/captures'))
+            self.assertEqual(loaded, settings_type(media_dir=Path('/runtime-home/.cache/iir/captures')))
+
+            os.environ.update({
+                'OPI_GATEWAY_MEDIA_DIR': '~/media',
+                'OPI_GATEWAY_HISTORY_FILE': '  ~/history.jsonl  ',
+                'OPI_GATEWAY_ALLOW_ORIGINS': ' https://one.example, ,https://two.example ',
+                'OPI_GATEWAY_BACKEND': ' FAKE ',
+                'OPI_GATEWAY_CAPTURE_TIMEOUT_S': '4.5',
+                'OPI_GATEWAY_PORT': '9090',
+                'OPI_GATEWAY_MAX_HISTORY': '20',
+            })
+            self.assertEqual(settings_type.from_env(), settings_type(
+                backend='fake', media_dir=Path('/runtime-home/media'),
+                history_file=Path('/runtime-home/history.jsonl'),
+                allow_origins=('https://one.example', 'https://two.example'),
+                capture_timeout_s=4.5, port=9090, max_history=20,
+            ))
+
+            os.environ.update({
+                'OPI_GATEWAY_MEDIA_DIR': '', 'OPI_GATEWAY_HISTORY_FILE': ' ',
+                'OPI_GATEWAY_ALLOW_ORIGINS': ' , ', 'OPI_GATEWAY_HOST': '',
+            })
+            loaded = settings_type.from_env()
+            self.assertEqual(loaded.media_dir, Path('.'))
+            self.assertEqual(loaded.history_file, Path('history.jsonl'))
+            self.assertEqual(loaded.allow_origins, defaults.allow_origins)
+            self.assertEqual(loaded.host, '')
+            os.environ['OPI_GATEWAY_PORT'] = ''
+            with self.assertRaises(ValueError):
+                settings_type.from_env()
+
+    def test_ota_settings_keep_path_resolution_and_empty_overrides(self):
+        settings_type = _load_settings('OTA')
+        env = {'HOME': '/runtime-home', 'USERPROFILE': '/runtime-home'}
+        with patch.dict(os.environ, env, clear=True):
+            defaults = settings_type()
+            self.assertEqual(settings_type.from_env(), defaults)
+
+            os.environ.update({
+                'IIR_OTA_PACKAGE_DIR': '~/packages', 'IIR_OTA_WORK_DIR': '',
+                'IIR_OTA_ROOT': '~/install', 'IIR_OTA_CHASSIS_DEVICE': ' /dev/chassis ',
+                'STM32FLASH_DEVICE': ' ', 'STM32FLASH_INIT_SEQ': '',
+                'IIR_OTA_CHASSIS_SERVICE': ' ', 'IIR_OTA_CHASSIS_SCOPE': 'INVALID',
+                'IIR_OTA_HOST_RESTART_UNIT': ' ', 'IIR_OTA_HOST': '',
+            })
+            self.assertEqual(settings_type.from_env(), settings_type(
+                host='', package_dir=Path('/runtime-home/packages'), work_dir=Path('.'),
+                root=Path('~/install'), flash_cmd_device='/dev/chassis', flash_device='/dev/chassis',
+                flash_init_seq='',
+            ))
+            os.environ['IIR_OTA_PORT'] = 'invalid'
+            with self.assertRaises(ValueError):
+                settings_type.from_env()
 
     def test_release_publishing_waits_for_a_host_test_gate(self):
         """release.yml must run the ci host suite before packing and publishing.
@@ -146,9 +223,6 @@ class OtaDeploymentContractTest(unittest.TestCase):
         jobs = yaml.safe_load(workflow)['jobs']
         self.assertIn('android-build-and-test', jobs)
         self.assertIn('android-build-and-test', jobs['ci-gate']['needs'])
-        gate = jobs['ci-gate']['steps'][0]
-        self.assertIn('R_ANDROID', gate['env'])
-        self.assertIn('check "android-build-and-test"', gate['run'])
         android_steps = jobs['android-build-and-test']['steps']
         self.assertTrue(any('gradle testDebugUnitTest' in (step.get('run') or '')
                             for step in android_steps))

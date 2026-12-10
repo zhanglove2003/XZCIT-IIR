@@ -1,22 +1,50 @@
 use super::*;
+use crate::audio::{self, DevicePresence};
+use crate::state::{boot_view, wheel_view};
+use crate::{media, mic, speaker};
 
-/// 持锁版导航视图（镜像 safety.rs:994-1009 nav_view_locked；ros.rs 在已
-/// 持有 control 锁的校验路径上需要带错误文案的视图，std Mutex 不可重入，
-/// 不能走 Hub::nav_view）。
-pub(crate) fn nav_view_locked(ctl: &safety::Control) -> Value {
-    let nav = &ctl.nav;
-    let now = safety::now_ms();
+#[derive(Clone, Copy)]
+struct AudioProbe {
+    devices: DevicePresence,
+    volume: Option<u32>,
+}
+
+static AUDIO_PROBE: Mutex<Option<AudioProbe>> = Mutex::new(None);
+
+pub(super) fn start_audio_probe() {
+    const POLL_SECS: u64 = 5;
+
+    tokio::spawn(async {
+        loop {
+            let sample = tokio::task::spawn_blocking(|| {
+                let devices = audio::probe_devices()?;
+                Some(AudioProbe {
+                    devices,
+                    volume: speaker::cached_volume(),
+                })
+            })
+            .await;
+            if let Ok(Some(sample)) = sample
+                && let Ok(mut slot) = AUDIO_PROBE.lock()
+            {
+                *slot = Some(sample);
+            }
+            tokio::time::sleep(Duration::from_secs(POLL_SECS)).await;
+        }
+    });
+    crate::log_info!("ros 模式：音频设备探测已启动（每 {POLL_SECS}s，/proc/asound）");
+}
+
+fn audio_view() -> Value {
+    let Some(sample) = AUDIO_PROBE.lock().ok().and_then(|slot| *slot) else {
+        return Value::Null;
+    };
     json!({
-        "state": nav.state,
-        "goal": nav.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
-        "age": nav.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
-        "feedback": Value::Null,
-        "feedback_age": Value::Null,
-        "result": nav.result,
-        "error": nav.error,
-        "plan_error": "",
-        "client": ota_nav_evidence(now).1,
-        "seq": nav.seq,
+        "speaker": sample.devices.speaker,
+        "mic_board": sample.devices.mic_board,
+        "mic_usb": sample.devices.mic_usb,
+        "volume": sample.volume,
+        "mic": mic::status_snapshot(),
     })
 }
 
@@ -163,7 +191,7 @@ pub(crate) fn chassis_view_of(raw: &Raw, now: u64) -> ChassisView {
         }
     }
     if let (Some(vx), Some(wz)) = (view.vx_m_s, view.wz_rad_s) {
-        view.wheels = Some(fake::wheel_view(vx, wz));
+        view.wheels = Some(wheel_view(vx, wz));
     }
     view
 }
@@ -196,20 +224,9 @@ pub(crate) fn assemble_status() {
     // 控制域快照（注意：patrol_status_frame / nav_view 会再锁 control，
     // 必须先在本作用域内取完所需值再放开，std Mutex 不可重入——
     // fake.rs:696-699 同款注释）。
-    let (cruise_on, manual_dbg, marker) = {
+    let (cruise_on, manual, marker) = {
         let ctl = hub.control.lock().expect("control poisoned");
-        let manual = &ctl.manual;
-        let manual_dbg = json!({
-            "active": manual.owner.is_some(),
-            "input": manual.speed,
-            "direction": manual.direction,
-            "remaining": manual
-                .deadline_ms
-                .map(|d| ((d as f64 - now as f64) / 1000.0).max(0.0)),
-            "beats": manual.beats,
-            "stops": manual.stops,
-        });
-        (ctl.cruise_on, manual_dbg, ctl.boot_marker.clone())
+        (ctl.cruise_on, ctl.manual.view(now), ctl.boot_marker.clone())
     };
 
     // 注意：patrol_status_frame / nav_view 内部会再锁 control。
@@ -287,10 +304,7 @@ pub(crate) fn assemble_status() {
             .and_then(|s| s.get("online"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let scan_frames = {
-            let media = fake::media_slot().read().expect("media poisoned");
-            media.scan_seq
-        };
+        let scan_frames = media::global().snapshot().scan_seq;
         let nodes = NodesView {
             camera_node: if seen_recent(raw.nodes_seen.camera_node)
                 && freshness(raw.image_rate.last_frame_ms, now, IMAGE_TIMEOUT_S).0 == "fresh"
@@ -388,17 +402,13 @@ pub(crate) fn assemble_status() {
     let nav_vx = cmds.nav.vx_m_s.unwrap_or(0.0);
     let nav_wz = cmds.nav.wz_rad_s.unwrap_or(0.0);
     let nav_age = if nav_fresh { cmds.nav.age } else { None };
-    let manual_active = manual_dbg
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let patrol_fresh = patrol_frame.get("status").and_then(Value::as_str) == Some("running");
     let task_state = TaskState::decide(
         nav_fresh,
         nav_vx,
         nav_wz,
         nav_age,
-        manual_active,
+        manual.active,
         false,
         patrol_fresh,
     );
@@ -413,14 +423,14 @@ pub(crate) fn assemble_status() {
         cmd_vx: if nav_fresh { cmds.nav.vx_m_s } else { None },
         cmd_wz: if nav_fresh { cmds.nav.wz_rad_s } else { None },
         channel,
-        manual: manual_dbg,
+        manual: Some(manual),
     };
 
     let media_stat = {
-        let media = fake::media_slot().read().expect("media poisoned");
+        let media = media::global().snapshot();
         (media.scan_valid, media.scan_seq)
     };
-    let boot = fake::boot_view(&marker);
+    let boot = boot_view(&marker);
     let srv_epoch = *SRV_EPOCH.get_or_init(|| store.snapshot().srv_epoch);
 
     let payload = StatusPayload {
@@ -436,11 +446,9 @@ pub(crate) fn assemble_status() {
         image_fps,
         scan_frames: json!(media_stat.1),
         scan_valid: json!(media_stat.0),
-        // 网络信息快照来自 netinfo（5 秒间隔采集器最新值，未采到为
-        // null）；host 保持 null（未定义主机名语义）；audio 来自
-        // audio.rs 的设备探测（喇叭/麦克风设备在位性）。
+        // 网络信息与音频设备使用最近一次采样，未采到为 null。
         network: crate::netinfo::snapshot(),
-        audio: crate::audio::snapshot(),
+        audio: audio_view(),
         sys: crate::sysinfo::snapshot(),
         host: Value::Null,
         lidar_detail,
@@ -511,6 +519,50 @@ pub(crate) fn reset_globals_for_test() {
 #[cfg(test)]
 mod sensor_display_tests {
     use super::*;
+
+    #[test]
+    fn audio_status_combines_last_probe_with_live_microphone() {
+        let _guard = crate::test_support::lock_globals();
+        let cfg = Config {
+            fake: false,
+            port: 0,
+            password_sha256: None,
+            admin_token: None,
+            bridge_token: None,
+            boot_marker: std::path::PathBuf::from("/tmp/iir-audio-status-test-boot"),
+        };
+        safety::init_hub(&cfg);
+        let store = crate::state::init_global("ros");
+        reset_globals_for_test();
+
+        let previous = AUDIO_PROBE.lock().unwrap().take();
+        assemble_status();
+        let missing = store.snapshot().audio;
+        *AUDIO_PROBE.lock().unwrap() = Some(AudioProbe {
+            devices: DevicePresence {
+                speaker: true,
+                mic_board: false,
+                mic_usb: true,
+            },
+            volume: Some(42),
+        });
+        assemble_status();
+        let present = store.snapshot().audio;
+        *AUDIO_PROBE.lock().unwrap() = previous;
+        reset_globals_for_test();
+
+        assert_eq!(missing, Value::Null);
+        assert_eq!(
+            present,
+            json!({
+                "speaker": true,
+                "mic_board": false,
+                "mic_usb": true,
+                "volume": 42,
+                "mic": crate::mic::status_snapshot(),
+            }),
+        );
+    }
 
     #[test]
     fn sensor_status_requires_recent_frames() {

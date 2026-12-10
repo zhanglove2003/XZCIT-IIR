@@ -13,9 +13,10 @@
 - **现役 `IIR_*`**：当前推荐使用的变量前缀。
 - **遗留 `OPI_*`**：Gateway 与 Web-Next 仍沿用的历史前缀（保留以兼容既有部署脚本与
   板端 `wp5.env`，短期不重命名）。`OPI_GATEWAY_*` 由 `Master/Gateway` 消费，
-  `OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next` 消费。
-- **兼容回退**：管理员令牌 `IIR_ADMIN_TOKEN` 未设置时，Gateway/OTA/Web-Next 均回退读取
-  旧名 `IIR_OTA_ADMIN_TOKEN`（见 `Master/iir_common/auth.py` 与各 `settings.py`）。
+  巡检桥读取 `OPI_GATEWAY_URL`。`OPI_WEB_*`/`OPI_BRIDGE_TOKEN` 由 `Master/Web-Next`
+  消费，OTA 也读取 `OPI_WEB_PASSWORD_SHA256`。
+- **兼容回退**：Gateway、OTA、BLE 和 Web-Next 先读取 `IIR_ADMIN_TOKEN`。去掉两端空白后为空时，
+  回退读取旧名 `IIR_OTA_ADMIN_TOKEN`。三个 Python 服务共用 `Master/iir_common/auth.py`。
 
 ## 字段说明
 
@@ -49,9 +50,9 @@
 
 | 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |
 | --- | --- | --- | --- | --- |
-| `IIR_ADMIN_TOKEN` | Web-Next / Gateway / OTA | 空（空=写接口 fail-closed 401） | 生产必填 | 回退 `IIR_OTA_ADMIN_TOKEN` |
-| `IIR_OTA_ADMIN_TOKEN` | OTA / Gateway / Web-Next（回退源） | 空 | 否（旧名） | 旧名，被 `IIR_ADMIN_TOKEN` 覆盖 |
-| `OPI_WEB_PASSWORD_SHA256` | Web-Next | 空 | 否（与 token 二选一） | 遗留 `OPI_` 前缀 |
+| `IIR_ADMIN_TOKEN` | Web-Next / Gateway / OTA / BLE | 空 | Gateway 抓拍写入与 BLE 配网需配置现役或旧名令牌，Web-Next 与 OTA 也接受已配置的 Web 口令 | 回退 `IIR_OTA_ADMIN_TOKEN` |
+| `IIR_OTA_ADMIN_TOKEN` | Web-Next / Gateway / OTA / BLE（回退源） | 空 | 否（旧名） | 旧名，被 `IIR_ADMIN_TOKEN` 覆盖 |
+| `OPI_WEB_PASSWORD_SHA256` | Web-Next / OTA | 空 | Web-Next 用户名和口令登录需要此项，Bearer 鉴权可以使用管理员令牌 | 遗留 `OPI_` 前缀 |
 | `OPI_BRIDGE_TOKEN` | Web-Next（`/bridge` 端点） | 空（空=全部 401 fail-closed） | ros 模式必填 | 遗留 `OPI_` 前缀 |
 
 ## 3. Web-Next（Rust，:8088）
@@ -61,7 +62,9 @@
 | `OPI_WEB_PORT` | Web-Next | `8088` | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_WEB_FAKE` | Web-Next | 未设置（`1`=fake 模式） | 否 | 遗留 `OPI_` 前缀 |
 | `OPI_BOOT_MARKER` | Web-Next | 无 | 否 | 遗留 `OPI_` 前缀 |
-| `IIR_PREFS_FILE` | Web-Next / 相机桥 | `/opt/iir/shared/state/robot_prefs.json` | 否 | 无 |
+| `OPI_BRIDGE_SERVER` | ROS Web Bridge Shim（`--server` 默认值） | `http://127.0.0.1:8088` | 否 | 遗留 `OPI_` 前缀 |
+| `IIR_PREFS_FILE` | Web-Next 写入，相机桥和 BLE 读取 | `/opt/iir/shared/state/robot_prefs.json` | 否 | 无 |
+| `OPI_GATEWAY_URL` | ROS Web Bridge 巡检抓拍客户端 | `http://127.0.0.1:8089` | 否 | 遗留 |
 | `IIR_OTA_PROXY_ADDR` | Web-Next（自检 `POST /api/self-test` 的 OTA 可达性探测） | `127.0.0.1:8090` | 否 | 无 |
 | `IIR_NMCLI_BIN` | Web-Next（网络设置 `nmcli` 调用） | `nmcli` | 否 | 无 |
 | `IIR_ENV_FILE` | Web-Next（`PUT /api/settings/web` 写 Caddy 环境行） | `$HOME/.config/iir/wp5.env` | 否 | 无 |
@@ -90,7 +93,6 @@
 | `OPI_GATEWAY_CAPTURE_SERVICE` | Gateway | `/inspection/capture` | 否 | 遗留 |
 | `OPI_GATEWAY_CAPTURE_TIMEOUT_S` | Gateway | `8.0` | 否 | 遗留 |
 | `OPI_GATEWAY_MAX_HISTORY` | Gateway | `500` | 否 | 遗留 |
-| `OPI_GATEWAY_URL` | 抓拍钩子（本机 Gateway） | `http://127.0.0.1:8089` | 否 | 遗留 |
 
 ## 5. OTA Agent（Python，:8090，独立运行）
 
@@ -144,10 +146,8 @@
 | `IIR_BLE_ADAPTER` | `Master/BLE` | `hci0` | 否 | 无 |
 | `IIR_BLE_NMCLI_BIN` | `Master/BLE`（Wi-Fi 扫描/连接） | `nmcli` | 否 | 无 |
 | `IIR_BLE_MAX_PAYLOAD` | `Master/BLE`（分片重组上限，字节） | `2048` | 否 | 无 |
-| `IIR_BLE_PROTO_VER` | `Master/BLE` | `1` | 否 | 无 |
 | `IIR_BLE_NAME_PREFIX` | `Master/BLE`（广播名前缀） | `XZCIT-IIR-` | 否 | 无 |
 | `IIR_BLE_FW_VERSION` | `Master/BLE`（状态摘要） | 空（空=不上报） | 否 | 无 |
-| `IIR_BLE_BAND` | `Master/BLE` | `bg` | 否 | 无 |
 | `IIR_BLE_CONNECT_TIMEOUT` | `Master/BLE`（nmcli 连接超时，秒） | `30` | 否 | 无 |
 
 ## 8. 现场守护项（deploy/ensure-site-env.sh）
@@ -163,10 +163,18 @@
 
 ---
 
+## 9. 遗留工具与诊断变量
+
+| 变量名 | 所属服务 | 默认值 | 是否必填 | 旧名兼容 |
+| --- | --- | --- | --- | --- |
+| `OPI_MILEAGE_FILE` | `opi_robot.chassis_status` 里程记录 | `~/.cache/opi-robot/trip` | 否 | 遗留 `OPI_` 前缀 |
+| `OPI_TEST_ISOLATED` | ROS QoS 与诊断工具 | 未设置（以 `1` 显式声明隔离，同时要求非零 `ROS_DOMAIN_ID`） | 否 | 遗留 `OPI_` 前缀 |
+| `WEB_NEXT_BIN` | `Master/Web-Next/tools/shim_e2e.py` | 未设置（回退到 `target/debug/web_next`，文件缺失时执行 `cargo build`） | 否 | 遗留 `WEB_` 前缀 |
+
 ## 维护规则
 
 - 新增/重命名环境变量时，须同时更新：对应服务 `settings.py::from_env`、`deploy/wp5.env.example`、
   相关 `*.service`，以及本文件。
-- 逐步收敛遗留 `OPI_*` 前缀为 `IIR_*`（见 `docs/00_Global/ADR-002_GATEWAY_BOUNDARY.md` 与后续波次），
-  过渡期内保持旧名回退兼容。
+- 新变量使用 `IIR_*`。R5 从顶层登记表的「变量名」列读取现有的 `OPI_*` 与 `WEB_*` 兼容项。
+  同一单元格登记多项时，分别用反引号包住变量名并以 `/` 分隔。
 - 令牌类变量禁止写入任何网页静态资源或提交进仓库。

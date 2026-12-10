@@ -1,15 +1,8 @@
 use super::*;
+use axum::response::IntoResponse;
 
-pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response {
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.to_string(),
-    )
-        .into_response()
+fn json_response(status: StatusCode, body: &Value) -> Response {
+    (status, crate::JSON_HEADERS, body.to_string()).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -36,6 +29,7 @@ pub async fn maybe_start(cfg: &Arc<Config>) {
     }
     ENABLED.store(true, Ordering::Relaxed);
     tokio::spawn(tick_task());
+    status::start_audio_probe();
     crate::log_info!(
         "ros 模式：/bridge 已装配（POST /bridge/frames ≤{FRAME_BATCH_MAX} 帧/批、\
          GET /bridge/commands 长轮询），等待垫片连接"
@@ -125,7 +119,7 @@ pub(crate) async fn poll_commands(headers: HeaderMap, Query(q): Query<CmdQuery>)
 }
 
 // ---------------------------------------------------------------------------
-// 帧落库（契约 frameMap：img/scan/map/pose → media_slot；状态类 → Raw）
+// 帧落库（契约 frameMap：img/scan/map/pose → MediaStore；状态类 → Raw）
 // ---------------------------------------------------------------------------
 
 pub(crate) fn mime_static(mime: &str) -> &'static str {

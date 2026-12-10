@@ -40,4 +40,4 @@
 
 ## 在另一台部署电脑安装
 
-安装 Python 3、`uv`、Git、Rust ARM64 musl 目标、`rsync`、SSH 和本 MCP 的 Python 依赖 `mcp[cli]>=1.9,<2`。将本目录与项目仓库放在同一目录树中。使用 `codex mcp add iir-fleet-deploy -- <python路径> <本目录>/server.py` 注册，再在 `~/.codex/config.toml` 的 `[mcp_servers.iir-fleet-deploy]` 段设置 `tool_timeout_sec = 3600`。网络下载遵循该电脑的代理配置；本地部署不需要访问 GitHub。
+安装 Python 3、`uv`、Git、Rust ARM64 musl 目标、`rsync` 和 SSH。在项目仓库根目录使用部署环境的 Python 执行 `python -m pip install -r deploy/fleet_mcp/requirements.txt`。使用 `codex mcp add iir-fleet-deploy -- <python路径> <本目录>/server.py` 注册，再在 `~/.codex/config.toml` 的 `[mcp_servers.iir-fleet-deploy]` 段设置 `tool_timeout_sec = 3600`。网络下载遵循该电脑的代理配置，本地部署无需访问 GitHub。

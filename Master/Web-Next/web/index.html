@@ -6,10 +6,13 @@
 <!-- 蓝图 §5.1：明暗双主题由 meta color-scheme 驱动，light-dark() 色板跟随 -->
 <meta name="color-scheme" content="light dark">
 <script>
-/* FOUC 防闪（dark-mode-toggle 规范）：仅恢复持久化主题，别无副作用 */
+/* Restore explicit overrides before paint; the meta default follows the system.
+ * 首次绘制前恢复显式主题，默认保留 meta 的系统跟随设置。 */
 try {
-  document.querySelector('meta[name="color-scheme"]').content =
-    localStorage.getItem("c50c-color-scheme") ?? "light dark";
+  const savedScheme = localStorage.getItem("c50c-color-scheme");
+  if (savedScheme === "light" || savedScheme === "dark") {
+    document.querySelector('meta[name="color-scheme"]').content = savedScheme;
+  }
 } catch (e) { /* localStorage 被禁时跟随系统 */ }
 </script>
 <title>XUCIT-IIR 控制台</title>
@@ -474,6 +477,8 @@ try {
   </form>
 </dialog>
 
+<script src="/js/html.js"></script>
+<script src="/js/ui.js"></script>
 <script src="/js/store.js"></script>
 <script src="/js/scheduler.js"></script>
 <script src="/js/ws.js"></script>
@@ -486,8 +491,10 @@ try {
 <script src="/js/app-teleop.js"></script>
 <script src="/js/app-nav-map.js"></script>
 <script src="/js/app-audio.js"></script>
+<script src="/js/app-camera.js"></script>
 <script src="/js/app-settings.js"></script>
 <script src="/js/app-status.js"></script>
+<script src="/js/app-logs.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>

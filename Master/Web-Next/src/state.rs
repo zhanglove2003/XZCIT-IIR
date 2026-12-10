@@ -8,9 +8,11 @@
 //!
 //! 序列化即 JSON 下行载荷：Rust 字段名 == 协议字段名（snake_case 原样保留）。
 
+use std::f64::consts::PI;
 use std::sync::{OnceLock, RwLock};
 
 use serde::Serialize;
+use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
 // Battery pack field calibration (22.4 V nominal / 25.4 V charge, 23.5 V full)
@@ -162,6 +164,17 @@ impl TaskState {
     }
 }
 
+/// 状态帧里的手动控制诊断。
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualView {
+    pub active: bool,
+    pub beats: u64,
+    pub direction: String,
+    pub input: f64,
+    pub remaining: Option<f64>,
+    pub stops: u64,
+}
+
 /// 状态帧里的任务卡片（`view['task'] = _task_view(...)`，web_debug.py:2076-2104）。
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskView {
@@ -176,7 +189,7 @@ pub struct TaskView {
     /// 命令通道是否就绪：底盘状态帧新鲜，或安全心跳在线。
     pub channel: bool,
     /// 手动控制诊断（manual_forward.snapshot* 字段）。
-    pub manual: serde_json::Value,
+    pub manual: Option<ManualView>,
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +218,39 @@ pub struct ChassisView {
     pub wheels: Option<serde_json::Value>,
     /// 底盘状态实测频率。
     pub hz: Option<f64>,
+}
+
+/// 四驱反解轮组速度（chassis.py::true_wheel_speed / wheel_view 的移植；
+/// 车轮速度是推算值，不是实测值）。
+pub(crate) fn wheel_view(vx_m_s: f64, wz_rad_s: f64) -> Value {
+    const HALF_WHEEL_SPACING_M: f64 = 0.230;
+    const HALF_AXLE_SPACING_M: f64 = 0.200;
+    const WHEEL_DIAMETER_M: f64 = 0.152;
+    const TURN_LEVER_M: f64 = HALF_WHEEL_SPACING_M + HALF_AXLE_SPACING_M;
+    const WHEEL_CIRCUMFERENCE_M: f64 = PI * WHEEL_DIAMETER_M;
+    let lever = wz_rad_s * TURN_LEVER_M;
+    let left = vx_m_s - lever;
+    let right = vx_m_s + lever;
+    let rpm = |v: f64| {
+        if WHEEL_CIRCUMFERENCE_M <= 0.0 {
+            0.0
+        } else {
+            v / WHEEL_CIRCUMFERENCE_M * 60.0
+        }
+    };
+    json!({
+        "left_m_s": (left * 10000.0).round() / 10000.0,
+        "right_m_s": (right * 10000.0).round() / 10000.0,
+        "left_rpm": (rpm(left) * 10.0).round() / 10.0,
+        "right_rpm": (rpm(right) * 10.0).round() / 10.0,
+        "per_wheel": false,
+        "estimated": true,
+        "turn_lever_m": TURN_LEVER_M,
+        "wheel_diameter_m": WHEEL_DIAMETER_M,
+        "half_wheel_spacing_m": HALF_WHEEL_SPACING_M,
+        "half_axle_spacing_m": HALF_AXLE_SPACING_M,
+        "note": "车轮速度由车体速度反解，参数未现场标定",
+    })
 }
 
 /// IMU 心跳卡片（chassis.py::imu_view）。
@@ -267,6 +313,38 @@ pub struct BootView {
     pub initializing: bool,
     pub remain_s: f64,
     pub hold_s: f64,
+}
+
+/// 开机静止倒计时（console_views.py::boot_view 的移植）：
+/// 标记文件是墙上时钟秒（浮点）；文件不存在/读不出/已超时 → 已结束。
+pub(crate) fn boot_view(marker: &std::path::Path) -> BootView {
+    let mut view = BootView {
+        initializing: false,
+        remain_s: 0.0,
+        hold_s: BOOT_HOLD_S,
+    };
+    let Ok(text) = std::fs::read_to_string(marker) else {
+        return view;
+    };
+    let Ok(boot_epoch) = text.trim().parse::<f64>() else {
+        return view;
+    };
+    let wall_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let elapsed = wall_now - boot_epoch;
+    if elapsed < 0.0 {
+        // 时钟对不上（上次开机留下的）：当成已结束，不显示负数
+        return view;
+    }
+    let remain = BOOT_HOLD_S - elapsed;
+    if remain <= 0.0 {
+        return view;
+    }
+    view.initializing = true;
+    view.remain_s = (remain * 10.0).round() / 10.0;
+    view
 }
 
 /// 巡航开关视图（web_debug.py::cruise_view）。
@@ -418,7 +496,7 @@ impl StatusPayload {
                 cmd_vx: None,
                 cmd_wz: None,
                 channel: false,
-                manual: serde_json::Value::Null,
+                manual: None,
             },
             battery: BatteryView::no_data(),
             cruise: CruiseView {

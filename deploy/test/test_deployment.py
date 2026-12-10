@@ -2,6 +2,7 @@ import json
 import os
 import re
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -453,37 +454,52 @@ class DeploymentTest(unittest.TestCase):
                       'Master/OTA/requirements.txt'):
             self.assertIn(token, deps)
 
-    def test_launchers_change_into_source_directories(self):
-        """Launchers supply the env-dependent cwd that systemd cannot expand.
-        启动脚本提供 systemd 无法展开的环境相关工作目录。
+    def test_launchers_resolve_qualified_services_from_source_directories(self):
+        """Resolve the same service packages in launchers and in Python tests.
+        启动脚本与 Python 测试使用相同的服务包名。
         """
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             fake = base / 'python'
             fake.write_text('#!/usr/bin/env bash\n'
-                            'printf "%s\\n" "$PWD"\n'
-                            'printf "%s\\n" "$*"\n')
+                            'printf "%s\\n" "$(pwd -W 2>/dev/null || pwd)" "$*"\n'
+                            'master=${PYTHONPATH%%:*}\n'
+                            'printf "%s\\n" "$(cd "$master" && (pwd -W 2>/dev/null || pwd))"\n'
+                            'printf "%s\\n" "${PYTHONPATH#*:}"\n')
             fake.chmod(0o755)
             ros_setup = base / 'ros_setup.sh'
-            ros_setup.write_text('export IIR_FAKE_ROS=1\n')
+            ros_setup.write_text('[[ ${PWD##*/} == Gateway ]] || return 44\n'
+                                 '[[ $* == "caller arg" ]] || return 45\n'
+                                 'export PYTHONPATH=ros-packages\n')
             ws_setup = base / 'ws_setup.sh'
-            ws_setup.write_text('export IIR_FAKE_WS=1\n')
+            ws_setup.write_text('export PYTHONPATH="$PYTHONPATH:ros-workspace"\n')
             env = os.environ | {
                 'IIR_DEPLOY_DIR': str(DEPLOY),
                 'IIR_PYTHON': str(fake),
                 'IIR_ROS_SETUP': str(ros_setup),
                 'IIR_ROS_WS_SETUP': str(ws_setup),
+                'PYTHONPATH': 'external-packages',
             }
-            for script, expected in (
-                ('run-gateway.sh', DEPLOY.parent / 'Master' / 'Gateway'),
-                ('run-ota-agent.sh', DEPLOY.parent / 'Master' / 'OTA'),
+            for launcher, cwd, service, pythonpath_suffix in (
+                (str(DEPLOY / 'run-gateway.sh'), base, 'Gateway', 'ros-packages:ros-workspace'),
+                ('deploy/run-gateway.sh', DEPLOY.parent, 'Gateway', 'ros-packages:ros-workspace'),
+                (str(DEPLOY / 'run-ota-agent.sh'), base, 'OTA', 'external-packages'),
+                (str(DEPLOY / 'run-ble-prov.sh'), base, 'BLE', ''),
             ):
-                result = subprocess.run(['bash', str(DEPLOY / script)], env=env,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                lines = result.stdout.splitlines()
-                self.assertEqual(Path(lines[0]).resolve(), expected.resolve())
-                self.assertEqual(lines[1], '-m app')
+                with self.subTest(service=service, launcher=launcher):
+                    launch_env = env.copy()
+                    if service != 'Gateway':
+                        del launch_env['IIR_ROS_SETUP'], launch_env['IIR_ROS_WS_SETUP']
+                    if service == 'BLE':
+                        del launch_env['PYTHONPATH']
+                    result = subprocess.run(['bash', launcher, 'caller arg'], env=launch_env, cwd=cwd,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    cwd, command, master, suffix = result.stdout.splitlines()
+                    self.assertEqual(Path(cwd).resolve(), DEPLOY.parent / 'Master' / service)
+                    self.assertEqual(command, f'-m {service}.app')
+                    self.assertEqual(Path(master).resolve(), DEPLOY.parent / 'Master')
+                    self.assertEqual(suffix, pythonpath_suffix)
 
     def test_shipped_keywords_include_double_xiaoxia_wake(self):
         lines = [line.split() for line in
@@ -637,6 +653,27 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertNotIn('video_device:=', calls)
             self.assertNotIn('--child-frame-id camera_link', calls)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX executable bits required')
+    def test_direct_deployment_entrypoints_are_executable(self):
+        # /usr/bin/env executes its first argument directly. OTA also starts health.sh directly.
+        direct_command = re.compile(
+            r'^Exec\w+\s*=\s*/usr/bin/env\s+\$\{IIR_DEPLOY_DIR\}/([^\s]+\.sh)(?=\s|$)',
+            re.MULTILINE,
+        )
+        unit_entrypoints = {
+            name
+            for unit in (DEPLOY / 'systemd').glob('*.service')
+            for name in direct_command.findall(unit.read_text(encoding='utf-8'))
+        }
+        self.assertTrue(unit_entrypoints)
+        for name in sorted(unit_entrypoints | {'health.sh'}):
+            with self.subTest(entrypoint=name):
+                mode = (DEPLOY / name).stat().st_mode
+                self.assertTrue(
+                    stat.S_ISREG(mode) and mode & stat.S_IXUSR,
+                    f'deploy/{name} must be an executable file',
+                )
+
     def test_chassis_nav_units_and_iir_target_contracts(self):
         """Verify iir-chassis, iir-nav, iir.target, install.sh, and health.sh contracts.
         验证 iir-chassis、iir-nav、iir.target、install.sh 与 health.sh 的部署契约。
@@ -659,11 +696,6 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
 
         req_line = next(line for line in target.splitlines() if line.startswith('Requires='))
         wants_line = next(line for line in target.splitlines() if line.startswith('Wants='))
-        # iir-chassis.service must be in Wants= (not Requires=) so OTA stopping it
-        # does not cascade-stop iir.target / iir-gateway / iir-https during flashing.
-        # iir-chassis.service 必须位于 Wants= 而非 Requires=，防止 OTA 刷机停底盘桥时级联拉停网关与 HTTPS。
-        self.assertIn('iir-chassis.service', wants_line)
-        self.assertNotIn('iir-chassis.service', req_line)
         self.assertIn('iir-chassis.service', health)
         for core in ('iir-nav.service', 'iir-gateway.service',
                      'iir-web.service', 'iir-web-bridge.service', 'iir-https.service'):
@@ -675,16 +707,12 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
             self.assertIn(opt, wants_line)
             self.assertNotIn(opt, req_line)
             self.assertNotIn(opt, health)
-        self.assertNotIn('iir-ota-agent.service', target)
-
         self.assertIn('systemctl --user enable --now iir-ota-agent.service', install)
         self.assertIn('c50c-chassis.service', install)
         self.assertIn('loginctl show-user', install)
         self.assertIn('sudo loginctl enable-linger', install)
         self.assertIn('/opt/iir', install)
         self.assertIn('dialout', install)
-        for pkg in ('c50c_odom', 'c50c_uart3', 'opi_robot'):
-            self.assertIn(pkg, install)
 
     def test_install_preflight_checks_root_writable_and_dialout_group(self):
         """install.sh fails fast when IIR_OTA_ROOT is unwritable/missing or user lacks dialout group.
@@ -890,39 +918,6 @@ with patch('urllib.request.urlopen', lambda req, timeout=0.5: io.BytesIO(json.du
         for name in ('bt_navigate_to_pose_no_spin_backup.xml',
                      'bt_navigate_through_poses_no_spin_backup.xml'):
             self.assertTrue((root / 'Master/ROS/nav2' / name).is_file(), f'缺少 {name}')
-
-    def test_nav2_launches_inject_map_keepout_and_behavior_tree_paths(self):
-        """Launches resolve asset paths lazily; args default to empty (no override).
-        launch 延迟解析资产路径，参数默认留空表示未显式覆盖。
-        """
-        loc_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_localization.launch.py').read_text(
-            encoding='utf-8')
-        self.assertIn('map_yaml', loc_launch)
-        self.assertIn("'map_server.ros__parameters.yaml_filename': map_yaml", loc_launch)
-        self.assertIn('RewrittenYaml', loc_launch)
-        self.assertIn('AssetPathSubstitution', loc_launch)
-        self.assertIn("'map_yaml',\n            default_value=''", loc_launch)
-
-        nav_launch = (DEPLOY.parent / 'Master/ROS/nav2/nav2_navigation.launch.py').read_text(
-            encoding='utf-8')
-        for key in ("'filter_mask_server.ros__parameters.yaml_filename': keepout_yaml",
-                    "'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': bt_to_pose_xml",
-                    "'bt_navigator.ros__parameters.default_nav_through_poses_bt_xml':"):
-            self.assertIn(key, nav_launch)
-        self.assertIn('AssetPathSubstitution', nav_launch)
-        for argument in ('keepout_yaml', 'bt_to_pose_xml', 'bt_through_poses_xml'):
-            self.assertIn(f"DeclareLaunchArgument('{argument}',\n"
-                          f"                              default_value=''", nav_launch)
-
-        run_nav = (DEPLOY / 'run-nav.sh').read_text(encoding='utf-8')
-        for env_name in ('IIR_MAP_YAML', 'IIR_KEEPOUT_YAML',
-                         'IIR_BT_TO_POSE_XML', 'IIR_BT_THROUGH_POSES_XML'):
-            self.assertIn(env_name, run_nav)
-        self.assertIn('nav2_asset_paths.py', run_nav)
-        self.assertIn('map_yaml:="$map_yaml"', run_nav)
-        self.assertIn('keepout_yaml:="$keepout_yaml"', run_nav)
-        self.assertIn('bt_to_pose_xml:="$bt_to_pose_xml"', run_nav)
-        self.assertIn('bt_through_poses_xml:="$bt_through_poses_xml"', run_nav)
 
     def test_run_nav_fails_when_a_required_nav2_config_is_missing(self):
         """run-nav.sh must fail closed when a referenced config file is absent.

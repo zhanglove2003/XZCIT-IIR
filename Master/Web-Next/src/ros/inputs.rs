@@ -1,4 +1,5 @@
 use super::*;
+use crate::media::{self, DEFAULT_GRID_RES_M, GridSnapshot};
 
 /// 应用一帧。返回是否为「识别且成功落库」的帧（坏帧跳过不拒整批）。
 pub(crate) fn apply_frame(frame: &Value) -> bool {
@@ -26,8 +27,7 @@ pub(crate) fn apply_frame(frame: &Value) -> bool {
     }
 }
 
-/// `{t:"img",d,w,h,mime}` → media_slot.image_*（fake.rs:605-651 同写法：
-/// Arc 换新 last-wins，seq 自增，fps 实测写入常量位）。
+/// 发布垫片相机帧与实测频率。
 pub(crate) fn apply_img(frame: &Value) -> bool {
     let Some(d) = frame.get("d").and_then(Value::as_str) else {
         return false;
@@ -43,18 +43,11 @@ pub(crate) fn apply_img(frame: &Value) -> bool {
         let mut raw = raw_slot().lock().expect("raw poisoned");
         raw.image_rate.tick(now)
     };
-    let mut media = fake::media_slot().write().expect("media poisoned");
-    media.image_b64 = Arc::from(d);
-    media.image_w = w;
-    media.image_h = h;
-    media.image_seq += 1;
-    media.image_mime = mime_static(mime);
-    media.image_fps = fps;
+    media::global().publish_image(d, w, h, mime_static(mime), fps);
     true
 }
 
-/// `{t:"scan",p,n,all}` → media_slot.scan/scan_valid/scan_seq
-/// （fake.rs:618-623 同构；形状与 ws_video.rs:177-190 逐字一致）。
+/// 发布垫片雷达点、有效点数与实测频率。
 pub(crate) fn apply_scan(frame: &Value) -> bool {
     let Some(pts_in) = frame.get("p").and_then(Value::as_array) else {
         return false;
@@ -73,18 +66,14 @@ pub(crate) fn apply_scan(frame: &Value) -> bool {
             pts.push((deg, r));
         }
     }
-    let mut media = fake::media_slot().write().expect("media poisoned");
-    media.scan = Arc::new(pts);
-    media.scan_valid = n;
-    media.scan_seq += 1;
-    media.scan_hz = hz;
+    media::global().publish_scan(pts, n, hz);
     true
 }
 
-/// `{t:"map",seq,w,h,res,ox,oy,d}` → media_slot.grid + current_map_id。
+/// 同步发布栅格与导航使用的 `current_map_id`。
 /// d 是垫片 zlib+base64（与旧 _map_frame_json 同编码，浏览器
 /// DecompressionStream('deflate') 直解）；map_id=解压后栅格内容 sha256
-/// 前 16 位（对齐 fake.rs:225，契约 risks#8 有意决策）。
+/// 前 16 位（契约 risks#8）。
 pub(crate) fn apply_map(frame: &Value) -> bool {
     let (Some(d), Some(w), Some(h)) = (
         frame.get("d").and_then(Value::as_str),
@@ -119,28 +108,26 @@ pub(crate) fn apply_map(frame: &Value) -> bool {
         let seq = if seq_in > prev { seq_in } else { prev + 1 };
         ctl.map_seq_last = seq;
         ctl.current_map_id = Some(map_id);
-        let grid = GridPub {
+        let grid = GridSnapshot {
             seq,
             w: w as usize,
             h: h as usize,
             res: frame
                 .get("res")
                 .and_then(Value::as_f64)
-                .unwrap_or(fake::GRID_RES),
+                .unwrap_or(DEFAULT_GRID_RES_M),
             ox: frame.get("ox").and_then(Value::as_f64).unwrap_or(0.0),
             oy: frame.get("oy").and_then(Value::as_f64).unwrap_or(0.0),
             data_b64: Arc::from(d),
             grid_t_unix,
         };
-        let mut media = fake::media_slot().write().expect("media poisoned");
-        media.grid = Arc::new(grid);
+        media::global().publish_grid(grid);
     }
     true
 }
 
-/// `{t:"pose",pose:{x,y,th}}` → media_slot.pose/pose_mono_ms
-/// （fake.rs:263-266 同款；lookup 失败垫片不发帧，hub 保旧值由
-/// pose_age 判新鲜，web_debug.py:1377-1385）。
+/// 发布垫片地图坐标系位姿。
+/// TF 查询失败时，垫片不发帧，保留的位姿由 `pose_age` 标明新鲜度。
 pub(crate) fn apply_pose(frame: &Value) -> bool {
     let Some(pose) = frame.get("pose") else {
         return false;
@@ -152,9 +139,7 @@ pub(crate) fn apply_pose(frame: &Value) -> bool {
         return false;
     };
     let th = pose.get("th").and_then(Value::as_f64).unwrap_or(0.0);
-    let mut media = fake::media_slot().write().expect("media poisoned");
-    media.pose = (x, y, th);
-    media.pose_mono_ms = safety::now_ms();
+    media::global().publish_pose((x, y, th), safety::now_ms);
     true
 }
 

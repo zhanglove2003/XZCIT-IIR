@@ -24,7 +24,7 @@ I/O，只用注入的时钟 ``now``（单调时钟秒），因此可在无 ROS �
 5. **雷达**：帧龄按原始 ``LaserScan.header.stamp`` 换算（``scan_stamp_to_mono``），
    > 0.3 s 视为陈旧。按**即将执行命令的运动方向**检查（``scan_check``）：
    前进查前扇区、后退查后扇区、转向查扫过区域（左转查左、右转查右）。
-   角度换算复用 ``opi_robot.lidar_node.geometry`` 的 ``Sector`` /
+   角度换算复用 ``iir_lidar_geometry.geometry`` 的 ``Sector`` /
    ``is_valid_range``。
 6. **仲裁**：``PRIORITY``（manual > nav > auto > demo）选一条命令。
    手动只在 ``manual_hold`` 期间占优先；"普通松键"（``set_manual_hold(False)``）
@@ -45,12 +45,7 @@ import json
 import math
 import time
 
-try:  # 包内导入；测试时把 opi_robot 包放到 PYTHONPATH 上亦可。
-    from opi_robot.lidar_node.geometry import SECTOR_LEFT, SECTOR_RIGHT, Sector, is_valid_range
-except ImportError:  # pragma: no cover - 仅在布置缺包时触发
-    raise ImportError(
-        'motion_guard 需要 opi_robot.lidar_node.geometry 的 Sector/is_valid_range；'
-        '请把 opi_robot 包放进 PYTHONPATH')
+from iir_lidar_geometry.geometry import SECTOR_LEFT, SECTOR_RIGHT, Sector, is_valid_range
 
 
 # ---------------------------------------------------------------- 常量

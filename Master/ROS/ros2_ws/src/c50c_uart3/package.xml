@@ -18,6 +18,7 @@
   <!-- chassis_cmd.ros_input 延迟 import std_msgs/Bool(停止话题) -->
   <depend>std_msgs</depend>
   <exec_depend>c50c_odom</exec_depend>
+  <exec_depend>iir_lidar_geometry</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

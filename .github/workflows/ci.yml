@@ -66,10 +66,11 @@ jobs:
             Master/ROS/ros2_ws/src/iir_vision_rknn deploy scripts tests
       - name: Run architecture gate (R1-R6)
         run: python3 scripts/check_architecture.py
-      - name: Install pytest for architecture negative tests
-        run: python -m pip install --quiet pytest
-      - name: Run architecture gate negative tests
-        run: python -m pytest tests/test_check_architecture.py -q
+      - name: Install repository test dependencies
+        run: python -m pip install --quiet pytest pyyaml
+      - name: Run repository tests
+        # Firmware interoperability needs the CTest-built proto_bridge_cli.
+        run: python -m pytest tests --ignore=tests/firmware_unit -q
 
   # 2) STM32 cross-compilation and size report.
   # 2）STM32 交叉编译与体积报告。
@@ -112,8 +113,8 @@ jobs:
           cmake --build --preset host-test
           ctest --preset host-test --output-on-failure
 
-  # 4) ROS 2 full workspace build, test and baseline comparison.
-  # 4）ROS 2 全工作空间构建、测试与基线比对。
+  # 4) ROS 2 full workspace build, test and report verification.
+  # 4）ROS 2 全工作空间构建、测试与报告验证。
   ros2-build-and-test:
     name: ros2-build-and-test
     runs-on: ubuntu-24.04
@@ -136,7 +137,7 @@ jobs:
             ros-humble-diagnostic-msgs ros-humble-nav-msgs \
             ros-humble-geometry-msgs ros-humble-std-srvs \
             ros-humble-visualization-msgs ros-humble-sensor-msgs-py
-      - name: Build, test and compare against baseline
+      - name: Build, test and verify ROS results
         shell: bash
         run: |
           set +u
@@ -152,13 +153,15 @@ jobs:
           # Run from the workspace root so colcon can discover packages and test results.
           # 在 workspace 根目录运行，确保 colcon 能发现包与测试结果。
           cd "$GITHUB_WORKSPACE/Master/ROS/ros2_ws"
-          colcon test --packages-select \
-            c50c_odom c50c_uart3 opi_robot iir_navigation \
-            iir_interfaces iir_vision_rknn iir_interaction \
-            --event-handlers console_cohesion+ || true
-          colcon test-result --verbose || true
-          cd "$GITHUB_WORKSPACE"
-          python3 .github/scripts/compare_ros2_tests.py
+          colcon test --base-paths src --event-handlers console_cohesion+
+          python3 "$GITHUB_WORKSPACE/.github/scripts/require_ros2_test_reports.py" build
+          colcon test-result --verbose
+      - name: Verify the ROS shim wire contracts
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          source "$GITHUB_WORKSPACE/Master/ROS/ros2_ws/install/setup.bash"
+          python3 -m pytest -q Master/Web-Next/deploy/test_bridge_wire_contract.py
 
   # 5) Gateway and deployment unit/integration tests.
   # 5）Gateway 与部署单元/集成测试。
@@ -183,25 +186,15 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r Master/Gateway/requirements.txt \
             -r Master/OTA/requirements.txt pytest httpx2 pyyaml
-      - name: Run Gateway and deployment tests
+      - name: Run Python service and deployment tests
         run: |
-          python -m pytest Master/Gateway/tests \
-            deploy/test/test_deployment.py deploy/test/test_integration_contract.py \
-            deploy/test/test_ota_deployment.py deploy/test/test_mapping_control.py \
-            deploy/test/test_mapping_runtime.py \
-            deploy/test/test_nav2_asset_priority.py -q
-      - name: Run OTA agent tests
-        # Run separately: Gateway, OTA and BLE all use the top-level `app` package.
-        # 分开运行：Gateway、OTA 与 BLE 都使用顶层 `app` 包，同一进程会冲突。
+          python -X utf8 -m pytest Master/Gateway/tests Master/OTA/tests Master/BLE/tests \
+            deploy/test --ignore=deploy/test/test_caddy_dual.py -q
+      - name: Verify the fleet deployment MCP contract
         run: |
-          python -m pytest Master/OTA/tests -q
-      - name: Run BLE provisioning tests
-        # Separate process for the same top-level `app` package reason; PYTHONPATH
-        # exposes Master/iir_common for the admin token tests.
-        # 同样因顶层 `app` 包冲突而单独进程运行；PYTHONPATH 暴露 Master/iir_common
-        # 供管理员令牌测试使用。
-        run: |
-          PYTHONPATH=Master python -m pytest Master/BLE/tests -q
+          python -m venv "$RUNNER_TEMP/fleet-mcp"
+          "$RUNNER_TEMP/fleet-mcp/bin/python" -m pip install -r deploy/fleet_mcp/requirements.txt pytest
+          "$RUNNER_TEMP/fleet-mcp/bin/python" -m pytest -q deploy/fleet_mcp/test_server.py
       - name: Run battery and Nav2 heartbeat unit tests
         # These tests are ROS-free; they cover voltage conversion, the 2 s
         # freshness gate and the 1 Hz task-state heartbeat contract.
@@ -235,9 +228,9 @@ jobs:
       - name: Rust format and lint
         run: |
           cargo fmt --check
-          cargo clippy --all-targets -- -W dead_code -W unused_imports -W unused_variables
+          cargo clippy --locked --all-targets -- -W dead_code -W unused_imports -W unused_variables
       - name: Rust tests
-        run: cargo test -- --test-threads=1
+        run: cargo test --locked -- --test-threads=1
       - name: Cross-compile Web-Next (aarch64 musl)
         # Release ships an aarch64-unknown-linux-musl binary; building it here
         # keeps the ci-gate green before a v* tag reaches release.yml.
@@ -250,7 +243,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-unknown-linux-musl
-          cargo build --release --target aarch64-unknown-linux-musl
+          cargo build --locked --release --target aarch64-unknown-linux-musl
           file target/aarch64-unknown-linux-musl/release/web_next
       - name: Browser tests
         # Run each browser test file in its own process to avoid shared-state interference.
@@ -350,37 +343,29 @@ jobs:
     steps:
       - name: Aggregate required job results
         env:
-          R_POLICY:   ${{ needs.branch-policy.result }}
-          R_ENCODING: ${{ needs.encoding-check.result }}
-          R_FW_BUILD: ${{ needs.firmware-build.result }}
-          R_FW_TEST:  ${{ needs.firmware-host-test.result }}
-          R_ROS2:     ${{ needs.ros2-build-and-test.result }}
-          R_GW_DEP:   ${{ needs.gateway-and-deploy-test.result }}
-          R_WEBNEXT:  ${{ needs.web-next-test.result }}
-          R_CADDY:    ${{ needs.caddy-validate.result }}
-          R_ANDROID:  ${{ needs.android-build-and-test.result }}
+          REQUIRED_JOBS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          fail=0
-          check() {
-            if [ "$2" = "failure" ] || [ "$2" = "cancelled" ]; then
-              echo "::error::Gate failed: job [$1] finished with $2"
-              fail=1
-            else
-              echo "Job [$1]: $2 (ok)"
-            fi
-          }
-          check "branch-policy"           "$R_POLICY"
-          check "encoding-check"          "$R_ENCODING"
-          check "firmware-build"          "$R_FW_BUILD"
-          check "firmware-host-test"      "$R_FW_TEST"
-          check "ros2-build-and-test"     "$R_ROS2"
-          check "gateway-and-deploy-test" "$R_GW_DEP"
-          check "web-next-test"           "$R_WEBNEXT"
-          check "caddy-validate"          "$R_CADDY"
-          check "android-build-and-test"  "$R_ANDROID"
-          if [ "$fail" -ne 0 ]; then
-            echo "ci-gate: FAILED"
-            exit 1
-          fi
-          echo "ci-gate: PASSED"
+          python3 - <<'PY'
+          import json
+          import os
+
+          jobs = json.loads(os.environ["REQUIRED_JOBS"])
+          if not jobs:
+              raise SystemExit("ci-gate: no required job results")
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          failed = False
+          for job, outcome in jobs.items():
+              result = outcome["result"]
+              expected_skip = (
+                  job == "branch-policy" and event != "pull_request" and result == "skipped"
+              )
+              if result == "success" or expected_skip:
+                  print(f"Job [{job}]: {result} (ok)")
+              else:
+                  print(f"::error::Gate failed: job [{job}] finished with {result}")
+                  failed = True
+
+          print("ci-gate: FAILED" if failed else "ci-gate: PASSED")
+          raise SystemExit(int(failed))
+          PY

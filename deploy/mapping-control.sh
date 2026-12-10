@@ -36,10 +36,7 @@ case "${1:-}" in
             exit 1
         fi
         : "${IIR_ROS_SETUP:?}" "${IIR_ROS_WS_SETUP:?}"
-        set +u
-        source "$IIR_ROS_SETUP"
-        source "$IIR_ROS_WS_SETUP"
-        set -u
+        source "$(dirname -- "${BASH_SOURCE[0]}")/ros-environment.sh"
         mkdir -p "$HOME/maps"
         map_dir=$(mktemp -d "$HOME/maps/recording-$(date +%Y%m%d-%H%M%S)-XXXXXX")
         ros2 run nav2_map_server map_saver_cli -f "$map_dir/map" >&2

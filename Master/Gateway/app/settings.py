@@ -8,6 +8,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from iir_common.auth import admin_token_from_env
+
+
+_DEFAULT_MEDIA_DIR = Path('~/.cache/iir/captures')
+
 
 @dataclass
 class Settings:
@@ -22,7 +27,7 @@ class Settings:
     # match the inspection node capture_dir so archived images remain reachable.
     # 通过 /media 提供 SVG/JPEG 产物的存储目录，必须与巡检节点 capture_dir 一致，
     # 以保证归档图像可访问。
-    media_dir: Path = Path('~/.cache/iir/captures').expanduser()
+    media_dir: Path = _DEFAULT_MEDIA_DIR.expanduser()
     # JSONL history file; None resolves to <media_dir>/history.jsonl.
     # JSONL 历史文件；None 表示 <media_dir>/history.jsonl。
     history_file: Path | None = None
@@ -64,32 +69,29 @@ class Settings:
         """Build settings from OPI_GATEWAY_* environment variables.
         从 OPI_GATEWAY_* 环境变量构建配置。
         """
-        media_dir = Path(os.environ.get(
-            'OPI_GATEWAY_MEDIA_DIR', '~/.cache/iir/captures')).expanduser()
+        # Resolve the path against the environment of each from_env() call.
+        media_dir = Path(os.environ.get('OPI_GATEWAY_MEDIA_DIR', str(_DEFAULT_MEDIA_DIR))).expanduser()
         history_value = os.environ.get('OPI_GATEWAY_HISTORY_FILE', '').strip()
-        origins_value = os.environ.get('OPI_GATEWAY_ALLOW_ORIGINS', '*')
+        origins_value = os.environ.get('OPI_GATEWAY_ALLOW_ORIGINS', '')
         origins = tuple(
             item.strip() for item in origins_value.split(',') if item.strip())
         require_charging_raw = os.environ.get(
-            'OPI_GATEWAY_REQUIRE_CHARGING_STATUS', 'true').strip().lower()
+            'OPI_GATEWAY_REQUIRE_CHARGING_STATUS', str(cls.require_charging_status)).strip().lower()
         # Fail closed by default: only explicit false/0/no disables the coordinator requirement.
         # 默认失败关闭：仅当显式设为 false/0/no 时才允许不依赖协调器状态。
         require_charging_status = require_charging_raw not in ('false', '0', 'no')
         return cls(
-            backend=os.environ.get('OPI_GATEWAY_BACKEND', 'auto').strip().lower(),
+            backend=os.environ.get('OPI_GATEWAY_BACKEND', cls.backend).strip().lower(),
             media_dir=media_dir,
             history_file=Path(history_value).expanduser() if history_value else None,
             capture_service=os.environ.get(
-                'OPI_GATEWAY_CAPTURE_SERVICE', '/inspection/capture'),
+                'OPI_GATEWAY_CAPTURE_SERVICE', cls.capture_service),
             capture_timeout_s=float(os.environ.get(
-                'OPI_GATEWAY_CAPTURE_TIMEOUT_S', '8.0')),
-            allow_origins=origins or ('*',),
-            host=os.environ.get('OPI_GATEWAY_HOST', '0.0.0.0'),
-            port=int(os.environ.get('OPI_GATEWAY_PORT', '8089')),
-            max_history=int(os.environ.get('OPI_GATEWAY_MAX_HISTORY', '500')),
+                'OPI_GATEWAY_CAPTURE_TIMEOUT_S', str(cls.capture_timeout_s))),
+            allow_origins=origins or cls.allow_origins,
+            host=os.environ.get('OPI_GATEWAY_HOST', cls.host),
+            port=int(os.environ.get('OPI_GATEWAY_PORT', str(cls.port))),
+            max_history=int(os.environ.get('OPI_GATEWAY_MAX_HISTORY', str(cls.max_history))),
             require_charging_status=require_charging_status,
-            admin_token=(
-                os.environ.get('IIR_ADMIN_TOKEN', '').strip()
-                or os.environ.get('IIR_OTA_ADMIN_TOKEN', '').strip()
-            ),
+            admin_token=admin_token_from_env(),
         )

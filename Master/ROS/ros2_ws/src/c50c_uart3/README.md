@@ -1,171 +1,75 @@
 # c50c_uart3
 
-C50C UART3 状态帧 → ROS 2 只读桥接。**不向底盘发送任何串口命令；默认只发
-布 `imu/data_raw`。里程计候选为默认关闭的影子话题（见下），无论开关状态都
-不发布正式 `/odom`、不发布 `odom → base_link` TF。**
+`c50c_uart3_node` 是 STM32 底盘与 ROS 2 之间的 UART3 桥。节点将底盘遥测转成 ROS 话题，并通过同一个串口文件描述符发送经安全仲裁的控制帧。
 
-协议依据：本仓库 `c50c-firmware-ref/` 内存的 11-05 固件基线组帧代码与
-参考解码器（SHA-256 见 `task-results/c50c-uart3-ros2.md`），解析语义与
-已验证的 `tools/c50c_uart3_monitor.py` 一致。
+## 启动方式
 
-## 24 字节状态帧字段表
-
-（固件 `data_transition()`，20 Hz；数值为大端 16 位有符号，除注明外）
-
-| 字节 | 字段 | 单位 | 来源 | ROS 侧处理 |
-| --- | --- | --- | --- | --- |
-| 0 | 帧头 0x7B | - | 常量 | 同步用 |
-| 1 | stop_flag（FlagStop） | - | 软件失能标志 | 0=使能；非 0=失能 |
-| 2-3 | chassis vx | mm/s | 后轮编码器里程计 | 仅解析保留，不发布 |
-| 4-5 | chassis vy | mm/s | 后轮编码器里程计 | 仅解析保留，不发布 |
-| 6-7 | chassis wz | mrad/s | 编码器差速解算（非 IMU） | 仅解析保留，不发布 |
-| 8-13 | accel x/y/z | LSB | MPU-6050（±2 g，含固件轴映射；z 含 +16384 即 +1 g 基准） | ÷1671.84 → m/s²，发布 |
-| 14-19 | gyro x/y/z | LSB | MPU-6050（±500 dps，含固件轴映射）；**FlagStop≠0 时 z 被固件钳零** | ÷3754.93 → rad/s；FlagStop≠0 时整组置零并标记不可用 |
-| 20-21 | voltage | mV | 电池电压 | 仅解析保留，不发布 |
-| 22 | BCC | - | 前 22 字节 XOR | 校验 |
-| 23 | 帧尾 0x7D | - | 常量 | 校验 |
-
-## ROS 话题
-
-- `~/imu/data_raw`（默认 `/imu/data_raw`），`sensor_msgs/Imu`，SensorData QoS：
-  - **姿态**：固件不提供四元数 → 四元数全零，`orientation_covariance[0] = -1`（恒不可用）。
-  - **角速度**：`FlagStop = 0` 时为实测值（协方差对角 = `gyro_variance` 参数，占位值）；
-    `FlagStop ≠ 0` 时陀螺 Z 被固件强制置零，无法区分真实静止与数据压零，
-    整组角速度置零且 `angular_velocity_covariance[0] = -1`。
-  - **线加速度**：实测零偏扣除值换算（z 含 +1 g 基准；X/Y 的静置重力分量被
-    上电零偏扣除吸收，即"相对上电姿态的线性加速度 + Z 重力"，REP 145 的
-    raw 约定以此为准，现场需复核）。
-- 固件轴映射（芯片 Y→ROS X、芯片 X 取负→ROS Y、Z→Z）已在固件组帧时完成，
-  本包**不做二次旋转**。芯片实际安装朝向无归档证据，物理轴向**待现场逐轴
-  实测验证**（尤其 D500 倒装后）。
-
-## 参数
-
-| 参数 | 默认 | 说明 |
+| 入口 | 协议默认值 | 写入和里程计默认值 |
 | --- | --- | --- |
-| `device` | （必填） | UART3 串口设备路径 |
-| `baudrate` | 115200 | 8N1，无流控 |
-| `frame_id` | `imu_link` | Imu 消息 frame_id |
-| `accel_variance` | 0.01 | 加速度协方差占位值，待现场标定 |
-| `gyro_variance` | 0.001 | 角速度协方差占位值，待现场标定 |
-| `frame_gap_warn_s` | 0.25 | 帧间隔超时告警阈值（标称 50 ms） |
-| `odom_enable` | false | 里程计影子输出开关（默认关闭） |
-| `odom_topic` | `odom_candidate` | 影子话题名（相对命名空间） |
-| `odom_frame_id` | `odom` | Odometry header.frame_id |
-| `odom_child_frame_id` | `base_link` | Odometry child_frame_id |
-| `odom_max_interval_s` | 0.5 | 断流间隙阈值（与固件 dt>500ms 丢弃语义一致） |
-| `odom_pose_variance_x/y/yaw` | 0.01 | 位姿协方差占位值，未标定 |
-| `odom_twist_variance_linear/angular` | 0.01 | 速度协方差占位值，未标定 |
-| `odom_unmeasured_variance` | 1e6 | 未测量维度方差（"不可融合"标记，非标定值） |
-| `odom_tf_enable` | false | 候选 TF 输出开关（默认关闭；须与 `odom_enable` 同开；与 `use_identity_odom:=true` 互斥） |
+| 现场 `iir-chassis.service` → [`run-chassis.sh`](../../../../../deploy/run-chassis.sh) | `v3`，`/dev/iir_chassis`，115200 baud | 开启 `drive_enable`、`drive_input_enable`、`drive_fd_authorised` 和候选里程计。候选 TF 关闭，由 EKF 提供正式 TF。 |
+| [`ros2 launch c50c_uart3 c50c_uart3.launch.py`](launch/c50c_uart3.launch.py) | `baseline`，`/dev/ttyACM1`，115200 baud | 驱动相关开关和候选里程计关闭。该入口支持显式传参使用 v3。 |
+| 直接运行 [`c50c_uart3_node`](c50c_uart3/uart3_node.py) | `v3`，必须设置 `device` | 驱动相关开关和候选里程计关闭。 |
 
-## 串口占用（重要）
+节点按显式配置选择协议。v3 通过固件会话和逐帧序号约束控制帧，`baseline` 保留无会话确认和无序号的旧速度指令。ROS 侧的速度输入包括 `/manual_cmd_vel`、`/nav_cmd_vel`、`/auto_cmd_vel` 和 `/demo_cmd_vel`，详见[命令接线](c50c_uart3/chassis_cmd/guard_wiring.py)和[运动许可](c50c_uart3/motion_guard.py)。
 
-**现场启动顺序：先关闭 UART3 监视器和其他读取程序，再启动桥接节点。**
+启动前关闭其他 UART3 读取程序。节点根据 `drive_enable` 以读写或只读模式打开设备，并通过 `TIOCEXCL` 阻止后续打开。已持有串口的进程仍可能继续读取，且会受到同一 tty 配置变更的影响。节点会扫描 `/proc` 并告警可能的占用。
 
-- 节点以 `O_RDONLY | O_NOCTTY | O_NONBLOCK` 只读打开设备并设置 `TIOCEXCL`，
-  不发送任何字节。
-- 但 `TIOCEXCL` 只能阻止**本节点打开之后**的新打开请求（后开者得到
-  EBUSY），**不能关闭或发现所有已有占用者**——先于节点打开的进程可以
-  继续持有并读取该设备。
-- 节点的 termios 配置（raw 模式、波特率）作用于 tty 线路本身，会被共享
-  该设备的所有进程感知；已有进程打开时，**不能**把本节点当作无影响地
-  并行读取。
-- 节点启动（及每次重连）时扫描 `/proc` 提示疑似占用者（PID 列表告警）。
-  该检查是尽力而为：有竞态（检查后打开前仍有窗口）、读不到无权限进程
-  的 fd、不检测内核内部占用——**它是提示，不是无竞态的独占保证**。
+## 协议与话题
 
-## 里程计候选影子话题（默认关闭）
+以[固件协议定义](../../../../../App/protocol/protocol_v3.h)和[编码实现](../../../../../App/protocol/protocol_v3.c)为准。主状态帧标称 20 Hz，长度 50 字节。第 0 字节为 `0x7B`，第 48 字节为前 48 字节的 XOR 校验，第 49 字节为 `0x7D`。多字节字段按大端编码。线上还交错发送会话、扩展安全与回充、回充目标、版本等帧，由[上行流解析器](c50c_uart3/uplink_stream.py)识别。
 
-节点内置 `OdomCandidate`（`StatusFrame` → `c50c_odom.PlanarOdomIntegrator` →
-`nav_msgs/msg/Odometry`）接线，由参数 `odom_enable`（**默认 false**）控制：
+| 字节 | 现役固件字段 |
+| --- | --- |
+| 1 | 停机原因掩码，`0` 表示允许运动。 |
+| 2–7 | 底盘 `vx`、`vy` 和 `wz`，分别为 mm/s、mm/s 和 mrad/s。差速底盘 `vy` 为零。 |
+| 8–19 | 映射至 ROS 轴的三轴加速度与陀螺仪 LSB，停机时陀螺 Z 清零。 |
+| 20–21 | 电池电压（mV）。 |
+| 22–37 | A/B/C/D 四轮速度（mm/s），由编码器增量计算。Python 保留历史字段名 `encoder_counts`。 |
+| 38–45 | A/B/C/D 对应的实际 PWM 比较值。 |
+| 46–47 | 前置超声距离（mm）。`0xFFFF` 表示无回波或读数无效。 |
 
-- 关闭（默认）：无影子话题发布器、无积分状态，节点行为与只发 IMU 时一致。
-- 开启：发布可配置的影子话题（默认 `odom_candidate`），**不发布正式
-  `/odom`**；影子话题用默认可靠 QoS。启动时对 `odom_topic`
-  参数与外部重映射做解析守卫：最终话题名若为全局 `/odom`，节点拒绝启动
-  （RuntimeError）而非静默发布——因此任何配置/重映射组合都不会把影子
-  输出落到全局 `/odom`（要么发影子名，要么拒绝启动）。**带命名空间的
-  同名话题（如 `/ns/odom`）不在守卫范围**，需启动配置审查。
+- `imu/data_raw` 发布加速度与角速度，姿态协方差首项为 `-1`，表示姿态不可用。当 `stop_flag` 非零时，节点将整组角速度标记为不可用。
+- `/diagnostics`、`/chassis/safety_status`、`/chassis/dock_status`、`/dock/target`、`/chassis/version` 发布底盘状态、回充和固件版本证据。
+- `/ultrasonic/front` 与兼容话题 `ultrasonic_front` 发布同一份前置超声数据。
+- `/battery_state` 与 `/battery_voltage` 来自真实底盘电压。`battery_empty_v` 默认 20.5 V，`battery_full_v` 默认 23.5 V，`battery_stale_s` 默认 2 秒。无效或过期读数停止发布，详见 [Gateway OTA 状态接口](../../../../Gateway/OTA_STATE.md)。
 
-### 可选候选 TF（`odom_tf_enable`，默认关闭）
+## 诊断参数
 
-- 须与 `odom_enable` 同时开启（否则启动报 RuntimeError——TF 由同一候选
-  积分位姿派生，没有候选就没有 TF）。
-- 开启后随影子话题同帧发布 `odom→base_link` 变换（`/tf`，20 Hz）：
-  **与 Odometry 消息同帧、同位姿、同 ROS 时间戳**——TF 直接取自已构造
-  消息的位姿字段，节点内没有第二套积分器。这是候选位姿的 TF，
-  **不是真实里程计 TF**（偏航绝对方向、速度标度未验收）。
-- **与建图 `use_identity_odom:=true` 互斥**：两者都往 `odom→base_link`
-  这条 TF 边上发布时，是两个发布者竞争同一条边（TF 树会出现该边的多个
-  父源，slam_toolbox 的运动模型在两者间摇摆）。启动时节点会统计
-  `/tf` + `/tf_static` 既有发布者数量并告警——这是**尽力而为的配置审查
-  提示**：无法判断对方发布哪条边，也无法消除之后加入的外部发布者，
-  不构成互斥保证；互斥必须靠启动配置保证。
-- 重连语义与消息一致：重连后首帧只重建积分基准（TF 位姿不变），
-  第二帧起积分。
-- 积分时间基准 = 主机单调接收时刻；消息戳用节点（ROS）时钟（与 IMU 同帧
-  取得）。首帧只建时间基准；重复/倒退时间、`dt > odom_max_interval_s`
-  断流间隙均不跨积分，且计入诊断。**串口重连**时额外做两件事：丢弃解析器
-  残余半帧（断开前后字节可能误拼成恰好通过 BCC 的假帧），并重置积分基准
-  ——重连后**首帧只重建基准、不产生位移**（重连→首帧之间没有速度样本，
-  不能按首帧速度补算），从第二帧起按常规间隔策略积分；断流前位姿保留。
-- 角速度来源是帧 offset 6-7 的**编码器差速解算 wz**，与 IMU 陀螺 Z
-  （offset 18-19，FlagStop≠0 被固件钳零）严格区分、不混用。
-- 断流/间隙诊断：`gap`、`nonpositive_dt`、重连重置均打 WARN 日志；
-  计数在 DEBUG 日志逐帧输出（accepted/gap/npdt/resets）。
-- **速度标度未标定**（轮径/轮距/编码器方向待真车标定），消息数值是固件
-  标度原样；手转轮方向复采只证明符号映射，不证明整车偏航绝对方向与标度。
+| 参数 | 节点默认值 | 用途 |
+| --- | --- | --- |
+| `frame_id` | `imu_link` | IMU 消息坐标系。 |
+| `accel_variance` / `gyro_variance` | `0.01` / `0.001` | IMU 协方差占位值。 |
+| `frame_gap_warn_s` | `0.25` | 状态帧间隔告警阈值（秒）。 |
+| `serial_starve_reopen_s` | `5.0` | 串口静默后重开设备的等待时间（秒），`0` 关闭。 |
+| `serial_idle_dtr` / `serial_idle_rts` | `-1` / `-1` | 空闲电平，`-1` 保留现有电平。 |
+| `ultrasonic_frame_id` / `ultrasonic_max_range_m` | `ultrasonic_front` / `4.5` | 超声坐标系和最大量程（米）。 |
+| `odom_topic` / `odom_frame_id` / `odom_child_frame_id` | `odom_candidate` / `odom` / `base_link` | 候选里程计的话题和坐标系。 |
+| `odom_max_interval_s` | `0.5` | 候选里程计可跨越的最大帧间隔（秒）。 |
+| `odom_unmeasured_variance` | `1e6` | 候选里程计填充未测量维度的大协方差。 |
 
-协方差说明：pose 的 x/y/yaw 与 twist 的 vx/vyaw 为**未标定占位值**；
-z/roll/pitch/vy/vz/vroll/vpitch 为未测量维度，默认填大方差
-（`odom_unmeasured_variance = 1e6`）表达"不可融合"。全部经参数可配置，
-任何取值都不是标定结果。下游（如 robot_localization）应只融合
-x/y/yaw/vx/vyaw 维度。
+## 候选里程计与时间
 
-## 标准构建与安装（ROS 2 Humble）
+启用 `odom_enable` 后，[`OdomCandidate`](c50c_uart3/odom_msg.py)对底盘 `vx`、`wz` 积分并发布 `odom_candidate`。候选发布器拒绝解析到全局 `/odom` 的配置，以便由 EKF 独立提供正式里程计。另有默认关闭的 `odom_tf_enable` 用于候选 TF 验证。启用前确认同一 `odom → base_link` 变换没有其他发布者。
+
+状态帧没有采样时间戳和序列号。ROS 消息使用节点接收时间，积分使用主机单调时钟。重连后丢弃残余半帧，首个完整帧重建时间基准，保留已积分的位姿。重复、倒退或超过 `odom_max_interval_s`（默认 0.5 秒）的时间步跳过积分。协方差默认是占位值，物理轴向、速度标度与协方差应在实车标定时确认。
+
+## 构建与验证
+
+在仓库根目录运行。
 
 ```bash
 source /opt/ros/humble/setup.bash
-cd <本仓库根>          # 即 c50c_odom/ 与 c50c_uart3/ 所在目录
-colcon build --packages-up-to c50c_uart3
+cd Master/ROS/ros2_ws
+colcon build --symlink-install
 source install/setup.bash
-# 此后无需 PYTHONPATH / 源码目录即可导入并构造消息：
-python3 -c "from c50c_uart3.odom_msg import OdomCandidate"
+colcon test --packages-select c50c_odom iir_lidar_geometry c50c_uart3 opi_robot
+colcon test-result --verbose
 ```
 
-注意：`c50c_uart3` 已声明对 `c50c_odom` 的 `exec_depend`，因此
-`colcon build --packages-select c50c_uart3` 在 `c50c_odom` 未构建时会报
-"Check that the following packages have been built"——用
-`--packages-up-to c50c_uart3`（或直接 `colcon build`）即可。
-
-## 已声明限制
-
-1. 帧内无采样时间戳：`header.stamp` 为主机接收时刻（节点时钟），20 Hz 发送
-   + 串口/调度延迟不补偿。
-2. 上电校准窗口（固件上电前 10 s 采集零偏，期间帧内为未扣零偏原始值）：
-   接收端无法判断 C50C 何时上电，节点不猜测窗口是否结束，照实转发。
-3. 帧无序列号、BCC 为弱校验（对偶数位翻转不敏感）：丢帧/重复帧不可精确
-   检测，仅有帧间隔超时告警。
-4. 协方差为占位参数，非标定值。
-5. 物理轴向、`FlagStop` 与急停/SOS/看门狗联锁的关系、DTR/RTS 对板子的影响均待现场
-   验证（见审计报告第 9 节）。
-6. 里程计影子输出：vx/wz 速度标度（轮径、轮距、电位器档位）、原地左转时
-   wz 的 REP-103 绝对方向均未验收；vy 恒 0 为固件结构零（非测量值，协方差
-   标记为不可融合）；帧内无采样时间戳，积分用主机接收时刻、消息戳用节点
-   时钟，串口/调度延迟不补偿；全部经默认关闭的开关与影子话题隔离，接入
-   正式 /odom 前的清单见 `task-results/c50c-odom-packaging.md`。
-
-## 测试
+固件与 Python 的逐字节互操作由仓库根目录的 CTest 主机测试运行。该测试通过构建的 `proto_bridge_cli` 调用真实固件编解码器。
 
 ```bash
-# 离线测试（不需要 ROS；在仓库根目录运行）：
-python3 -m pytest c50c_odom/test/ \
-                  c50c_uart3/test/test_frame_parser.py \
-                  c50c_uart3/test/test_conversions.py \
-                  c50c_uart3/test/test_decoder_matches_reference.py -v
-
-# ROS 2 Humble 上（额外运行节点集成测试与消息构造测试）：
-python3 -m pytest c50c_odom/test/ c50c_uart3/test/ -v \
-  -p no:launch_testing -p no:launch_ros -p no:launch_pytest
+cmake --preset host-test
+cmake --build --preset host-test
+ctest --preset host-test --output-on-failure
 ```

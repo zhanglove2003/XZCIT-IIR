@@ -7,6 +7,8 @@ import sys
 import types
 from unittest.mock import patch
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'deploy'
@@ -78,6 +80,68 @@ def test_camera_launcher_forwards_device_and_dimensions(tmp_path):
                                          'video_device:=auto', 'width:=1280', 'height:=720']
 
 
+@pytest.mark.parametrize('failed_setup', [None, 'underlay', 'overlay'])
+def test_camera_launcher_loads_ros_in_order_and_propagates_failure(tmp_path, failed_setup):
+    underlay = tmp_path / 'ros underlay.bash'
+    overlay = tmp_path / 'robot overlay.bash'
+    underlay.write_text(
+        '[[ $- != *u* && $1 == probe ]] || return 41\n'
+        'printf "underlay\\n"\n'
+        '[[ $TEST_FAILED_SETUP != underlay ]] || return 42\n'
+        'export TEST_ROS_SETUP=underlay\n', encoding='utf-8', newline='\n',
+    )
+    overlay.write_text(
+        '[[ $- != *u* && $1 == probe && $TEST_ROS_SETUP == underlay ]] || return 41\n'
+        'printf "overlay\\n"\n'
+        '[[ $TEST_FAILED_SETUP != overlay ]] || return 42\n'
+        'export TEST_ROS_SETUP=underlay+overlay SHELLOPTS\n', encoding='utf-8', newline='\n',
+    )
+    ros2 = tmp_path / 'ros2'
+    ros2.write_text(
+        '#!/bin/bash\n[[ $- == *u* ]] || exit 43\nprintf "ros2: %s\\n" "$TEST_ROS_SETUP"\n',
+        newline='\n',
+    )
+    ros2.chmod(0o755)
+    env = os.environ | {
+        'IIR_ROS_SETUP': underlay.as_posix(),
+        'IIR_ROS_WS_SETUP': overlay.as_posix(),
+        'TEST_FAILED_SETUP': failed_setup or '',
+        'TEST_COMMANDS': tmp_path.as_posix(),
+    }
+    result = subprocess.run(
+        ['bash', '-c', 'export PATH="$(cd "$TEST_COMMANDS" && pwd):$PATH"; exec bash "$@"',
+         'bash', str(DEPLOY / 'run-camera.sh'), 'probe'],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == (42 if failed_setup else 0), result.stderr
+    expected = ['underlay']
+    if failed_setup != 'underlay':
+        expected.append('overlay')
+    if not failed_setup:
+        expected.append('ros2: underlay+overlay')
+    assert result.stdout.splitlines() == expected
+
+
+def test_camera_bridge_launcher_preserves_ros_and_shared_imports(tmp_path):
+    setup = tmp_path / 'setup'
+    setup.write_text('export PYTHONPATH=ros-overlay\n', encoding='utf-8')
+    interpreter = tmp_path / 'interpreter'
+    interpreter.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\n" "$1" "${PYTHONPATH##*:}"\n'
+        'test "${PYTHONPATH%:*}" -ef "$IIR_DEPLOY_DIR/../Master"\n',
+        encoding='utf-8',
+    )
+    interpreter.chmod(0o755)
+    env = os.environ | {'IIR_DEPLOY_DIR': DEPLOY.as_posix(), 'IIR_PYTHON': interpreter.as_posix(),
+                        'IIR_ROS_SETUP': setup.as_posix(), 'IIR_ROS_WS_SETUP': setup.as_posix()}
+    result = subprocess.run(['bash', str(DEPLOY / 'run-camera-bridge.sh')], env=env,
+                            capture_output=True, text=True, check=True)
+    script, overlay = result.stdout.splitlines()
+    assert Path(script) == DEPLOY / 'camera_rtsp_bridge.py'
+    assert overlay == 'ros-overlay'
+
+
 def test_camera_service_starts_with_target_without_navigation_dependency():
     unit = (DEPLOY / 'systemd/iir-camera.service').read_text()
     target = (DEPLOY / 'systemd/iir.target').read_text()
@@ -87,9 +151,3 @@ def test_camera_service_starts_with_target_without_navigation_dependency():
     assert 'PartOf=iir.target' in unit
     assert 'iir-nav.service' not in unit
     assert 'iir-camera.service' in wants.removeprefix('Wants=').split()
-
-
-def test_mapping_launch_does_not_pass_camera_device():
-    mapping = (DEPLOY / 'run-mapping.sh').read_text()
-    assert 'robot.launch.py' in mapping
-    assert 'video_device:=' not in mapping

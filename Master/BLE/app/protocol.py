@@ -17,6 +17,8 @@ CHAR_WIFI_CONFIG_UUID = '5f0c0004-9d2a-4e6b-8c3f-0a1b2c3d4e5f'
 CHAR_PROV_RESULT_UUID = '5f0c0005-9d2a-4e6b-8c3f-0a1b2c3d4e5f'
 
 BLE_PROTO_VER = 1
+DEFAULT_MAX_PAYLOAD = 2048
+DEFAULT_NAME_PREFIX = 'XZCIT-IIR-'
 
 # Fragment header bytes: MORE means another fragment follows, LAST terminates.
 # 分片首字节：MORE 表示后续还有，LAST 表示末片。
@@ -57,7 +59,7 @@ class ChunkAssembler:
     ``feed`` 在收到 LAST 前返回 ``None``，收到 LAST 后返回完整载荷并清空缓冲。
     """
 
-    def __init__(self, max_payload: int = 2048):
+    def __init__(self, max_payload: int = DEFAULT_MAX_PAYLOAD):
         self._max_payload = max(1, int(max_payload))
         self._buffer = bytearray()
 
@@ -151,7 +153,7 @@ def sort_scan(entries: list[dict], limit: int = 15) -> list[dict]:
     return ordered[:max(0, int(limit))]
 
 
-def advertise_name(hostname: str, header: str = 'XZCIT-IIR-', max_bytes: int = 24) -> str:
+def advertise_name(hostname: str, header: str = DEFAULT_NAME_PREFIX, max_bytes: int = 24) -> str:
     """Build a UTF-8 safe advertising name no longer than ``max_bytes``.
     构建不超过 ``max_bytes`` 的 UTF-8 安全广播名。
     """
