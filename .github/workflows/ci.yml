@@ -18,14 +18,17 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # 0a) Detect changed paths so docs-only edits skip heavy build/test jobs.
-  # 0a）按变更路径分流，纯文档改动跳过重型构建测试，未知改动默认全量执行。
+  # 0a) Detect changed paths so docs-only edits skip heavy build/test jobs,
+  #     and defer heavy push jobs when an open PR to feat/** already runs them.
+  # 0a）按变更路径分流；当 dev/** 已存在合入 feat/** 的开放 PR 时，push 事件跳过
+  #     重型构建测试（由 pull_request 流水线统一执行），消除 PR 期间双倍重跑。
   changes:
     name: changes
     runs-on: ubuntu-24.04
@@ -45,12 +48,19 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
+          import json
           import os
           import subprocess
+          import urllib.parse
+          import urllib.request
 
           def git_diff(rev_range):
               res = subprocess.run(
@@ -61,7 +71,59 @@ jobs:
                   return None
               return [line.strip() for line in res.stdout.splitlines() if line.strip()]
 
+          def has_open_feat_pr():
+              token = os.environ.get("GH_TOKEN", "")
+              repo = os.environ.get("REPO", "")
+              owner = os.environ.get("REPO_OWNER", "")
+              ref_name = os.environ.get("REF_NAME", "")
+              if not (token and repo and owner and ref_name):
+                  return False
+              query = urllib.parse.urlencode({
+                  "state": "open",
+                  "head": f"{owner}:{ref_name}",
+              })
+              url = f"https://api.github.com/repos/{repo}/pulls?{query}"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      prs = json.loads(resp.read().decode("utf-8"))
+              except Exception as exc:
+                  print(f"open PR check skipped ({exc}); running normal push filter")
+                  return False
+              for pr in prs:
+                  base = pr.get("base", {}).get("ref", "")
+                  if base == "feat" or base.startswith("feat/"):
+                      print(
+                          f"Open PR #{pr.get('number')} ({ref_name} -> {base}) exists; "
+                          "deferring heavy jobs to pull_request run."
+                      )
+                      return True
+              return False
+
           event = os.environ["EVENT_NAME"]
+          if event == "push" and has_open_feat_pr():
+              flags = {
+                  "firmware": False,
+                  "ros2": False,
+                  "gateway_deploy": False,
+                  "web_next": False,
+                  "caddy": False,
+                  "android": False,
+              }
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  for key, val in flags.items():
+                      val_str = "true" if val else "false"
+                      print(f"  {key}={val_str}")
+                      out.write(f"{key}={val_str}\n")
+              raise SystemExit(0)
+
           files = None
           if event == "workflow_dispatch":
               files = None
@@ -287,6 +349,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: |
+            Master/Gateway/requirements.txt
+            Master/OTA/requirements.txt
+            deploy/fleet_mcp/requirements.txt
       - name: Install Gateway, OTA and deployment test dependencies
         # Starlette 1.10 TestClient uses httpx2; installing httpx alone emits a
         # deprecation warning during test collection.
@@ -430,10 +497,28 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Resolve Android SDK root
+        id: android-sdk
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk_root=$sdk_root" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Android SDK 35 components
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.android-sdk.outputs.sdk_root }}/platforms/android-35
+            ${{ steps.android-sdk.outputs.sdk_root }}/build-tools/35.0.0
+          key: android-sdk-35-build-tools-35.0.0-${{ runner.os }}
+
       - name: Ensure Android SDK 35 is installed
         run: |
           set -euo pipefail
-          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          sdk_root="${{ steps.android-sdk.outputs.sdk_root }}"
+          if [ -d "$sdk_root/platforms/android-35" ] && [ -d "$sdk_root/build-tools/35.0.0" ]; then
+            echo "Android SDK 35 and build-tools 35.0.0 restored from cache."
+            exit 0
+          fi
           sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$sdkmanager_bin" ]; then
             sdkmanager_bin="$(command -v sdkmanager)"
