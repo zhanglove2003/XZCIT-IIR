@@ -12,6 +12,8 @@ from iir_common.robot_preferences import DEFAULT_PREFS_PATH
 
 from .protocol import DEFAULT_MAX_PAYLOAD, DEFAULT_NAME_PREFIX
 
+DEFAULT_ADAPTER = 'hci0'
+
 
 def _max_payload_from_env() -> int:
     try:
@@ -27,7 +29,7 @@ class Settings:
     由 ``IIR_BLE_*`` 环境变量解析的 BLE 守护进程配置。
     """
 
-    adapter: str = 'hci0'
+    adapter: str = DEFAULT_ADAPTER
     max_payload: int = DEFAULT_MAX_PAYLOAD
     name_prefix: str = DEFAULT_NAME_PREFIX
     fw_version: str = ''
@@ -39,7 +41,7 @@ class Settings:
         从环境变量构建配置。
         """
         return cls(
-            adapter=os.environ.get('IIR_BLE_ADAPTER', 'hci0').strip() or 'hci0',
+            adapter=os.environ.get('IIR_BLE_ADAPTER', DEFAULT_ADAPTER).strip() or DEFAULT_ADAPTER,
             max_payload=_max_payload_from_env(),
             name_prefix=os.environ.get('IIR_BLE_NAME_PREFIX', DEFAULT_NAME_PREFIX),
             fw_version=os.environ.get('IIR_BLE_FW_VERSION', '').strip(),

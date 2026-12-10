@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from BLE.app import gatt
-from BLE.app.settings import Settings
+from BLE.app.settings import DEFAULT_ADAPTER, Settings
 from BLE.app.state import Provisioner
 
 _VALID = {'ssid': 'IIR-AP', 'password': 'S3cretPass!'}
@@ -234,11 +234,20 @@ def test_settings_defaults(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
     settings = Settings.from_env()
-    assert settings.adapter == 'hci0'
+    assert Settings().adapter == 'hci0'
+    assert settings.adapter == Settings().adapter
     assert settings.max_payload == 2048
     assert settings.name_prefix == 'XZCIT-IIR-'
     assert settings.fw_version == ''
     assert settings.prefs_path == Path('/opt/iir/shared/state/robot_prefs.json')
+
+
+def test_settings_adapter_blank_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv('IIR_BLE_ADAPTER', '   ')
+
+    settings = Settings.from_env()
+
+    assert settings.adapter == DEFAULT_ADAPTER
 
 
 def test_settings_env_overrides(monkeypatch):
