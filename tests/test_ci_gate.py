@@ -13,6 +13,16 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/ci.yml'
 
+CONDITIONAL_FLAGS = {
+    'firmware-build': 'firmware',
+    'firmware-host-test': 'firmware',
+    'ros2-build-and-test': 'ros2',
+    'gateway-and-deploy-test': 'gateway_deploy',
+    'web-next-test': 'web_next',
+    'caddy-validate': 'caddy',
+    'android-build-and-test': 'android',
+}
+
 
 def gate_step():
     workflow_jobs = yaml.safe_load(WORKFLOW.read_text(encoding='utf-8'))['jobs']
@@ -21,8 +31,12 @@ def gate_step():
     step = next(step for step in gate['steps'] if step['name'] == 'Aggregate required job results')
     assert gate['if'] == 'always()'
     assert step['env'] == {'REQUIRED_JOBS': '${{ toJSON(needs) }}'}
+    assert 'if' not in workflow_jobs['changes']
+    assert 'if' not in workflow_jobs['encoding-check']
     assert workflow_jobs['branch-policy']['if'] == "github.event_name == 'pull_request'"
-    assert all('if' not in workflow_jobs[job] for job in gate['needs'] if job != 'branch-policy')
+    for job, flag in CONDITIONAL_FLAGS.items():
+        assert workflow_jobs[job]['needs'] == ['changes']
+        assert workflow_jobs[job]['if'] == f"needs.changes.outputs.{flag} == 'true'"
     return gate['needs'], step['run']
 
 
@@ -36,6 +50,18 @@ def run_gate(source, jobs, event):
     )
 
 
+def default_jobs(event, flag_overrides=None):
+    needs, _ = gate_step()
+    flags = {flag: 'true' for flag in set(CONDITIONAL_FLAGS.values())}
+    if flag_overrides:
+        flags.update(flag_overrides)
+    jobs = {name: {'result': 'success', 'outputs': {}} for name in needs}
+    jobs['changes']['outputs'] = flags
+    if event != 'pull_request':
+        jobs['branch-policy']['result'] = 'skipped'
+    return jobs
+
+
 @pytest.mark.parametrize('event,job,result,expected', [
     ('pull_request', 'branch-policy', 'success', 0),
     ('push', 'branch-policy', 'skipped', 0),
@@ -47,18 +73,40 @@ def run_gate(source, jobs, event):
     ('push', 'web-next-test', 'failure', 1),
     ('push', 'web-next-test', 'cancelled', 1),
     ('push', 'web-next-test', 'unknown', 1),
+    ('pull_request', 'changes', 'failure', 1),
+    ('pull_request', 'encoding-check', 'skipped', 1),
 ])
 def test_gate_checks_required_results_for_the_event(event, job, result, expected):
-    needs, source = gate_step()
-    jobs = {name: {'result': 'success', 'outputs': {}} for name in needs}
-    if event != 'pull_request':
-        jobs['branch-policy']['result'] = 'skipped'
-    jobs[job] = {'result': result, 'outputs': {'text': 'not printed'}}
+    _, source = gate_step()
+    jobs = default_jobs(event)
+    outputs = dict(jobs[job]['outputs'])
+    outputs['text'] = 'not printed'
+    jobs[job] = {'result': result, 'outputs': outputs}
     actual = run_gate(source, jobs, event)
     assert actual.returncode == expected, actual.stderr
     assert all(f'[{name}]' in actual.stdout for name in jobs)
     assert 'not printed' not in actual.stdout
     assert f"ci-gate: {'FAILED' if expected else 'PASSED'}" in actual.stdout
+
+
+def test_gate_allows_path_filtered_skips_when_changes_flag_is_false():
+    _, source = gate_step()
+    jobs = default_jobs('pull_request', {flag: 'false' for flag in set(CONDITIONAL_FLAGS.values())})
+    for job in CONDITIONAL_FLAGS:
+        jobs[job]['result'] = 'skipped'
+    actual = run_gate(source, jobs, 'pull_request')
+    assert actual.returncode == 0, actual.stderr
+    assert 'ci-gate: PASSED' in actual.stdout
+
+
+def test_gate_rejects_filtered_skip_when_changes_job_failed():
+    _, source = gate_step()
+    jobs = default_jobs('pull_request', {'web_next': 'false'})
+    jobs['changes']['result'] = 'failure'
+    jobs['web-next-test']['result'] = 'skipped'
+    actual = run_gate(source, jobs, 'pull_request')
+    assert actual.returncode == 1
+    assert 'ci-gate: FAILED' in actual.stdout
 
 
 def test_gate_fails_when_no_job_results_are_available():

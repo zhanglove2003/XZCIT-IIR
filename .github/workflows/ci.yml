@@ -1,10 +1,10 @@
 name: XZCIT-IIR CI
 
 # Branch governance aligned with XZCIT-IIR (dev/** -> feat/** via PR + ci-gate;
-# main is docs-only and never triggers this workflow), running the full modern
-# build/test suite from dev-xzcit-iir.
+# main is docs-only and never triggers this workflow), with path-based routing
+# so docs-only edits finish in ~30s while code changes run all affected suites.
 # 对齐 XZCIT-IIR 分支治理（dev/** 推送即跑；feat/** 仅接受来自 dev/** 的 PR
-# 并以 ci-gate 为唯一必需检查；main 纯文档分支不触发），执行新版全套检查。
+# 并以 ci-gate 为唯一必需检查；main 纯文档分支不触发），按变更路径精准分流。
 on:
   push:
     branches:
@@ -24,8 +24,114 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 0) Branch policy: feat/** only accepts PRs from dev / dev/**.
-  # 0）分支策略：feat 系仅允许从 dev 系通过 PR 合入。
+  # 0a) Detect changed paths so docs-only edits skip heavy build/test jobs.
+  # 0a）按变更路径分流，纯文档改动跳过重型构建测试，未知改动默认全量执行。
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      firmware: ${{ steps.filter.outputs.firmware }}
+      ros2: ${{ steps.filter.outputs.ros2 }}
+      gateway_deploy: ${{ steps.filter.outputs.gateway_deploy }}
+      web_next: ${{ steps.filter.outputs.web_next }}
+      caddy: ${{ steps.filter.outputs.caddy }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          def git_diff(rev_range):
+              res = subprocess.run(
+                  ["git", "diff", "--name-only", rev_range],
+                  capture_output=True, text=True, check=False,
+              )
+              if res.returncode != 0:
+                  return None
+              return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+          event = os.environ["EVENT_NAME"]
+          files = None
+          if event == "workflow_dispatch":
+              files = None
+          elif event == "pull_request":
+              base_ref = os.environ.get("BASE_REF", "")
+              if base_ref:
+                  files = git_diff(f"origin/{base_ref}...HEAD")
+          elif event == "push":
+              before = os.environ.get("BEFORE_SHA", "")
+              head = os.environ.get("HEAD_SHA", "HEAD")
+              if before and set(before) != {"0"}:
+                  files = git_diff(f"{before}..{head}")
+
+          full_ci = files is None or len(files) == 0
+          if not full_ci:
+              full_ci = any(
+                  f == ".github/workflows/ci.yml" or f.startswith(".github/scripts/")
+                  for f in files
+              )
+
+          def matches(prefixes=(), exact=()):
+              if full_ci:
+                  return True
+              return any(
+                  f in exact or any(f.startswith(p) for p in prefixes)
+                  for f in files
+              )
+
+          flags = {
+              "firmware": matches(
+                  prefixes=(
+                      "App/", "Core/", "Drivers/", "Middlewares/", "cmake/",
+                      "tests/firmware_unit/", "Master/ROS/ros2_ws/src/c50c_uart3/",
+                  ),
+                  exact=(
+                      "CMakeLists.txt", "CMakePresets.json",
+                      "STM32F407xx_FLASH.ld", "startup_stm32f407xx.s", "C50C_HAL.ioc",
+                  ),
+              ),
+              "ros2": matches(
+                  prefixes=(
+                      "Master/ROS/", "Master/Web-Next/deploy/", "Master/iir_common/",
+                  ),
+                  exact=("tests/test_ros2_test_reports.py",),
+              ),
+              "gateway_deploy": matches(
+                  prefixes=(
+                      "Master/Gateway/", "Master/OTA/", "Master/BLE/",
+                      "Master/iir_common/", "Master/ROS/ros2_ws/src/c50c_uart3/",
+                      "Master/ROS/nav2/", "deploy/", "scripts/",
+                  ),
+                  exact=("pytest.ini",),
+              ),
+              "web_next": matches(prefixes=("Master/Web-Next/",)),
+              "caddy": matches(
+                  exact=("deploy/Caddyfile", "deploy/test/test_caddy_dual.py", "deploy/HTTPS.md"),
+              ),
+              "android": matches(prefixes=("Master/Android/",)),
+          }
+
+          print(f"event={event} full_ci={full_ci} changed_count={0 if files is None else len(files)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, val in flags.items():
+                  val_str = "true" if val else "false"
+                  print(f"  {key}={val_str}")
+                  out.write(f"{key}={val_str}\n")
+          PY
+
+  # 0b) Branch policy: feat/** only accepts PRs from dev / dev/**.
+  # 0b）分支策略：feat 系仅允许从 dev 系通过 PR 合入。
   branch-policy:
     name: branch-policy
     runs-on: ubuntu-24.04
@@ -47,8 +153,8 @@ jobs:
           fi
           echo "branch-policy passed: $HEAD_REF -> $BASE_REF"
 
-  # 1) UTF-8 / LF / Python syntax gate.
-  # 1）UTF-8 / LF / Python 语法门禁。
+  # 1) UTF-8 / LF / Python syntax / architecture gate (always runs).
+  # 1）UTF-8 / LF / Python 语法与架构门禁（每次必跑）。
   encoding-check:
     name: encoding-check
     runs-on: ubuntu-24.04
@@ -76,6 +182,8 @@ jobs:
   # 2）STM32 交叉编译与体积报告。
   firmware-build:
     name: firmware-build
+    needs: [changes]
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +208,8 @@ jobs:
   # 3）纯 C 固件模块宿主机 CTest 测试。
   firmware-host-test:
     name: firmware-host-test
+    needs: [changes]
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -117,6 +227,8 @@ jobs:
   # 4）ROS 2 全工作空间构建、测试与报告验证。
   ros2-build-and-test:
     name: ros2-build-and-test
+    needs: [changes]
+    if: needs.changes.outputs.ros2 == 'true'
     runs-on: ubuntu-24.04
     container:
       image: ros:humble-ros-base
@@ -167,6 +279,8 @@ jobs:
   # 5）Gateway 与部署单元/集成测试。
   gateway-and-deploy-test:
     name: gateway-and-deploy-test
+    needs: [changes]
+    if: needs.changes.outputs.gateway_deploy == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -210,6 +324,8 @@ jobs:
   # 6）Web-Next Rust 后端与浏览器侧 JS 测试。
   web-next-test:
     name: web-next-test
+    needs: [changes]
+    if: needs.changes.outputs.web_next == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -262,6 +378,8 @@ jobs:
   # 7）Caddy 配置校验。
   caddy-validate:
     name: caddy-validate
+    needs: [changes]
+    if: needs.changes.outputs.caddy == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -288,12 +406,12 @@ jobs:
           docker rm "$container"
           CADDY_BIN="$RUNNER_TEMP/caddy" python3 deploy/test/test_caddy_dual.py
 
-  # 8) Aggregated gate required by XZCIT-IIR feat/** branch ruleset.
-  # 8）汇总门禁：对应 XZCIT-IIR feat/** 分支保护唯一必需检查 ci-gate。
-  # 7) Android client: pure-JVM unit tests plus a debug APK build.
-  # 7）Android 客户端：纯 JVM 单测与 debug APK 构建。
+  # 8) Android client: pure-JVM unit tests plus a debug APK build.
+  # 8）Android 客户端：纯 JVM 单测与 debug APK 构建。
   android-build-and-test:
     name: android-build-and-test
+    needs: [changes]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -326,10 +444,13 @@ jobs:
       - name: Run JVM unit tests and assemble debug APK
         run: gradle testDebugUnitTest assembleDebug
 
+  # 9) Aggregated gate required by XZCIT-IIR feat/** branch ruleset.
+  # 9）汇总门禁：对应 XZCIT-IIR feat/** 分支保护唯一必需检查 ci-gate。
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-24.04
     needs:
+      - changes
       - branch-policy
       - encoding-check
       - firmware-build
@@ -354,11 +475,32 @@ jobs:
               raise SystemExit("ci-gate: no required job results")
 
           event = os.environ["GITHUB_EVENT_NAME"]
+          changes_outcome = jobs.get("changes", {})
+          changes_ok = changes_outcome.get("result") == "success"
+          change_flags = changes_outcome.get("outputs", {}) if changes_ok else {}
+
+          conditional_flag = {
+              "firmware-build": "firmware",
+              "firmware-host-test": "firmware",
+              "ros2-build-and-test": "ros2",
+              "gateway-and-deploy-test": "gateway_deploy",
+              "web-next-test": "web_next",
+              "caddy-validate": "caddy",
+              "android-build-and-test": "android",
+          }
+
           failed = False
           for job, outcome in jobs.items():
               result = outcome["result"]
+              flag_name = conditional_flag.get(job)
               expected_skip = (
-                  job == "branch-policy" and event != "pull_request" and result == "skipped"
+                  (job == "branch-policy" and event != "pull_request" and result == "skipped")
+                  or (
+                      flag_name is not None
+                      and changes_ok
+                      and change_flags.get(flag_name) == "false"
+                      and result == "skipped"
+                  )
               )
               if result == "success" or expected_skip:
                   print(f"Job [{job}]: {result} (ok)")
