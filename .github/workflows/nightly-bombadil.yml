@@ -1,0 +1,96 @@
+name: Nightly Bombadil Web UI Exploration
+
+# GitHub Actions only fires `on: schedule` from the default branch (`main`).
+# This thin scheduler keeps `main` free of application code and checks out
+# `feat/differential` daily at 08:00 Beijing Time (UTC 00:00) to run Bombadil
+# against Master/Web-Next in built-in `--fake` mode.
+# GitHub Actions 仅从默认分支（main）触发定时 schedule；本薄工作流保持 main
+# 零业务代码，每天北京时间 08:00（UTC 00:00）拉取 feat/differential 最新代码，
+# 针对 Master/Web-Next 的 --fake 模拟模式运行 Bombadil 自治 UI 探索。
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Branch or ref to test (default: feat/differential)'
+        required: false
+        default: 'feat/differential'
+      time_limit:
+        description: 'Bombadil exploration duration (e.g. 1m, 2m, 5m)'
+        required: false
+        default: '2m'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.target_ref || 'feat/differential' }}
+  cancel-in-progress: true
+
+jobs:
+  bombadil-web-next:
+    name: bombadil-web-next
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_ref || 'feat/differential' }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Master/Web-Next
+
+      - name: Build Web-Next binary
+        working-directory: Master/Web-Next
+        run: cargo build --locked --bin web_next
+
+      - name: Start Web-Next in --fake mode
+        working-directory: Master/Web-Next
+        run: |
+          set -euo pipefail
+          nohup ./target/debug/web_next --fake --port 8088 \
+            > "$RUNNER_TEMP/web-next-fake.log" 2>&1 < /dev/null &
+          echo "WEB_NEXT_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8088/ >/dev/null 2>&1; then
+              echo "Web-Next fake server is ready on http://127.0.0.1:8088"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Web-Next fake server failed to start within 30s"
+          cat "$RUNNER_TEMP/web-next-fake.log"
+          exit 1
+
+      - name: Run Bombadil property-based UI exploration
+        uses: antithesishq/bombadil-action@v3
+        with:
+          driver: browser
+          version: '0.8.1'
+          origin: http://127.0.0.1:8088
+          time-limit: ${{ inputs.time_limit || '2m' }}
+          output-path: bombadil-trace.bin
+          output-path-overwrite: 'true'
+          exit-on-violation: 'false'
+
+      - name: Stop Web-Next fake server
+        if: always()
+        run: |
+          if [ -n "${WEB_NEXT_PID:-}" ]; then
+            kill "$WEB_NEXT_PID" 2>/dev/null || true
+          fi
+
+      - name: Upload Bombadil trace and server log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bombadil-web-next-trace-${{ github.run_id }}
+          path: |
+            bombadil-trace.bin
+            ${{ runner.temp }}/web-next-fake.log
+          if-no-files-found: ignore
+          retention-days: 14
