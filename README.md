@@ -1,109 +1,77 @@
 # XZCIT-IIR · 智能巡检机器人
-四轮移动机器人平台。主控 STM32F407VET6，HAL + FreeRTOS，
-> 仓库代号 `IIR` = Intelligent Inspection Robot。
-## 一、项目定位
 
-面向室内轻载巡检场景的四轮移动底盘。整车自持：本地 OLED 完成菜单、驾驶、自检、标定，不依赖上位机即可运行。
+面向室内轻载巡检场景的移动机器人平台（`IIR` = **Intelligent Inspection Robot**）。以 **STM32F407VET6（FreeRTOS）** 作为实时安全底盘主控，结合 **OrangePi 5 Pro + ROS 2 Humble** 构筑自主导航、RKNN NPU 视觉巡检、Rust/Python 上位机服务、原生 Android 伴生应用、BLE 现场配网与独立 OTA 升级的完整整机系统。
 
-设计约束：
+## 一、系统亮点
 
-- **本地优先**：断网、无 PC 也能完成开机自检与驾驶。
-- **单一电机出口**：所有电机写入收敛到一个函数，便于审计与急停。
-- **可实测**：每个功能都要在实车上验证，不靠仿真打勾。
+- **双故障域安全底盘**：STM32F407 侧独立运行 FreeRTOS 与 `safety_manager`（SOS / 急停 ESTOP / 欠压锁存），所有电机输出收敛至单一安全出口；上位机负责运动仲裁、自主导航与避障，两者隔离互不替代。
+- **ROS 2 Humble 感知与导航栈**：集成差速里程计、激光雷达几何、Nav2/EKF 自主导航、RKNN NPU 缺陷检测推理与离线语音交互。
+- **统一控制台与低延迟媒体**：Caddy 统一提供 HTTPS（`:8443`）/ HTTP（`:8080`）入口；Rust Axum（`Web-Next`）承载管理控制台，FastAPI（`Gateway`）承载巡检抓拍与归档，MediaMTX 提供 RTSP/WebRTC 视频流。
+- **现场首次配网与独立 OTA**：原生 Android 伴生应用（Kotlin + Jetpack Compose）支持 BLE GATT 分片配网与手机中转 OTA；独立 OTA Agent 支持安全门控、STM32 ISP 刷写与原子回滚。
+- **双车型分支并行**：同一套硬件抽象分别支持四轮差速整机与麦克纳姆轮底盘，分支独立维护、互不干扰。
 
-## 二、立项信息
+## 二、全景代码图谱
 
-| 项目 | 内容 |
-|---|---|
-| 项目代号 | XZCIT-IIR |
-| 前身 | XZCIT-MFSC（麦轮固件） |
-| 主控 | STM32F407VET6，LQFP100，168 MHz |
-| 板卡 | C50C-V1.0 |
-| 固件基线 | 始于 2026-10-29 的 CubeMX HAL 骨架 |
-| 首个实车验收 | 2026-11-01，麦轮底盘完整固件 |
+![XZCIT-IIR 全景代码图谱](docs/architecture.svg)
 
-## 三、底盘形态
+> 交互缩放与导出 PNG / PDF：[docs/architecture.html](docs/architecture.html) · 底盘固件分层说明：[docs/architecture.md](docs/architecture.md)
 
-同一套硬件抽象支持两种底盘。二者代码独立，互不引用。
+## 三、底盘形态与分支导航
 
-| 底盘 | 分支 | 目录 | 运动方式 |
+`main` 分支作为仓库门面，仅保留项目总览、全景图谱、硬件引脚表与许可协议，不含业务源码与构建文件。各车型完整源码与操作教程请切换至对应分支：
+
+| 底盘形态 | 正式分支 | 开发分支 | 技术栈与定位 |
 |---|---|---|---|
-| 麦克纳姆轮 | `feat/mecanum` | 根目录 `Core/` | 全向平移 + 原地旋转 |
-| 四轮差速 | `feat/differential`| 前后 + 差速转向 |
+| **四轮差速巡检整机** | [`feat/differential`](https://github.com/zhanglove2003/XZCIT-IIR/tree/feat/differential) | [`dev/differential`](https://github.com/zhanglove2003/XZCIT-IIR/tree/dev/differential) | STM32F407（CMake + 宿主单测）+ OrangePi 5 Pro（ROS 2 Humble · RKNN · Web-Next · Gateway · OTA · BLE）+ Android |
+| **麦克纳姆轮底盘** | [`feat/mecanum`](https://github.com/zhanglove2003/XZCIT-IIR/tree/feat/mecanum) | [`dev/mecanum`](https://github.com/zhanglove2003/XZCIT-IIR/tree/dev/mecanum) | STM32F407 全向平移 + 原地旋转独立固件（Makefile + HAL/FreeRTOS） |
 
-麦轮与差速的轮序、编码器映射、PWM 通道不同。切换底盘必须整分支切换，不可混用配置。
+> 麦轮与差速的轮序、编码器映射与驱动配置不同，切换车型请直接切换分支，不要混用配置。
 
 ## 四、硬件摘要
 
-只列全局信息。完整引脚表见 [knowledge/pinmap.md](knowledge/pinmap.md)。
+完整引脚定义与禁用清单见 [knowledge/pinmap.md](knowledge/pinmap.md)。
 
 | 项目 | 配置 |
 |---|---|
-| HSE | 8 MHz 晶振 |
-| PLL | M8 / N336 / P2 / Q7（Q=7 供 USB 48 MHz） |
-| SYSCLK | 168 MHz，Flash 5 WS |
-| 定时器 | TIM8 四路 PWM 1 kHz；TIM2–TIM5 编码器模式 TI12 |
-| 通信 | USART1 上位机ROS通讯、USART3 调试和烧录、UART4 蓝牙 9600 |
-| 外设 | I2C1（IMU）、ADC1_IN8（电池）、USB_OTG_FS Host HID |
-| 人机 | OLED SSD1306 128×64 软 SPI、PS2 手柄、蜂鸣器 |
-| 时基 | HAL 用 TIM6，FreeRTOS 用 SysTick |
+| 实时主控 | STM32F407VET6（LQFP100，168 MHz，HSE 8 MHz，板卡 C50C-V1.0） |
+| 定时器与驱动 | TIM8 四路 PWM 1 kHz（PWM + INA/INB 驱动板）；TIM2–TIM5 编码器模式 TI12 |
+| 通信与外设 | UART 串口协议帧（上位机通信与 ISP 烧录）、I2C1（IMU）、ADC1_IN8（电池电压）、超声波 |
+| 上位机算力板 | OrangePi 5 Pro（ARM64 Linux · RKNN NPU · ROS 2 Humble · BlueZ BLE · MediaMTX） |
+| 时基分配 | HAL 使用 TIM6，FreeRTOS 使用 SysTick |
 
-## 五、仓库结构
+## 五、快速获取与构建
 
-```
-XZCIT-IIR/
-├── README.md                    本文件：项目介绍与立项
-├── LICENSE                      MIT 许可
-├── THIRD_PARTY_NOTICES.md       第三方组件许可
-├── .github/
-│   ├── workflows/ci.yml         CI 流水线
-│   └── pull_request_template.md PR 模板
-├── docs/
-│   ├── architecture.md          固件分层与任务模型
-│   ├── workflow.md              分支模型与 CI 触发规则
-│   └── roadmap.md               里程碑与待办
-└── knowledge/
-    └── pinmap.md                引脚配置表（唯一硬件对照）
-```
-
-**main 只放文档与硬件定义，不含源码、CubeMX 工程与构建文件。** 固件源码在各车型正式分支上。
-
-## 六、构建
-
-main 不含构建文件。要编译固件，切到对应车型的正式分支：
+### 1. 四轮差速整机（`feat/differential`）
 
 ```bash
-git switch feat/mecanum
+git clone -b feat/differential https://github.com/zhanglove2003/XZCIT-IIR.git
+cd XZCIT-IIR
+
+# 运行 STM32 纯 C 逻辑宿主机单测（无需开发板）
+cmake --preset host-test && cmake --build --preset host-test && ctest --preset host-test
+
+# 交叉编译 STM32 实车固件（需要 arm-none-eabi-gcc + Ninja）
+cmake --preset stm32-diff-release && cmake --build --preset stm32-diff-release
+```
+
+完整的上位机（ROS 2 / Rust Web-Next / Python Gateway & OTA & BLE / Android）开发、测试与 OrangePi 5 Pro 部署教程见 `feat/differential` 分支内的 `docs/README.md` 与 `docs/guides/`。
+
+### 2. 麦克纳姆轮底盘（`feat/mecanum`）
+
+```bash
+git clone -b feat/mecanum https://github.com/zhanglove2003/XZCIT-IIR.git
+cd XZCIT-IIR
 make -j8
 # 产物：build/hal_f407_mecanum_4motor_src.{elf,hex,bin}
 ```
 
-需要 `arm-none-eabi-gcc`（本项目验证版本 14.3.1）与 `make`。
+## 六、本分支结构与文档索引
 
-## 七、分支与集成
-
-**每个车型各有一条专属 `dev/<车型>` 开发分支。** 日常开发在专属分支进行，不触发完整流水线。推送到该车型的正式分支时才触发 CI。
-
-| 分支 | 角色 | 触发 CI |
-|---|---|---|
-| `dev/mecanum` | 麦轮日常开发 | 否 |
-| `dev/differential` | 差分日常开发 | 否 |
-| `feat/mecanum` | 麦轮正式分支 | 是 |
-| `feat/differential` | 差分正式分支 | 是 |
-| `main` | 项目门面与发布 | 是（只做文档检查） |
-
-`main` 只放文档、硬件定义与发布产物，不放日常业务代码。`main` 的 CI 不编译、不跑测试。
-
-详细规则见 [docs/workflow.md](docs/workflow.md)。
-
-## 八、文档索引
-
-| 文档 | 内容 |
+| 路径 | 说明 |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 分层、任务、模块职责 |
-| [docs/workflow.md](docs/workflow.md) | 分支模型、CI 触发、合并规则 |
-| [docs/roadmap.md](docs/roadmap.md) | 里程碑、已完成、待办 |
-| [knowledge/pinmap.md](knowledge/pinmap.md) | 引脚对照表与禁用清单 |
-
-固件操作手册（菜单、按键、烧录、调试坑）在各车型正式分支的 README 中。
-
+| `README.md` | 项目门面介绍与分支入口 |
+| [docs/architecture.svg](docs/architecture.svg) · [docs/architecture.html](docs/architecture.html) | 整机 5 层全景代码图谱（静态 SVG 与交互导出页） |
+| [docs/architecture.md](docs/architecture.md) | STM32 固件分层与任务模型 |
+| [docs/workflow.md](docs/workflow.md) | 分支模型与 CI 协作规则 |
+| [knowledge/pinmap.md](knowledge/pinmap.md) | STM32F407 引脚对照表与禁用清单 |
+| [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | MIT 开源许可与第三方组件声明 |

@@ -1,0 +1,276 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 860" width="1280" height="860" role="img" aria-label="XZCIT-IIR 全景代码图谱">
+  <defs>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .layer-title { font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
+      .box-title { font-size: 13px; font-weight: 700; fill: #1d1d1f; }
+      .box-sub { font-size: 11px; fill: #515154; }
+      .box-path { font-size: 10.5px; fill: #0066cc; }
+      .edge-label { font-size: 10px; font-weight: 600; fill: #424245; }
+      .badge-text { font-size: 10px; font-weight: 600; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0071e3"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#188038"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d70015"/>
+    </marker>
+    <marker id="arrow-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e6e73"/>
+    </marker>
+  </defs>
+
+  <rect width="1280" height="860" rx="16" fill="#ffffff"/>
+
+  <!-- Layer 1: Clients & Edge Access -->
+  <rect x="14" y="16" width="1252" height="132" rx="14" fill="#f2f7ff" stroke="#cfe2ff" stroke-width="1.2"/>
+  <text x="30" y="38" class="font layer-title" fill="#0055cc">1. 客户端与统一接入层（浏览器 · Android · Caddy · BLE 配网）</text>
+
+  <g>
+    <rect x="28" y="50" width="224" height="84" rx="10" fill="#ffffff" stroke="#b6d4fe" stroke-width="1.2"/>
+    <text x="42" y="72" class="font box-title">Web 控制台（浏览器）</text>
+    <text x="42" y="90" class="mono box-path">Master/Web-Next/web/</text>
+    <text x="42" y="108" class="font box-sub">原生 JS · 遥控 / 地图 / 相机 / 日志</text>
+    <text x="42" y="123" class="font box-sub">HTTPS 访问（支持麦克风采集）</text>
+  </g>
+
+  <g>
+    <rect x="274" y="50" width="248" height="84" rx="10" fill="#ffffff" stroke="#b6d4fe" stroke-width="1.2"/>
+    <text x="288" y="72" class="font box-title">Android 伴生 App</text>
+    <text x="288" y="90" class="mono box-path">Master/Android/ (Kotlin/Compose)</text>
+    <text x="288" y="108" class="font box-sub">REST/WS 遥控巡检 · 加密存储</text>
+    <text x="288" y="123" class="font box-sub">BLE 首次配网 · 手机中转 OTA</text>
+  </g>
+
+  <g>
+    <rect x="556" y="50" width="322" height="84" rx="10" fill="#ffffff" stroke="#0071e3" stroke-width="1.6"/>
+    <text x="570" y="72" class="font box-title">Caddy 统一反向代理</text>
+    <text x="570" y="90" class="mono box-path">deploy/Caddyfile · :8443 HTTPS / :8080 HTTP</text>
+    <text x="570" y="108" class="font box-sub">/ → Web-Next · /api/inspection → Gateway</text>
+    <text x="570" y="123" class="font box-sub">/api/ota → OTA · /whep /whip → MediaMTX</text>
+  </g>
+
+  <g>
+    <rect x="912" y="50" width="340" height="84" rx="10" fill="#ffffff" stroke="#b6d4fe" stroke-width="1.2"/>
+    <text x="926" y="72" class="font box-title">BLE 配网服务（独立进程）</text>
+    <text x="926" y="90" class="mono box-path">Master/BLE/app/ (BlueZ D-Bus + NM)</text>
+    <text x="926" y="108" class="font box-sub">gatt.py / protocol.py / wifi.py</text>
+    <text x="926" y="123" class="font box-sub">现场无网首次配网 · Wi-Fi 扫描与连接</text>
+  </g>
+
+  <!-- Layer 1 internal arrows -->
+  <line x1="252" y1="92" x2="554" y2="92" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <path d="M 522 76 L 554 76" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <path d="M 522 114 Q 717 146 910 114" fill="none" stroke="#0071e3" stroke-width="1.3" stroke-dasharray="4 3" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+  <text x="678" y="143" class="font edge-label">BLE GATT 分片配网</text>
+
+  <!-- Layer 2: Host Services & Media -->
+  <rect x="14" y="172" width="1252" height="142" rx="14" fill="#f4f6fb" stroke="#d0d7ec" stroke-width="1.2"/>
+  <text x="30" y="194" class="font layer-title" fill="#3949ab">2. 上位机业务服务与媒体层（OrangePi 5 Pro · 后端仅监听 127.0.0.1 回环）</text>
+
+  <g>
+    <rect x="28" y="206" width="256" height="94" rx="10" fill="#ffffff" stroke="#9fa8da" stroke-width="1.4"/>
+    <text x="42" y="228" class="font box-title">Web-Next（Rust Axum :8088）</text>
+    <text x="42" y="246" class="mono box-path">Master/Web-Next/src/</text>
+    <text x="42" y="264" class="font box-sub">ws_control / ws_video / safety / prefs</text>
+    <text x="42" y="279" class="font box-sub">audio / mic / speaker / interaction / mapping</text>
+    <text x="42" y="294" class="font box-sub">内嵌静态前端 + ROS 队列状态机</text>
+  </g>
+
+  <g>
+    <rect x="302" y="206" width="236" height="94" rx="10" fill="#ffffff" stroke="#9fa8da" stroke-width="1.4"/>
+    <text x="316" y="228" class="font box-title">巡检 Gateway（FastAPI :8089）</text>
+    <text x="316" y="246" class="mono box-path">Master/Gateway/app/</text>
+    <text x="316" y="264" class="font box-sub">/api/inspection/* · /ws/inspection</text>
+    <text x="316" y="279" class="font box-sub">抓拍归档 history.py · /captures/*</text>
+    <text x="316" y="294" class="font box-sub">回环 /internal/ota/state 遥测快照</text>
+  </g>
+
+  <g>
+    <rect x="556" y="206" width="256" height="94" rx="10" fill="#ffffff" stroke="#e53935" stroke-width="1.5"/>
+    <text x="570" y="228" class="font box-title">OTA Agent（独立故障域 :8090）</text>
+    <text x="570" y="246" class="mono box-path">Master/OTA/app/</text>
+    <text x="570" y="264" class="font box-sub">/api/ota/* · /ws/ota/* · manifest 校验</text>
+    <text x="570" y="279" class="font box-sub">interlocks 安全门控 · current/previous 回滚</text>
+    <text x="570" y="294" class="font box-sub">STM32 ISP 刷写 · 主机/模型原子升级</text>
+  </g>
+
+  <g>
+    <rect x="830" y="206" width="212" height="94" rx="10" fill="#ffffff" stroke="#9fa8da" stroke-width="1.4"/>
+    <text x="844" y="228" class="font box-title">MediaMTX 媒体流</text>
+    <text x="844" y="246" class="mono box-path">deploy/mediamtx/render.py</text>
+    <text x="844" y="264" class="font box-sub">RTSP :8554（相机推流）</text>
+    <text x="844" y="279" class="font box-sub">WebRTC :8889（经 Caddy）</text>
+    <text x="844" y="294" class="font box-sub">配合 camera_rtsp_bridge.py</text>
+  </g>
+
+  <g>
+    <rect x="1060" y="206" width="192" height="94" rx="10" fill="#ffffff" stroke="#c5cae9" stroke-width="1.2" stroke-dasharray="4 2"/>
+    <text x="1074" y="228" class="font box-title">共享基础库 iir_common</text>
+    <text x="1074" y="246" class="mono box-path">Master/iir_common/</text>
+    <text x="1074" y="264" class="font box-sub">auth.py / http_auth.py</text>
+    <text x="1074" y="279" class="font box-sub">ota_telemetry.py</text>
+    <text x="1074" y="294" class="font box-sub">robot_preferences.py</text>
+  </g>
+
+  <!-- Layer 1 -> Layer 2 arrows -->
+  <path d="M 640 134 L 640 156 L 156 156 L 156 204" fill="none" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <path d="M 685 134 L 685 156 L 420 156 L 420 204" fill="none" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <line x1="716" y1="134" x2="716" y2="204" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <path d="M 760 134 L 760 156 L 936 156 L 936 204" fill="none" stroke="#0071e3" stroke-width="1.4" marker-end="url(#arrow-blue)"/>
+  <!-- OTA <-> Gateway loopback -->
+  <line x1="554" y1="254" x2="540" y2="254" stroke="#6e6e73" stroke-width="1.5" marker-end="url(#arrow-gray)"/>
+  <text x="514" y="168" class="font edge-label">Caddy 路由转发</text>
+
+  <!-- Layer 3: ROS 2 Humble -->
+  <rect x="14" y="340" width="1252" height="172" rx="14" fill="#f1faf4" stroke="#b7e4c7" stroke-width="1.2"/>
+  <text x="30" y="362" class="font layer-title" fill="#188038">3. ROS 2 Humble 感知、导航与语音层（Master/ROS/ros2_ws/src/）</text>
+
+  <!-- Bridge + DDS Bus -->
+  <rect x="28" y="374" width="318" height="44" rx="8" fill="#ffffff" stroke="#81c784" stroke-width="1.3"/>
+  <text x="42" y="393" class="font box-title">ROS Bridge Shim（环境隔离层）</text>
+  <text x="42" y="409" class="mono box-path">Master/Web-Next/deploy/ros_bridge_shim.py</text>
+
+  <rect x="366" y="374" width="886" height="44" rx="8" fill="#e6f4ea" stroke="#188038" stroke-width="1.4"/>
+  <text x="382" y="394" class="font box-title" fill="#137333">ROS 2 DDS 话题总线（ROS_LOCALHOST_ONLY=1 多车隔离）</text>
+  <text x="382" y="410" class="mono box-sub">manual_cmd_vel · auto_cmd_vel · /odom · /scan · /tf · /map · image_raw/compressed · inspection_alerts</text>
+
+  <!-- 4 ROS2 Packages groups -->
+  <g>
+    <rect x="28" y="432" width="286" height="68" rx="10" fill="#ffffff" stroke="#81c784" stroke-width="1.2"/>
+    <text x="42" y="453" class="font box-title">底盘桥与里程计</text>
+    <text x="42" y="470" class="mono box-path">c50c_uart3 · c50c_odom</text>
+    <text x="42" y="487" class="font box-sub">串口仲裁 · 帧解析 · 电量/避障/里程计</text>
+  </g>
+
+  <g>
+    <rect x="334" y="432" width="292" height="68" rx="10" fill="#ffffff" stroke="#81c784" stroke-width="1.2"/>
+    <text x="348" y="453" class="font box-title">导航定位与雷达几何</text>
+    <text x="348" y="470" class="mono box-path">iir_navigation · iir_lidar_geometry</text>
+    <text x="348" y="487" class="font box-sub">Nav2 · EKF · 建图控制 · 禁行区掩码</text>
+  </g>
+
+  <g>
+    <rect x="646" y="432" width="292" height="68" rx="10" fill="#ffffff" stroke="#81c784" stroke-width="1.2"/>
+    <text x="660" y="453" class="font box-title">RKNN NPU 视觉巡检</text>
+    <text x="660" y="470" class="mono box-path">iir_vision_rknn · iir_interfaces</text>
+    <text x="660" y="487" class="font box-sub">缺陷检测推理 · 图像标注与归档接口</text>
+  </g>
+
+  <g>
+    <rect x="958" y="432" width="294" height="68" rx="10" fill="#ffffff" stroke="#81c784" stroke-width="1.2"/>
+    <text x="972" y="453" class="font box-title">语音交互与工具包</text>
+    <text x="972" y="470" class="mono box-path">iir_interaction (:8095) · opi_robot</text>
+    <text x="972" y="487" class="font box-sub">唤醒 / ASR / Piper TTS / AEC 声学回声消除</text>
+  </g>
+
+  <!-- Layer 2 <-> Layer 3 arrows -->
+  <line x1="156" y1="300" x2="156" y2="372" stroke="#188038" stroke-width="1.4" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <text x="164" y="330" class="font edge-label">HTTP 桥接帧</text>
+  <line x1="346" y1="396" x2="364" y2="396" stroke="#188038" stroke-width="1.4" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <line x1="420" y1="300" x2="420" y2="372" stroke="#188038" stroke-width="1.4" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <text x="428" y="330" class="font edge-label">DDS 抓拍/遥测</text>
+
+  <!-- DDS <-> 4 ROS2 packages -->
+  <line x1="250" y1="418" x2="250" y2="430" stroke="#188038" stroke-width="1.3" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <line x1="480" y1="418" x2="480" y2="430" stroke="#188038" stroke-width="1.3" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <line x1="792" y1="418" x2="792" y2="430" stroke="#188038" stroke-width="1.3" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+  <line x1="1105" y1="418" x2="1105" y2="430" stroke="#188038" stroke-width="1.3" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+
+  <!-- Layer 4: STM32F407 Firmware -->
+  <rect x="14" y="542" width="1252" height="140" rx="14" fill="#fff5f5" stroke="#ffc9c9" stroke-width="1.2"/>
+  <text x="30" y="564" class="font layer-title" fill="#c92a2a">4. 实时底盘控制层（STM32F407VET6 · FreeRTOS · CMake 交叉编译 + 宿主 CTest 单测）</text>
+
+  <g>
+    <rect x="28" y="578" width="208" height="88" rx="10" fill="#ffffff" stroke="#ffa8a8" stroke-width="1.2"/>
+    <text x="42" y="600" class="font box-title">HAL 入口与任务调度</text>
+    <text x="42" y="618" class="mono box-path">Core/Src/main.c</text>
+    <text x="42" y="634" class="mono box-path">App/tasks/app_tasks.c</text>
+    <text x="42" y="652" class="font box-sub">控制 / IMU / 遥测 FreeRTOS 任务</text>
+  </g>
+
+  <g>
+    <rect x="256" y="578" width="232" height="88" rx="10" fill="#ffffff" stroke="#d70015" stroke-width="1.5"/>
+    <text x="270" y="600" class="font box-title">协议状态机 protocol_v3</text>
+    <text x="270" y="618" class="mono box-path">App/protocol/protocol_v3.c</text>
+    <text x="270" y="636" class="font box-sub">50B 扩展帧 · CRC 校验 · 心跳超时</text>
+    <text x="270" y="652" class="font box-sub">支持 CMD_ENTER_ISP 刷写握手</text>
+  </g>
+
+  <g>
+    <rect x="508" y="578" width="232" height="88" rx="10" fill="#ffffff" stroke="#ffa8a8" stroke-width="1.2"/>
+    <text x="522" y="600" class="font box-title">安全门控 safety_manager</text>
+    <text x="522" y="618" class="mono box-path">App/safety/safety_manager.c</text>
+    <text x="522" y="636" class="font box-sub">SOS / 急停 ESTOP / 欠压 UV 锁存</text>
+    <text x="522" y="652" class="font box-sub">独立于上位机的最终执行安全底线</text>
+  </g>
+
+  <g>
+    <rect x="760" y="578" width="236" height="88" rx="10" fill="#ffffff" stroke="#ffa8a8" stroke-width="1.2"/>
+    <text x="774" y="600" class="font box-title">运动学与闭环控制</text>
+    <text x="774" y="618" class="mono box-path">App/kinematics/ · App/control/</text>
+    <text x="774" y="636" class="font box-sub">diff_kinematics 差速解算</text>
+    <text x="774" y="652" class="font box-sub">motor_control 增量式 PID 调速</text>
+  </g>
+
+  <g>
+    <rect x="1016" y="578" width="236" height="88" rx="10" fill="#ffffff" stroke="#ffa8a8" stroke-width="1.2"/>
+    <text x="1030" y="600" class="font box-title">板级驱动与物理硬件</text>
+    <text x="1030" y="618" class="mono box-path">Drivers/BSP/ · C50C_HAL.ioc</text>
+    <text x="1030" y="636" class="font box-sub">PWM + INA/INB 电机驱动板</text>
+    <text x="1030" y="652" class="font box-sub">编码器 · IMU · 超声波 · 电池 ADC</text>
+  </g>
+
+  <!-- Layer 3 <-> Layer 4 UART3 & OTA ISP arrows -->
+  <path d="M 170 500 L 170 524 L 340 524 L 340 576" fill="none" stroke="#d70015" stroke-width="1.6" marker-start="url(#arrow-red)" marker-end="url(#arrow-red)"/>
+  <text x="182" y="520" class="font edge-label" fill="#c92a2a">UART3 · /dev/iir_chassis · protocol_v3 帧</text>
+
+  <!-- OTA -> STM32 dashed ISP path (routed cleanly along right/gap) -->
+  <path d="M 636 300 L 636 326 L 326 326 L 326 530 L 420 530 L 420 576" fill="none" stroke="#e53935" stroke-width="1.2" stroke-dasharray="5 3" marker-end="url(#arrow-red)"/>
+  <text x="432" y="534" class="font edge-label" fill="#c92a2a">OTA 停 iir-chassis 后经 ISP + stm32flash 刷写</text>
+
+  <!-- STM32 internal pipeline arrows -->
+  <line x1="488" y1="622" x2="506" y2="622" stroke="#d70015" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+  <line x1="740" y1="622" x2="758" y2="622" stroke="#d70015" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+  <line x1="996" y1="622" x2="1014" y2="622" stroke="#d70015" stroke-width="1.4" marker-end="url(#arrow-red)"/>
+
+  <!-- Layer 5: Deployment, Fleet & Quality Gates -->
+  <rect x="14" y="706" width="1252" height="136" rx="14" fill="#f5f5f7" stroke="#d2d2d7" stroke-width="1.2"/>
+  <text x="30" y="728" class="font layer-title" fill="#424245">5. 部署编排、车队交付与质量门禁横切层（deploy/ · scripts/ · tests/ · .github/workflows/）</text>
+
+  <g>
+    <rect x="28" y="742" width="298" height="84" rx="10" fill="#ffffff" stroke="#d2d2d7" stroke-width="1.2"/>
+    <text x="42" y="764" class="font box-title">systemd 故障域编排</text>
+    <text x="42" y="782" class="mono box-path">deploy/systemd/iir.target</text>
+    <text x="42" y="800" class="font box-sub">Requires: nav · gateway · web · bridge · https</text>
+    <text x="42" y="815" class="font box-sub">Wants: chassis · vision · voice · media · ble</text>
+  </g>
+
+  <g>
+    <rect x="344" y="742" width="302" height="84" rx="10" fill="#ffffff" stroke="#d2d2d7" stroke-width="1.2"/>
+    <text x="358" y="764" class="font box-title">装机与现场配置守护</text>
+    <text x="358" y="782" class="mono box-path">deploy/install.sh · ensure-site-env.sh</text>
+    <text x="358" y="800" class="font box-sub">ENV_SCHEMA.md · wp5.env · udev 别名</text>
+    <text x="358" y="815" class="font box-sub">health.sh · boot-selfcheck.sh · provision</text>
+  </g>
+
+  <g>
+    <rect x="664" y="742" width="294" height="84" rx="10" fill="#ffffff" stroke="#d2d2d7" stroke-width="1.2"/>
+    <text x="678" y="764" class="font box-title">车队交付与离线 OTA</text>
+    <text x="678" y="782" class="mono box-path">deploy/fleet_mcp/ · scripts/fleet_ota.py</text>
+    <text x="678" y="800" class="font box-sub">build_ota_package.py · export-usb-bundle</text>
+    <text x="678" y="815" class="font box-sub">GitHub Release latest.json + SHA256SUMS</text>
+  </g>
+
+  <g>
+    <rect x="976" y="742" width="276" height="84" rx="10" fill="#ffffff" stroke="#d2d2d7" stroke-width="1.2"/>
+    <text x="990" y="764" class="font box-title">CI 与架构门禁（R1–R6）</text>
+    <text x="990" y="782" class="mono box-path">scripts/check_architecture.py</text>
+    <text x="990" y="800" class="font box-sub">check_encoding.py (UTF-8 无 BOM / LF)</text>
+    <text x="990" y="815" class="font box-sub">CTest · colcon · pytest · cargo · Gradle</text>
+  </g>
+</svg>
