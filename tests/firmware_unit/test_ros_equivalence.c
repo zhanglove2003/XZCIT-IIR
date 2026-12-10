@@ -55,8 +55,8 @@ static void test_mode_and_motor_gate(void)
     Motor_RegisterOutputDriver(mock_hw_driver, 6900);
     const int16_t request[IIR_MOTOR_CHANNEL_COUNT] = {1000, -2000, 3000, -4000};
 
-    /* safety_allow=false models PE4/PE5/500ms/undervoltage mode gate: all outputs must be zero.
-     * safety_allow=false 模拟 PE4/PE5/500ms/欠压模式门：四路输出必须全为零。 */
+    /* With safety permission denied, all motor outputs must be zero.
+     * 安全门控拒绝输出时，四路电机输出必须全为零。 */
     Motor_ApplyOutput(request, false);
     for (uint32_t i = 0u; i < IIR_MOTOR_CHANNEL_COUNT; ++i) {
         assert(s_hw_pwm[i] == 0);

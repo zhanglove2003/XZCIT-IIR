@@ -35,7 +35,4 @@ extern GPIO_TypeDef iir_test_gpio_e;
 #define IIR_DIN2_GPIO_Port (&iir_test_gpio_a)
 #define IIR_DIN2_Pin       8u
 
-#define IIR_EN_GPIO_Port   (&iir_test_gpio_e)
-#define IIR_EN_Pin         4u
-
 #endif /* IIR_TEST_MAIN_H */
