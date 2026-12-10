@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+release=${1:?release directory required}
+tree="$release/tree"
+workspace="$tree/Master/ROS/ros2_ws"
+IIR_ROS_SETUP=/opt/ros/humble/setup.bash
+IIR_ROS_WS_SETUP=/opt/iir/current/Master/ROS/ros2_ws/install/setup.bash
+test -f "$IIR_ROS_SETUP"
+test -f "$IIR_ROS_WS_SETUP"
+test -x "$tree/Master/Web-Next/target/aarch64-unknown-linux-musl/release/web_next"
+test -x "$release/rockchip/bin/gst-launch-1.0"
+test -x /opt/iir/current/third_party/caddy/caddy
+
+source "$tree/deploy/ros-environment.sh"
+if [ "${2:-}" = "--precheck" ]; then
+  missing=()
+  for package in rclpy sensor_msgs diagnostic_msgs nav_msgs geometry_msgs tf2_ros std_msgs \
+      visualization_msgs nav2_msgs std_srvs robot_localization slam_toolbox; do
+    if ! ros2 pkg prefix "$package" >/dev/null 2>&1; then missing+=("$package"); fi
+  done
+  if [ ${#missing[@]} -ne 0 ]; then
+    printf 'TARGET_MISSING_ROS_PACKAGES %s\n' "${missing[*]}"
+  else
+    printf 'ROS dependencies present\n'
+  fi
+  exit 0
+fi
+bash "$tree/deploy/build-ros-workspace.sh" "$workspace" --log-base "$release/colcon-log"
+
+export LD_LIBRARY_PATH="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu:$release/rockchip/sysroot/lib/aarch64-linux-gnu:$release/rockchip/prefix/lib"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu/gstreamer-1.0:$release/rockchip/prefix/lib/aarch64-linux-gnu/gstreamer-1.0"
+export GST_PLUGIN_SCANNER_1_0="$release/rockchip/sysroot/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+export GST_REGISTRY_1_0="$release/gst-registry.bin"
+"$release/rockchip/sysroot/usr/bin/gst-inspect-1.0" mpph264enc >/dev/null
+set -a
+source "$HOME/.config/iir/wp5.env"
+if [ -f "$HOME/.config/iir/fleet-https-20261205.env" ]; then
+  source "$HOME/.config/iir/fleet-https-20261205.env"
+fi
+set +a
+/opt/iir/current/third_party/caddy/caddy validate --config "$tree/deploy/Caddyfile" --adapter caddyfile >/dev/null
+printf '构建和 Rockchip 编码插件检查通过。\n'

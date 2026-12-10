@@ -25,7 +25,9 @@ lidar_node:
     stale_point_age: 0.5
     # 角度约定：mirror 与 LD19 协议方向一致；raw 仅用于现场核对
     origin: mirror
-    angle_offset_deg: 0.0
+    # Align LiDAR scan zero angle with chassis front (+90 deg offset in mirror mode).
+    # 对齐雷达 0° 与车头正前（mirror 模式下 +90° 偏置）。
+    angle_offset_deg: 90.0
     # 最后一次 CRC 正确帧超时（秒）。待实测值，不满足停车安全要求
     frame_timeout: 0.5
     recovery_coverage: 0.9
@@ -73,10 +75,3 @@ fusion_node:
     # 关闭自动转向，未知方向一律当未知而不是空闲
     auto_turn: false
 
-web_node:
-  ros__parameters:
-    http_port: 8088
-    image_hz: 5.0
-    scan_timeout: 1.0
-    image_timeout: 1.0
-    diag_timeout: 3.0

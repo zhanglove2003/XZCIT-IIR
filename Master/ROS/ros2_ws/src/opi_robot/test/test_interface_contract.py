@@ -10,7 +10,7 @@ from opi_robot.lidar_node.lidar_node import LidarNode
 
 PORT = '/dev/serial/by-path/platform-x-usb-0:1.2:1.0-port0'
 from opi_robot.fusion_node.fusion_node import FusionNode
-from opi_robot.web_node import web_debug as W
+
 
 
 def test_lidar_topics():
@@ -87,9 +87,5 @@ def pytest_approx(v):
     return pytest.approx(v)
 
 
-def test_status_payload_fields_match_page():
-    """web_debug.status_payload 的字段必须覆盖页面读取的键。"""
-    payload = W.status_payload(now=1.0)
-    for key in ('t', 'lidar_diag', 'lidar_state', 'scan', 'image',
-                'lidar_age', 'image_age', 'lidar_trusted'):
-        assert key in payload, '页面读取的字段缺失: %s' % key
+# `test_status_payload_fields_match_page` was removed with legacy web_debug.
+# 该用例随遗留 web_debug 一并删除。

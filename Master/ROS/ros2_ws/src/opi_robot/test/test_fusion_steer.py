@@ -1,9 +1,9 @@
 """[B3 2026-11-15] 航向保持（直线行走）测试：P 控制器纯函数 + 节点级行为。
 
-符号链（实测定案，c50c 符号链记录）：
-- IMU gz 为 REP-103 正向（+ = 逆时针左转）；
-- 命令 angular.z 与 REP-103 反向（+ = 顺时针右转），量纲 = 轮差速 m/s。
-所以"车头右偏（yaw 掉到基准下）→ 命令为负（左转回正）"。
+符号链按当前固件源码定义：
+- IMU gz 和命令 angular.z 均以逆时针为正；
+- 命令 angular.z 的单位为 rad/s。
+车头右偏时，正角速度命令使其向左回正。
 
 安全契约不变：
 - 巡航关/无基准/IMU 断流/停车判定 → 转向一律 0，绝不凭旧数据打方向。
@@ -29,38 +29,34 @@ def test_wrap_angle_normalizes():
 
 
 def test_correction_drift_right_gives_left_command():
-    """车头右偏（yaw=−0.1，顺时针掉了）→ 命令为负 = 左转回正。
-
-    这是 B3 最要紧的符号断言：IMU 正向与命令反向两级符号必须
-    相互抵消成"误差正 → 命令负"。
-    """
+    """车头右偏时给出正角速度命令。"""
     cmd, err = heading_correction(0.0, -0.1, gain=2.0, max_cmd=0.5,
                                   deadband=0.01)
     assert err == pytest.approx(0.1)
-    assert cmd == pytest.approx(-0.2)
+    assert cmd == pytest.approx(0.2)
 
 
 def test_correction_drift_left_gives_right_command():
     cmd, _ = heading_correction(0.0, 0.1, gain=2.0, max_cmd=0.5,
                                 deadband=0.01)
-    assert cmd == pytest.approx(0.2)
+    assert cmd == pytest.approx(-0.2)
 
 
 def test_correction_wraps_across_pi():
     """基准 3.0、当前 -3.2：最短路径是顺时针 0.083（不是逆时针 6.2）。
 
-    err 为负 = 车头已逆时针越过基准 → 命令为正 = 右转回正。
+    err 为负，给出负角速度回正。
     """
     cmd, err = heading_correction(3.0, -3.2, gain=2.0, max_cmd=0.5,
                                   deadband=0.01)
     assert err == pytest.approx(6.2 - 2 * math.pi)
-    assert cmd == pytest.approx(-2.0 * (6.2 - 2 * math.pi))
+    assert cmd == pytest.approx(2.0 * (6.2 - 2 * math.pi))
 
 
 def test_correction_clamped():
     cmd, _ = heading_correction(0.0, -1.5, gain=2.0, max_cmd=0.5,
                                 deadband=0.01)
-    assert cmd == pytest.approx(-0.5)
+    assert cmd == pytest.approx(0.5)
 
 
 def test_correction_deadband_zero():
@@ -295,7 +291,7 @@ class TestDecideSteers:
         return node
 
     def test_drift_right_steers_left(self):
-        """实车场景全链路：右偏 0.18 rad → 命令 -0.36（左转回正）。
+        """离线链路：右偏 0.18 rad → 命令 +0.36（左转回正）。
 
         10 步只积 9 步（第一步铺时间戳）：0.4 m/s×0.45s = 0.18 rad。
         """
@@ -304,7 +300,7 @@ class TestDecideSteers:
         node.decide()
         msgs = node.publishers['auto_cmd_vel'].messages
         assert msgs[-1].linear.x == pytest.approx(0.4)
-        assert msgs[-1].angular.z == pytest.approx(-0.36)
+        assert msgs[-1].angular.z == pytest.approx(0.36)
 
     def test_on_heading_zero_steer(self):
         node = self._driving_node()
@@ -370,7 +366,7 @@ class TestDecideSteers:
         assert rep['steer'] is not None
         assert rep['steer']['err_deg'] == pytest.approx(
             math.degrees(0.18), abs=0.5)
-        assert rep['steer']['cmd'] == pytest.approx(-0.36, abs=0.01)
+        assert rep['steer']['cmd'] == pytest.approx(0.36, abs=0.01)
 
     def test_no_cruise_no_steer(self):
         """巡航关：转向恒 0（原"角速度恒为零"契约在巡航外的延续）。"""
@@ -410,20 +406,20 @@ class TestHeadingCorrectionPI:
 
     def test_integral_adds_to_p_outside_deadband(self):
         cmd, _ = heading_correction(0.0, -0.1, gain=2.0, max_cmd=0.5,
-                                    deadband=0.01, integral=-0.05)
-        assert cmd == pytest.approx(-0.05 - 0.2)
+                                    deadband=0.01, integral=0.05)
+        assert cmd == pytest.approx(0.05 + 0.2)
 
     def test_integral_opposite_side(self):
-        """左偏（err 负）+ 正积分 → 同号相加。"""
+        """左偏（err 负）与负积分同号相加。"""
         cmd, _ = heading_correction(0.0, 0.05, gain=2.0, max_cmd=0.5,
-                                    deadband=0.01, integral=0.1)
-        assert cmd == pytest.approx(0.1 + 0.1)
+                                    deadband=0.01, integral=-0.1)
+        assert cmd == pytest.approx(-0.1 - 0.1)
 
     def test_total_clamp_covers_integral(self):
         """积分 + P 超限 → 总量钳位（积分自身钳位在节点侧）。"""
         cmd, _ = heading_correction(0.0, -0.3, gain=2.0, max_cmd=0.5,
-                                    deadband=0.01, integral=-0.15)
-        assert cmd == pytest.approx(-0.5)
+                                    deadband=0.01, integral=0.15)
+        assert cmd == pytest.approx(0.5)
         # 死区内 P=0，积分单独超限同样被钳
         cmd, _ = heading_correction(0.0, -0.001, gain=2.0, max_cmd=0.5,
                                     deadband=0.01, integral=-0.6)
@@ -509,7 +505,7 @@ class TestSteerPI:
 
     def test_accumulates_while_driving(self):
         node = self._accumulated()
-        assert node.steer_integral < 0.0    # 右偏 → 负积分（左转储备）
+        assert node.steer_integral > 0.0
 
     def test_frozen_when_body_still(self):
         """编码器全 0（停着/手推/滑转）→ 积分冻结，不吞静止期的假误差。"""
@@ -531,13 +527,13 @@ class TestSteerPI:
 
     def test_clamped_at_integral_max(self):
         node = self._accumulated(rounds=30)
-        assert node.steer_integral == pytest.approx(-0.15)
+        assert node.steer_integral == pytest.approx(0.15)
         rep = last_report(node)
-        assert rep['steer']['integ'] == pytest.approx(-0.15)
+        assert rep['steer']['integ'] == pytest.approx(0.15)
 
     def test_reset_on_stop(self):
         node = self._accumulated()
-        assert node.steer_integral < 0.0
+        assert node.steer_integral > 0.0
         node.on_scan(clear_scan(distance=0.2))   # 前障 → stop
         node.decide()
         assert node.steer_integral == 0.0
@@ -552,7 +548,7 @@ class TestSteerPI:
     def test_reset_on_relock(self):
         """关→开重锁基准的同时积分清零：旧积分对新基准毫无意义。"""
         node = self._accumulated()
-        assert node.steer_integral < 0.0
+        assert node.steer_integral > 0.0
         park(node)
         node.on_cruise(fake_ros.Bool(data=False))
         node.on_cruise(fake_ros.Bool(data=True))
@@ -572,11 +568,7 @@ class TestSteerPI:
     def test_pi_cancels_constant_pull(self):
         """行为闭环：恒定右拉下 20s 内 err→0、cmd→拉力平衡点。
 
-        植物模型（实测 11-15 夜匀速段反推，REP-103 gz 口径）：
-        ω = −0.3·cmd − 0.024 —— 命令层反向（+ = 右转），右拉把 gz
-        往负推；cmd=−0.08 恰好平衡拉力（对应 P 稳态 err=+2.3°）。
-        PI 应在 ~15s 内把 err 压到死区附近、cmd 收敛到 −0.08：
-        直行不再靠"稳态歪着头"换直线。
+        离线模型：ω = 0.3·cmd − 0.024。正命令补偿右偏。
         """
         node = driving_node()
         node.decide()
@@ -584,7 +576,7 @@ class TestSteerPI:
         t_ns = 200_000_000_000                    # 避开喂零偏的 sec=120 区
         for _ in range(200):                      # 0.1s × 200 = 20s
             cmd = msgs[-1].angular.z
-            w = -0.3 * cmd - 0.024
+            w = 0.3 * cmd - 0.024
             node.get_clock().advance(0.1)
             fresh_evidence(node, moving=True)
             for _ in range(2):                    # 20Hz 两样本 = 0.1s
@@ -596,6 +588,6 @@ class TestSteerPI:
             msgs = edge_msgs(node)
         rep = last_report(node)
         assert abs(rep['steer']['err_deg']) < 0.2
-        assert rep['steer']['cmd'] == pytest.approx(-0.024 / 0.3, abs=0.01)
-        assert rep['steer']['integ'] == pytest.approx(-0.024 / 0.3,
+        assert rep['steer']['cmd'] == pytest.approx(0.024 / 0.3, abs=0.01)
+        assert rep['steer']['integ'] == pytest.approx(0.024 / 0.3,
                                                       abs=0.01)

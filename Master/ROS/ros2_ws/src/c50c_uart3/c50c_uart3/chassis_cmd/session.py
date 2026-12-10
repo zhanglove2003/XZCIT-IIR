@@ -1,8 +1,7 @@
 """与固件 A 候选（会话帧 + 接收确认）对接的主机侧实现。
 
 协议事实只来自 A 的固件源码（只读核对）：
-``/home/snow/robot-task-worktrees/c50c-fw-preboard.a1p2/src/BALANCE/
-Inc/chassis_ack.h`` 与 ``src/BALANCE/chassis_ack.c``。
+``Inc/chassis_ack.h`` 与 ``src/BALANCE/chassis_ack.c``。
 
 本模块**只构造与解析字节，不做任何 I/O**，也不打开任何设备：
 

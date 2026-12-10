@@ -15,11 +15,9 @@
    epoch 变更（节点重启）与计数回退都作废增长历史，必须重新建立；
    证据停更或计数停滞超过时限一律判失效。全部判定用调用方注入的
    单调时钟秒值，不比较消息时间戳。
-2. :class:`UltrasonicGate` —— 前置 HC-SR04 的补充停车迟滞门
-   （2026-11-15 接入）。进入停车 ≤ ``stop_d``，退出 ≥ ``release_d``，
-   中间保持原状态防抖动。2026-11-17 起改为 **fail-closed**：无回波
-   （``0xFFFF`` → ``max_range``）、断流、从未收到都判无效 → 停车，
-   恢复必须显式 ``rearm()``（重新启动）。
+2. :class:`UltrasonicGate` applies front HC-SR04 stop hysteresis. A stale
+   stream blocks motion until stable measurements return or manual rearm.
+   前置 HC-SR04 按迟滞阈值判定停车。断流超时后，门控等待稳定测距恢复或手动复位。
 3. :func:`permission` —— 把「原始帧证据 + 雷达可信 + 避障动作 +
    超声波补充停车」映射成单一许可布尔量与原因。前两项任何一项无法
    确认都返回 ``False``（fail-closed）。
@@ -199,31 +197,23 @@ def parse_evidence_json(text):
 
 
 class UltrasonicGate:
-    """前置 HC-SR04 的补充停车迟滞门（纯逻辑，无 ROS）。
+    """Apply front HC-SR04 stop hysteresis using the caller's monotonic clock.
+    用调用方的单调时钟判定前置 HC-SR04 停车迟滞。
 
-    语义（2026-11-15 与用户现场约定；2026-11-17 改为 fail-closed）：
+    Enter a near stop at or below ``stop_d`` and release at or above
+    ``release_d``. The no-echo sentinel can clear a healthy near stop, but
+    contributes no measured distance to stale recovery.
+    测距不大于 ``stop_d`` 时停车，达到 ``release_d`` 时解除近距停车。
+    无回波哨兵可解除正常状态下的近距停车，但不计入超时恢复测距。
 
-    - **信任上限**：读数可信上界是 ``invalid_at``（缺省 4.5 m；节点注入
-      ``us_max_range``）。``>= invalid_at`` 判无效；停车迟滞仍按
-      ``stop_d`` / ``release_d`` 两阈值。
-    - **迟滞**：进入停车 ≤ ``stop_d``，退出 ≥ ``release_d``，两阈值
-      之间保持上一状态，防止读数在边界抖动时许可反复翻转。
-    - **无回波 = 无效**：发布端把固件 ``0xFFFF``（无回波/数据陈旧）映射成
-      ``range == max_range``（``c50c_uart3/uart3_node.py``
-      ``_publish_ultrasonic``）。旧实现把这种读数当"远处无障碍"喂给
-      迟滞门，于是无回波天然等于"畅通"（fail-open）。现在：
-        - ``range >= invalid_at``（默认取 ``max_range`` 参数）判无效，
-          **立即断开（unlatch）、不刷新新鲜度**；
-        - 读数停更超过 ``timeout_s`` 同样判无效。
-      无效不是"畅通"，而是"不知道"→ ``verdict`` 的 ``stop=True``，
-      许可因此拒绝。恢复必须满足 ``rearm()``：**重新启动**（用户 2026-11-17
-      指示："无效即停，恢复后需重新启动"），不会因为读数自己变远而
-      自动放行。
-    - **只增停不解除**：本门输出只会让许可更严；它不消费、也不覆盖
-      雷达的任何结论。
-
-    全部判定用调用方注入的单调时钟秒值（与 RawEvidenceTracker 同约定）。
+    A stale fault requires stable measured clearance or manual rearm.
+    Invalid numeric data still latches ``no_echo`` until manual rearm.
+    超时故障须经稳定的有效安全测距或手动复位才能解除。
+    非法数值仍锁存为 ``no_echo``，须手动复位。
     """
+
+    STALE_RECOVERY_MIN_FRAMES = 10
+    STALE_RECOVERY_MIN_S = 1.5
 
     def __init__(self, stop_d: float, release_d: float,
                  timeout_s: float, invalid_at: float = None) -> None:
@@ -251,13 +241,12 @@ class UltrasonicGate:
         self.fault_since = None
         self.rearms = 0
         self._rearm_waiting_sample = False
+        self._reset_stale_recovery()
 
     # ------------------------------------------------------------ 输入
-    def feed(self, range_m, now: float) -> None:
-        """记录一条 Range 读数。
-
-        非有限值、0/负数、>= ``invalid_at`` 一律按无效处理（不刷新新鲜度，
-        见类 docstring）；有效读数只刷新新鲜度并驱动迟滞锁存。
+    def feed(self, range_m, now: float) -> dict | None:
+        """Record one range sample and return evidence only on stale recovery.
+        记录一条测距，只在解除超时锁存时返回恢复证据。
         """
         try:
             r = float(range_m)
@@ -268,7 +257,23 @@ class UltrasonicGate:
             # NaN/inf / 0 / 负数：坏数据，无效（fail-closed，需 rearm）
             self._fault('no_echo', now)
             return
+        if self.fault and self.fault_reason == 'never':
+            # Clear the startup 'never' fault on the first valid sample.
+            # 收到首条有效测距后清除启动时的 'never' 故障。
+            self.fault = False
+            self.fault_reason = ''
+            self.fault_since = None
+        recovery = None
+        if self.fault_reason == 'stale':
+            recovery = self._record_stale_recovery(r, float(now))
+            if recovery is None:
+                return None
+            self.fault = False
+            self.fault_reason = ''
+            self.fault_since = None
         if r >= self.invalid_at:
+            if self.fault:
+                return
             # [2026-11-18 用户定案] 无回波（0xFFFF→max_range）= 波束打空，
             # 近距传感器"没听到"≠"有障碍"：按"远处无约束"处理（unlatch、
             # 刷新新鲜度），不再锁车。近距停车仍由 stop_d/release_d 迟滞管。
@@ -290,8 +295,33 @@ class UltrasonicGate:
                 self.latched = False
         elif r <= self.stop_d:
             self.latched = True
+        return recovery
+
+    def _reset_stale_recovery(self):
+        self._recovery_since = None
+        self._recovery_last_t = None
+        self._recovery_frames = 0
+
+    def _record_stale_recovery(self, range_m, now):
+        if not self.release_d < range_m < self.invalid_at:
+            self._reset_stale_recovery()
+            return None
+        if self._recovery_last_t is None or now - self._recovery_last_t > self.timeout_s:
+            self._reset_stale_recovery()
+            self._recovery_since = now
+        self._recovery_last_t = now
+        self._recovery_frames += 1
+        duration = now - self._recovery_since
+        if (self._recovery_frames < self.STALE_RECOVERY_MIN_FRAMES
+                or duration < self.STALE_RECOVERY_MIN_S):
+            return None
+        evidence = {'frames': self._recovery_frames, 'duration_s': round(duration, 3),
+                    'range_m': range_m}
+        self._reset_stale_recovery()
+        return evidence
 
     def _fault(self, reason, now):
+        self._reset_stale_recovery()
         self._rearm_waiting_sample = False
         self.fault = True
         self.fault_reason = reason
@@ -322,13 +352,10 @@ class UltrasonicGate:
         return self.latched, self.last_range, True, age
 
     def rearm(self, now: float = None) -> bool:
-        """外部明确"重新启动"后调用：清无效锁存。
-
-        清复位后的状态后，下一条有效读数按 ``stop_d``/``release_d`` 正常
-        判定（新读数到来之前 ``verdict`` 仍是 ``stop=True``，因为
-        等待新读数，不重新锁存 ``never``）。读数本身永远不会自动清除
-        无效锁。网页入口 ``web_debug.ultrasonic_rearm()`` 会调用本方法。
+        """Clear the fault and wait for a new range sample after manual rearm.
+        手动复位后清除故障，等待下一条测距再判定是否停车。
         """
+        self._reset_stale_recovery()
         self.fault = False
         self.fault_reason = ''
         self.fault_since = None

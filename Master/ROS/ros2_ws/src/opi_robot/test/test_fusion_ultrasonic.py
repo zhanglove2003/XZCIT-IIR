@@ -331,3 +331,18 @@ def test_bad_sample_after_rearm_still_requires_another_rearm():
     gate.feed(0.9, 1.3)
     assert gate.fault is True
     assert gate.verdict(1.4)[2] is False
+
+
+@pytest.mark.parametrize('first_range', [0.9, 4.5])
+def test_boot_never_fault_recovers_on_first_valid_sample(first_range):
+    """Startup 'never' before chassis comes online must clear on the first valid sample.
+    融合节点先于底盘就绪触发的初始 'never' 状态，在收到首条有效/空旷样本后自动恢复。
+    """
+    gate = make_gate()
+    stop, rng, ok, age = gate.verdict(1.0)
+    assert stop is True and ok is False and gate.fault is True
+    assert gate.fault_reason == 'never'
+    gate.feed(first_range, 2.0)
+    stop, rng, ok, age = gate.verdict(2.1)
+    assert ok is True and stop is False and gate.fault is False
+    assert rng == pytest.approx(first_range)

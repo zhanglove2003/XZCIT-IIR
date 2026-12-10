@@ -36,127 +36,21 @@ from ..lidar_node import motion_check as MC
 from ..lidar_node.motion_check import obstacle_blocked as obstacle_blocked_checked
 from . import failclosed as F
 from . import safety_state as SS
+from .pure import (
+    HEALTHY_STATE,
+    DEFAULT_SCAN_STALE_S,
+    MAX_PLAUSIBLE_FRAME_AGE_S,
+    LEFT_DEG,
+    RIGHT_DEG,
+    wrap_angle,
+    frame_age_from_stamp,
+    motion_direction_for,
+    heading_correction,
+    _extract_state,
+)
 
-def wrap_angle(a):
-    """角度归一到 (-π, π]。"""
-    return math.atan2(math.sin(a), math.cos(a))
-
-
-def frame_age_from_stamp(stamp, now):
-    """原始 ``header.stamp`` 帧龄（秒）；未填/不可用返回 None。
-
-    - ``stamp`` 缺失、字段缺失、非有限 → None（由调用方按陈旧处理）；
-    - 全零时间戳 = rclpy ``Time()`` 的默认值（本车 lidar 固件未给时间时
-      就是它），**不代表 1970 年** → None；
-    - 帧龄远大于任何合法链路延迟（时间戳来自另一个时钟域）→ None；
-      这不是"陈旧证据"，而是"时间戳不可用"，不能拿它冒充新鲜。
-    """
-    if stamp is None:
-        return None
-    try:
-        sec = getattr(stamp, 'sec', None)
-        nsec = getattr(stamp, 'nanosec', None)
-        if sec is None or nsec is None:
-            return None
-        t = float(sec) + float(nsec) * 1e-9
-    except (TypeError, ValueError, AttributeError):
-        return None
-    if not math.isfinite(t):
-        return None
-    if t == 0.0:
-        return None
-    age = float(now) - t
-    if not math.isfinite(age) or abs(age) > MAX_PLAUSIBLE_FRAME_AGE_S:
-        return None
-    return age
-
-
-def motion_direction_for(linear, angular, threshold=0.0):
-    """本拍运动方向（``motion_check`` 方向名）。
-
-    - 横向为主（|linear| <= threshold）或静止：按角速度方向判
-      ``left``（负）/ ``right``（正）；命令层 +angular.z = 顺时针右转；
-    - 否则 ``linear > 0`` 是 ``front``，``linear < 0`` 是 ``rear``；
-    - 完全静止（两者都为 0）：``front``（无运动，取默认方向）。
-    """
-    try:
-        lin = float(linear)
-        ang = float(angular)
-    except (TypeError, ValueError):
-        return 'front'
-    if abs(lin) <= threshold:
-        # 命令层 angular.z 与 REP-103 反向（+ = 顺时针右转，见
-        # manual_forward / heading_correction 的实车记录），所以 + 是右。
-        # [B7 2026-11-18] 本口径与 guard 区 direction_sectors（B4 修复后，
-        # c50c_uart3/motion_guard.py:263 vz>0 → 查右 −90°）一致；对账用例
-        # test/test_motion_gate.py::test_b7_*（与 guard 同命令同侧）。
-        if ang > 0.0:
-            return 'right'
-        if ang < 0.0:
-            return 'left'
-        return 'front'
-    return 'front' if lin > 0.0 else 'rear'
-
-
-def heading_correction(ref_yaw, yaw, gain, max_cmd, deadband, integral=0.0):
-    """[B3] 航向保持 PI 控制器：直线行走的转向输出（纯函数，可单测）。
-
-    误差 = ref - yaw，REP-103 逆时针为正（IMU gz 实测确认）。
-    命令层 angular.z 与 REP-103 **反向**（+0.8 → 实测顺时针右转，
-    见 c50c 符号链记录），故命令取负号：误差为正 = 车头偏右
-    （yaw 掉到基准下面）= 需要左转 = 发负命令。
-
-    量纲：本车 angular.z 命令 = 左右轮差速线速度 m/s，不是 rad/s
-    （实测 0.8 命令 ≈ 1.93 rad/s 实际转速，比值 ~2.4）。gain 按
-    "5°（0.087 rad）误差给 ~0.17 命令 ≈ 0.4 rad/s 实际回正"定标，
-    默认 2.0。输出钳制 ±max_cmd；死区内 P 项回 0，防 IMU 噪声画龙。
-
-    [B3 PI 2026-11-16] 纯 P 的稳态偏差实车实锤：地面/电池造成的恒定
-    右拉力让 err 稳在 +2.3°（cmd −0.08 恒定顶住拉力），0.4 m/s 下
-    每秒横移 ~1.6cm，几米就是 20cm。积分项把稳态偏差慢慢吃到零，
-    由积分顶着恒定拉力；顺带吸收陀螺零偏残余（0.69cm/m 地板）。
-    integral 由节点层维护（带钳位/冻结/清零纪律），本函数只负责
-    "P 项受死区门控、积分项直通、总和钳制"。
-    """
-    err = wrap_angle(ref_yaw - yaw)
-    cmd = integral
-    if abs(err) > deadband:
-        cmd -= gain * err
-    if cmd > max_cmd:
-        cmd = max_cmd
-    elif cmd < -max_cmd:
-        cmd = -max_cmd
-    return cmd, err
-
-
-HEALTHY_STATE = 'healthy'
-#: 方向门帧龄上限（秒）：与 ``ScanFreshness``/``motion_check.STALE_S`` 同口径。
-DEFAULT_SCAN_STALE_S = 0.5
-#: header 帧龄超过它即判"时间戳不可用"（时钟域不符），不是"未填"。
-MAX_PLAUSIBLE_FRAME_AGE_S = 60.0
-# 动作层使用现场纸箱验证的 LaserScan 左 +90°、右 −90°。
-LEFT_DEG = 90.0
-RIGHT_DEG = -90.0
-
-
-def _extract_state(values):
-    """从诊断的 KeyValue 列表里取 state。
-
-    返回状态字符串；以下情况返回空串，由上层判为不可信：
-      - 没有 state 键；
-      - state 值为空或全是空白；
-      - 出现多个 state 键且取值不一致。
-    重复但取值相同视为一条，不算冲突。
-    """
-    found = [kv.value for kv in values
-             if getattr(kv, 'key', '') == 'state']
-    if not found:
-        return ''
-    cleaned = {str(v).strip() for v in found}
-    if len(cleaned) != 1:
-        return ''
-    value = cleaned.pop()
-    return value
+# Pure helpers moved to fusion_node/pure.py and imported above.
+# 纯函数已移至 fusion_node/pure.py，并在上方导入。
 
 
 class FusionNode(Node):
@@ -210,9 +104,12 @@ class FusionNode(Node):
         # 更远的读数（含无回波的 max_range）不采信。
         # [C50C 2026-11-15 傍晚] 传感器移装离地 10cm（用户现场操作）：
         # 地面回波最早 ~76cm，阈值随之放宽到 0.40/0.50。
+        # Tighten close-range ultrasonic safety stop threshold to 5 cm (release at 10 cm)
+        # per field tuning, preventing false ground/bench latches around 10-40 cm.
+        # 按现场实测将前置超声波近距安全停机门限调严至 5 cm（10 cm 退出迟滞），避免 10~40 cm 处地面/桌面误锁存。
         self.declare_parameter('us_topic', 'ultrasonic_front')
-        self.declare_parameter('us_stop_distance', 0.40)
-        self.declare_parameter('us_release_distance', 0.50)
+        self.declare_parameter('us_stop_distance', 0.05)
+        self.declare_parameter('us_release_distance', 0.10)
         self.declare_parameter('us_timeout', 0.6)
         # 发布端 max_range：0xFFFF（无回波/陈旧）就被映射成它。>= 该值
         # 的读数判无效（fail-closed，见 safety_state.UltrasonicGate）。
@@ -391,6 +288,9 @@ class FusionNode(Node):
         # 时限判定不依赖单条消息必达。
         self.create_subscription(String, self.evidence_topic, self.on_evidence,
                                  Q.sensor_qos())
+        self._dock_target = None
+        self.create_subscription(String, '/dock/target', self.on_dock_target,
+                                 Q.sensor_qos())
 
         # 传感器流用统一约定：与雷达、摄像头发布端同源，不得改用默认 RELIABLE
         #
@@ -459,13 +359,35 @@ class FusionNode(Node):
     # ---------- 时间 ----------
 
     def now_s(self):
-        return self.get_clock().now().nanoseconds / 1e9
+        # Use monotonic clock so NTP / wall-clock jumps at boot cannot trip stale faults.
+        # 必须使用单调时钟，避免开机 NTP 校时跳变触发超声波/雷达陈旧故障锁存。
+        return monotonic()
 
     # ---------- 订阅 ----------
 
     def _next_seq(self):
         self._seq += 1
         return self._seq
+
+    def on_dock_target(self, msg):
+        """Record a validated infrared target and its local receipt time.
+        记录已校验的红外目标及本地接收时间。
+        """
+        try:
+            target = json.loads(msg.data)
+            active = target['active']
+            generation = target['generation']
+            session = target['session']
+            vx, wz = target['vx'], target['wz']
+            valid = (isinstance(active, bool) and type(generation) is int and
+                     0 <= generation <= 0xffffffff and
+                     type(session) is int and 0 <= session <= 0xffffffff and
+                     type(vx) in (int, float) and type(wz) in (int, float) and
+                     math.isfinite(vx) and math.isfinite(wz))
+        except (TypeError, KeyError, ValueError):
+            valid = False
+        self._dock_target = ((active, generation, session, float(vx), float(wz), self.now_s())
+                             if valid else None)
 
     def on_scan(self, msg):
         now = self.now_s()
@@ -481,19 +403,13 @@ class FusionNode(Node):
         self.last_image_time = self.now_s()
 
     def on_ultrasonic(self, msg):
-        """前置 HC-SR04 距离回调（sensor_msgs/Range）。
-
-        发布端约定（``c50c_uart3/uart3_node.py:_publish_ultrasonic``）：
-        0xFFFF 无回波/数据陈旧映射为 ``range = max_range``。2026-11-17 起
-        ``>= us_max_range`` 的读数与 NaN/inf/0/负数一样判无效 → 停车
-        （fail-closed），恢复需 ``rearm()``。见
-        ``safety_state.UltrasonicGate.feed``。
+        """Feed front HC-SR04 ranges and log successful stale recovery.
+        传入前置 HC-SR04 测距，并在超时锁存解除时记录日志。
         """
-        try:
-            r = float(msg.range)
-        except (TypeError, ValueError):
-            return
-        self.us_gate.feed(r, self.now_s())
+        recovery = self.us_gate.feed(msg.range, self.now_s())
+        if recovery is not None:
+            self.get_logger().info('ultrasonic_stale_recovered ' +
+                                   json.dumps(recovery, separators=(',', ':')))
 
     def on_ultrasonic_rearm(self, msg):
         """"重新启动超声波"：只接受显式 True，清除无效锁（需人明确动作）。"""
@@ -756,7 +672,7 @@ class FusionNode(Node):
                     dt = None
             self._steer_integral_t = now
             if dt is not None and not self._body_still():
-                self.steer_integral -= self.steer_ki * steer_err * dt
+                self.steer_integral += self.steer_ki * steer_err * dt
                 if self.steer_integral > self.steer_integral_max:
                     self.steer_integral = self.steer_integral_max
                 elif self.steer_integral < -self.steer_integral_max:
@@ -839,7 +755,9 @@ class FusionNode(Node):
         if msg is None:
             return None
         stamp = getattr(getattr(msg, 'header', None), 'stamp', None)
-        return frame_age_from_stamp(stamp, now)
+        clock = getattr(self, 'get_clock', None)
+        ros_now = clock().now().nanoseconds / 1e9 if callable(clock) else now
+        return frame_age_from_stamp(stamp, ros_now)
 
     def motion_verdict(self, msg=None, active=True, direction=None):
         """本拍的运动方向判定：自动命令、``/drive_safety``、页面状态共用。
@@ -966,6 +884,43 @@ class FusionNode(Node):
         trusted_ok, trusted_why = self._last_trust
         us_stop, us_range, us_ok, us_age = self.us_stop_active(now)
         motion = result.get('motion') or self._motion or self.motion_verdict()
+        scan = self.latest_scan
+        scan_age = self.raw_frame_age(now)
+        manual_lidar_valid = bool(
+            trusted_ok and ev['flowing'] and scan is not None and
+            scan_age is not None and scan_age <= MC.STALE_S and
+            not MC.geometry_missing(self.body_geometry))
+        manual_ranges = (MC.sector_nearest_many(
+            scan, MC.DIRECTIONS, self.body_geometry)
+            if scan is not None and not MC.geometry_missing(self.body_geometry)
+            else {d: None for d in MC.DIRECTIONS})
+        manual_obstacles = {
+            d: bool(manual_lidar_valid and manual_ranges[d] is not None and
+                    manual_ranges[d] < self.stop_d)
+            for d in MC.DIRECTIONS
+        }
+        manual_side = (MC.side_nearest(scan, self.body_geometry)
+                       if scan is not None and manual_lidar_valid else None)
+        manual_gaps = ({d: MC.gap_nearest(scan, d, self.body_geometry)
+                        for d in MC.DIRECTIONS}
+                       if scan is not None and manual_lidar_valid else
+                       {d: None for d in MC.DIRECTIONS})
+        manual_evidence = {
+            'lidar': {'valid': manual_lidar_valid,
+                      'blocked': manual_obstacles,
+                      'ranges_m': manual_ranges,
+                      'side_blocked': bool(manual_lidar_valid and
+                                           manual_side is not None and
+                                           manual_side < self.stop_d),
+                      'gaps_blocked': {
+                          d: bool(manual_lidar_valid and manual_gaps[d] is not None
+                                  and manual_gaps[d] < self.stop_d)
+                          for d in MC.DIRECTIONS},
+                      'age_s': scan_age, 'stop_distance_m': self.stop_d},
+            'ultrasonic': {'valid': us_ok, 'blocked': bool(us_ok and us_stop),
+                           'range_m': us_range, 'age_s': us_age,
+                           'stop_distance_m': self.us_stop_d},
+        }
         # 超声波输入无效（无回波/断流/从未收到）必须单独成原因：无效态
         # 下 verdict 同时返回 stop=True（fail-closed），不能因此被误报成
         # "近距障碍 ultrasonic_stop"，页面/桥也就不会把它读成"畅通"。
@@ -977,6 +932,53 @@ class FusionNode(Node):
             us_stop=us_deny, us_reason=us_reason,
             motion_blocked=motion['blocked'],
             motion_reason='motion_%s' % (motion['reason'],))
+        dock = {'active': False, 'generation': None, 'checks': {}}
+        target = self._dock_target
+        if target is not None and target[0]:
+            active, generation, session, vx, wz, received = target
+            dock = {'active': active, 'generation': generation, 'session': session, 'checks': {}}
+            if now - received > 0.3 or now < received:
+                allowed, reason = False, 'dock_target_stale'
+            else:
+                directions = []
+                if vx != 0.0:
+                    directions.append('front' if vx > 0.0 else 'rear')
+                if wz != 0.0:
+                    directions.append('left' if wz > 0.0 else 'right')
+                scan = self.latest_scan
+                age = self.raw_frame_age(now)
+                ranges = (None if scan is None else
+                          MC.sector_nearest_many(scan, MC.DIRECTIONS, self.body_geometry))
+                side = None if scan is None else MC.side_nearest(scan, self.body_geometry)
+                for direction in directions:
+                    blocked, why = obstacle_blocked_checked(
+                        direction, scan, age, self.body_geometry,
+                        stop_distance=self.stop_d, stale_s=DEFAULT_SCAN_STALE_S,
+                        nearest=ranges, side=side)
+                    dock['checks'][direction] = {'blocked': blocked, 'reason': why}
+                    if blocked and allowed:
+                        allowed, reason = False, 'dock_%s' % why
+        reverse = {'allowed': False, 'left': False, 'right': False}
+        front_only = (not motion['blocked'] or
+                      (motion['direction'] == 'front' and
+                       motion['reason'] == 'front_blocked'))
+        if (result['action'] == 'stop' and ev['flowing'] and trusted_ok and
+                not us_deny and not dock['active'] and front_only):
+            scan = self.latest_scan
+            age = self.raw_frame_age(now)
+            if scan is not None and age is not None:
+                ranges = MC.sector_nearest_many(scan, MC.DIRECTIONS, self.body_geometry)
+                side = MC.side_nearest(scan, self.body_geometry)
+                checks = {}
+                for direction in ('rear', 'left', 'right'):
+                    blocked, _ = obstacle_blocked_checked(
+                        direction, scan, age, self.body_geometry,
+                        stop_distance=self.stop_d, stale_s=DEFAULT_SCAN_STALE_S,
+                        nearest=ranges, side=side)
+                    checks[direction] = not blocked
+                reverse['allowed'] = checks['rear']
+                reverse['left'] = checks['rear'] and checks['left']
+                reverse['right'] = checks['rear'] and checks['right']
         self.safety_seq += 1
         payload = {
             'v': SS.PERMISSION_SCHEMA,
@@ -984,6 +986,7 @@ class FusionNode(Node):
             'reason': reason,
             'seq': self.safety_seq,
             'ttl_s': self.safety_ttl_s,
+            'reverse': reverse,
             'raw': {'flowing': ev['flowing'], 'age': ev['age'],
                     'epoch': ev['epoch'], 'frames_ok': ev['frames_ok'],
                     'regressions': ev['regressions'],
@@ -1008,11 +1011,14 @@ class FusionNode(Node):
                        'ranges': motion['ranges'],
                        'age': motion['age'],
                        'stop_distance': motion['stop_distance']},
+            # 只用于手动通道按实际运动方向检查已知近障碍；传感器未知不表示畅通。
+            'manual_evidence': manual_evidence,
             # [B8] 三阶段停状态：zero_issued=本拍是否发零速命令；
             # issued=命令是否实际送出（含发布通道关闭时为 False）；
             # vehicle_stopped=底盘回传证实停住（True/False/None）。
             # 三件事分开记录，与 guard_bridge.write_record 同一口径，
             # 页面从这一处即可判断车辆真实状态，不再各处各说各话。
+            'dock': dock,
             'stop_stage': result.get('stop_stage'),
         }
         msg = String(data=json.dumps(payload, ensure_ascii=False,

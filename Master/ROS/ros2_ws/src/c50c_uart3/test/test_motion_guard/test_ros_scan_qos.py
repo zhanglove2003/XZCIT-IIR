@@ -1,19 +1,36 @@
-"""Exercise the guard's scan subscription with a real ROS 2 publisher."""
+"""Exercise the guard's scan subscription with a real ROS 2 publisher.
+
+ROS types are imported inside each test (after the package conftest restores the
+real modules) and a fresh ``rclpy.Context`` + context-bound executor is used, so
+legacy fake-ROS leakage in the same pytest process cannot corrupt these cases.
+ROS 类型在用例内导入（conftest 已先还原真实模块），并使用独立的
+``rclpy.Context`` 与绑定该 ctx 的 executor，避免同进程伪 ROS 泄漏污染。
+"""
 import math
 import time
+import types
 
 import pytest
 
-rclpy = pytest.importorskip('rclpy')
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan, Range
+pytest.importorskip('rclpy')
 
-from c50c_uart3.chassis_cmd.guard_bridge import MotionLicenseBridge
+
+def _spin(node, executor, timeout_sec=0.02):
+    import rclpy
+    rclpy.spin_once(node, executor=executor, timeout_sec=timeout_sec)
 
 
 def test_guard_receives_best_effort_scan_and_stops_when_it_stales():
-    rclpy.init()
-    node = rclpy.create_node('guard_scan_qos_test')
+    import rclpy
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import LaserScan, Range
+
+    from c50c_uart3.chassis_cmd.guard_bridge import MotionLicenseBridge
+
+    ctx = rclpy.Context()
+    rclpy.init(context=ctx)
+    node = rclpy.create_node('guard_scan_qos_test', context=ctx)
+    executor = rclpy.executors.SingleThreadedExecutor(context=ctx)
     try:
         bridge = MotionLicenseBridge(license_timeout_s=2.0)
         bridge.attach(node, scan_topic='/test_guard_scan_qos')
@@ -31,7 +48,7 @@ def test_guard_receives_best_effort_scan_and_stops_when_it_stales():
         while bridge._scan[0] is None and time.monotonic() < deadline:
             scan.header.stamp = node.get_clock().now().to_msg()
             publisher.publish(scan)
-            rclpy.spin_once(node, timeout_sec=0.02)
+            _spin(node, executor)
         assert bridge._scan[0] is not None, 'guard did not receive best-effort scan'
 
         bridge.on_ultrasonic(Range(range=1.0))
@@ -45,11 +62,14 @@ def test_guard_receives_best_effort_scan_and_stops_when_it_stales():
 
         time.sleep(0.35)
         bridge.on_ultrasonic(Range(range=1.0))
+        assert bridge.tick_record_only().decision[4] == 'no_demand'
+        assert not bridge.guard.stopped
+        bridge.on_command('auto', (0.2, 0.0, 0.0))
         assert bridge.tick_record_only().decision[4] == 'scan_stale'
         assert bridge.guard.stopped
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.shutdown(context=ctx)
 
 
 def test_guard_receives_best_effort_ultrasonic_over_topic():
@@ -60,8 +80,16 @@ def test_guard_receives_best_effort_ultrasonic_over_topic():
     ``qos_profile_sensor_data``（BEST_EFFORT），DDS 层不匹配，订阅恒收 0 条。
     同一 attach() 里 scan 用了 sensor data，唯独超声漏改。
     """
-    rclpy.init()
-    node = rclpy.create_node('guard_ultrasonic_qos_test')
+    import rclpy
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Range
+
+    from c50c_uart3.chassis_cmd.guard_bridge import MotionLicenseBridge
+
+    ctx = rclpy.Context()
+    rclpy.init(context=ctx)
+    node = rclpy.create_node('guard_ultrasonic_qos_test', context=ctx)
+    executor = rclpy.executors.SingleThreadedExecutor(context=ctx)
     try:
         bridge = MotionLicenseBridge(license_timeout_s=2.0)
         bridge.attach(node, ultrasonic_topic='/test_guard_ultra_qos')
@@ -73,12 +101,12 @@ def test_guard_receives_best_effort_ultrasonic_over_topic():
         deadline = time.monotonic() + 3.0
         while bridge._ultra[0] is None and time.monotonic() < deadline:
             publisher.publish(msg)
-            rclpy.spin_once(node, timeout_sec=0.02)
+            _spin(node, executor)
         assert bridge._ultra[0] == pytest.approx(1.25), (
             'guard 未从 BEST_EFFORT 发布端收到超声读数（QoS 不匹配）')
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.shutdown(context=ctx)
 
 
 def test_stale_topic_reading_does_not_overwrite_newer_status_frame():
@@ -88,14 +116,18 @@ def test_stale_topic_reading_does_not_overwrite_newer_status_frame():
     单调时刻，话题消息多绕一趟 DDS 才到，天然更旧；若只按到达顺序覆盖，
     一条旧读数会把更新的状态帧读数冲掉（stale-wins）。
     """
+    from c50c_uart3.chassis_cmd.guard_bridge import MotionLicenseBridge
+
     bridge = MotionLicenseBridge(license_timeout_s=2.0)
 
     # 状态帧直读：串口帧在 t=10.0 采样，读到 0.30 m。
-    bridge.on_ultrasonic(Range(range=0.30), source='status_frame', stamp_mono=10.0)
+    bridge.on_ultrasonic(types.SimpleNamespace(range=0.30),
+                         source='status_frame', stamp_mono=10.0)
     assert bridge._ultra == (pytest.approx(0.30), pytest.approx(10.0))
 
     # 话题消息在 t=10.05 才到，携带的是更早采样(9.98)的 0.45 m 读数。
-    bridge.on_ultrasonic(Range(range=0.45), source='topic', stamp_mono=9.98)
+    bridge.on_ultrasonic(types.SimpleNamespace(range=0.45),
+                         source='topic', stamp_mono=9.98)
 
     assert bridge._ultra[0] == pytest.approx(0.30), '旧话题读数覆盖了较新的状态帧读数'
     assert bridge._ultra[1] == pytest.approx(10.0)
@@ -103,7 +135,11 @@ def test_stale_topic_reading_does_not_overwrite_newer_status_frame():
 
 def test_equal_timestamp_from_topic_is_ignored_against_status_frame():
     """同一采样时刻，状态帧口径优先，避免同帧双写抖动。"""
+    from c50c_uart3.chassis_cmd.guard_bridge import MotionLicenseBridge
+
     bridge = MotionLicenseBridge(license_timeout_s=2.0)
-    bridge.on_ultrasonic(Range(range=0.30), source='status_frame', stamp_mono=10.0)
-    bridge.on_ultrasonic(Range(range=0.45), source='topic', stamp_mono=10.0)
+    bridge.on_ultrasonic(types.SimpleNamespace(range=0.30),
+                         source='status_frame', stamp_mono=10.0)
+    bridge.on_ultrasonic(types.SimpleNamespace(range=0.45),
+                         source='topic', stamp_mono=10.0)
     assert bridge._ultra[0] == pytest.approx(0.30)

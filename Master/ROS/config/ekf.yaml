@@ -19,12 +19,12 @@ ekf_filter_node:
     base_link_frame: base_link
     world_frame: odom         # 只发 odom→base_link，map→odom 留给 slam/amcl
 
-    # 编码器：只取体坐标系 vx 速度，不融合绝对 x,y（避免与 EKF 航向不同步导致 yaw 跳变）
+    # 编码器：融合体坐标系 vx 和 yaw 角速度，不融合绝对 x,y。
     odom0: /odom_candidate
     odom0_config: [false, false, false,
                    false, false, false,
                    true,  false, false,
-                   false, false, false,
+                   false, false, true,
                    false, false, false]
     odom0_differential: false
     odom0_relative: false

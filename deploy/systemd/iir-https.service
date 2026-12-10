@@ -1,0 +1,17 @@
+[Unit]
+Description=IIR HTTPS reverse proxy
+# Keep independent from iir.target (like iir-ota-agent.service) so restarting
+# iir.target during host OTA never severs or deadlocks in-flight HTTPS OTA calls.
+# 独立于 iir.target（与 iir-ota-agent.service 一致），防止主机 OTA 重启
+# iir.target 时中断或死锁正在进行的 HTTPS OTA 请求与恢复通道。
+Wants=iir-web.service
+After=iir-web.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_CADDY_BIN} run --config ${IIR_DEPLOY_DIR}/Caddyfile --adapter caddyfile
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

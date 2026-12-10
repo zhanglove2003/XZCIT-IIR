@@ -1,7 +1,7 @@
 //! 运动许可与鉴权中枢（蓝图 §4.3(1)、§3.1 safety.rs）。
 //!
 //! 逐字移植旧实现的协议行为，依据：
-//! - `motion_license` 会话校验与 350ms 超时锁停：
+//! - `motion_license` 会话校验与 550ms 超时锁停：
 //!   旧 `patrol.py::MotionLicense`（patrol.py:651-822，`SESSION_TIMEOUT_S = 0.350`）；
 //! - admin SHA-256 登录：旧 `manual_forward.py::ManualForwardControl.login`
 //!   （manual_forward.py:51-63，用户名恒等 `admin`，密码 SHA-256 摘要与
@@ -26,9 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::Config;
+use crate::state::ManualView;
 
 // ---------------------------------------------------------------------------
 // 时间基准：进程内单调时钟（旧实现 time.monotonic 的对应物）。
@@ -49,13 +50,13 @@ pub fn now_ms() -> u64 {
 /// 许可心跳发送周期（前端 Blob Web Worker，ms）。蓝图 §4.3(1)。
 #[allow(dead_code)] // 协议常量：蓝图 §4.3 记载的前端周期，服务端判定不直接使用
 pub const LICENSE_HEARTBEAT_MS: u64 = 100;
-/// 许可超时锁停阈值（ms）：断流超过 350ms 服务端立即撤销下游授权并锁停。
-pub const LICENSE_TTL_MS: u64 = 350;
+/// 许可超时锁停阈值（ms）：断流超过 550ms 服务端立即撤销下游授权并锁停。
+pub const LICENSE_TTL_MS: u64 = 550;
 /// 手动心跳续期周期（前端按住方向键期间每 150ms 续期一次）。蓝图 §4.3(1)。
 #[allow(dead_code)] // 协议常量：蓝图 §4.3 记载的前端周期，服务端判定不直接使用
 pub const MANUAL_HEARTBEAT_PERIOD_MS: u64 = 150;
 /// 手动心跳超时（ms）：超时未收到自动归零停机（manual_forward.py:17）。
-pub const MANUAL_HEARTBEAT_TIMEOUT_MS: u64 = 350;
+pub const MANUAL_HEARTBEAT_TIMEOUT_MS: u64 = 550;
 /// 手动速度重发周期（manual_forward.py:18）。
 #[allow(dead_code)] // 协议常量：蓝图 §4.3 记载的前端周期，服务端判定不直接使用
 pub const MANUAL_PUBLISH_PERIOD_MS: u64 = 100;
@@ -168,7 +169,7 @@ pub struct Manual {
     pub steal_warned: bool,
     /// 登录顶替凭证：最近一次登录成功时发放的一次性授权（发放时刻 ms）。
     /// 登录后第一个带**新会话号**的许可心跳即可行使立即接管（2026-11-23
-    /// 用户裁决：最新登录顶替旧登录，不等旧会话 350ms 断流）。窗口 10s，
+    /// 用户裁决：最新登录顶替旧登录，不等旧会话 550ms 断流）。窗口 10s，
     /// 过期/被行使/被更新登录覆盖自然失效。None = 无待行使的顶替权。
     pub login_takeover_at: Option<u64>,
     /// 登录顶替凭证绑定的目标许可会话号：Some(sid) 时仅允许该会话号行使顶替，
@@ -192,6 +193,19 @@ impl Manual {
             steal_warned: false,
             login_takeover_at: None,
             login_takeover_session: None,
+        }
+    }
+
+    pub(crate) fn view(&self, now_ms: u64) -> ManualView {
+        ManualView {
+            active: self.owner.is_some(),
+            beats: self.beats,
+            direction: self.direction.clone(),
+            input: self.speed,
+            remaining: self
+                .deadline_ms
+                .map(|deadline| ((deadline as f64 - now_ms as f64) / 1000.0).max(0.0)),
+            stops: self.stops,
         }
     }
 }
@@ -278,6 +292,24 @@ impl NavGoal {
             rid: None,
         }
     }
+
+    /// Build the public view from the caller's already borrowed navigation state.
+    /// 调用方直接用已借用的导航状态生成公开视图。
+    pub(crate) fn view(&self) -> Value {
+        let now = now_ms();
+        json!({
+            "state": self.state,
+            "goal": self.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
+            "age": self.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
+            "feedback": Value::Null,
+            "feedback_age": Value::Null,
+            "result": self.result,
+            "error": self.error,
+            "plan_error": "",
+            "client": crate::ros::ota_nav_evidence(now).1,
+            "seq": self.seq,
+        })
+    }
 }
 
 /// 控制域总状态：一次一把锁（操作都是 O(1)/O(n小)，20Hz 轮询无争用问题）。
@@ -286,6 +318,9 @@ pub struct Control {
     pub server_session_id: String,
     /// admin 密码摘要（`OPI_WEB_PASSWORD_SHA256`）；None = 拒绝一切登录。
     pub password_sha256: Option<String>,
+    /// Unified admin token (`IIR_ADMIN_TOKEN`, falling back to `IIR_OTA_ADMIN_TOKEN`).
+    /// 统一管理员令牌（优先读取 `IIR_ADMIN_TOKEN`，兼容回退 `IIR_OTA_ADMIN_TOKEN`）。
+    pub admin_token: Option<String>,
     /// `OPI_BOOT_MARKER` 路径（开机 20s 倒计时标记文件）。
     pub boot_marker: PathBuf,
     /// Fake 引擎算出的当前地图内容标识（sha256 前 16 位）。
@@ -351,6 +386,7 @@ pub fn init_hub(cfg: &Config) -> &'static Hub {
         control: Mutex::new(Control {
             server_session_id,
             password_sha256: cfg.password_sha256.clone(),
+            admin_token: cfg.admin_token.clone(),
             boot_marker: cfg.boot_marker.clone(),
             current_map_id: None,
             map_seq_last: 0,
@@ -369,7 +405,10 @@ pub fn init_hub(cfg: &Config) -> &'static Hub {
             live_sessions: HashSet::new(),
             live_controls: HashSet::new(),
         }),
-        wslog: Mutex::new(WsLog { items: Vec::new(), last_frame_ms: 0 }),
+        wslog: Mutex::new(WsLog {
+            items: Vec::new(),
+            last_frame_ms: 0,
+        }),
         conn_seq: AtomicU64::new(1),
     };
     HUB.get_or_init(|| hub)
@@ -377,7 +416,8 @@ pub fn init_hub(cfg: &Config) -> &'static Hub {
 
 /// 取全局中枢；未初始化视为装配错误。
 pub fn global() -> &'static Hub {
-    HUB.get().expect("Hub not initialized: call init_hub() in main")
+    HUB.get()
+        .expect("Hub not initialized: call init_hub() in main")
 }
 
 impl Hub {
@@ -449,7 +489,7 @@ impl Hub {
         ttl_ms: Option<u64>,
     ) -> Result<(), &'static str> {
         let now = now_ms();
-        // 客户端 ttl 仅做参考记录；服务端超时一律按 350ms 判（不信任客户端
+        // 客户端 ttl 仅做参考记录；服务端超时一律按 550ms 判（不信任客户端
         // 时间戳与窗口声明——patrol.py:659-661）。异常大的 ttl 视为无效。
         let _ttl = ttl_ms.unwrap_or(LICENSE_TTL_MS).min(5_000);
         if session_id.is_empty() {
@@ -457,7 +497,7 @@ impl Hub {
         }
         let mut ctl = self.control.lock().expect("control poisoned");
         // 登录顶替凭证（2026-11-23 用户裁决：最新登录顶替旧登录）：登录后
-        // 窗口内带目标会话号的心跳立即接管，不等旧会话 350ms 断流。
+        // 窗口内带目标会话号的心跳立即接管，不等旧会话 550ms 断流。
         let login_takeover = Self::login_takeover_active(&ctl, now, session_id);
         enum SessionMove {
             Keep,
@@ -551,9 +591,9 @@ impl Hub {
     /// （std Mutex 不可重入，禁止在持锁时再走 locking 包装）。
     fn license_snapshot_locked(ctl: &Control, now: u64) -> Value {
         let lic = &ctl.license;
-        let age_s = lic.last_rx_ms.map(|t| {
-            (now.saturating_sub(t) as f64 / 1000.0 * 1000.0).round() / 1000.0
-        });
+        let age_s = lic
+            .last_rx_ms
+            .map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 1000.0).round() / 1000.0);
         json!({
             "session": lic.session,
             "seq": lic.last_seq,
@@ -574,7 +614,7 @@ impl Hub {
         }
     }
 
-    /// 许可看护节拍：断流超过 350ms 时上报一次失效并锁停
+    /// 许可看护节拍：断流超过 550ms 时上报一次失效并锁停
     /// （patrol.py::report_lost + on_lost('license_lost')）。
     /// 返回本次节拍是否发生了失效事件。
     pub fn license_tick(&self) -> bool {
@@ -592,7 +632,7 @@ impl Hub {
             return false;
         }
         ctl.license.lost_reported = true;
-        // 撤销下游授权并锁停巡航（蓝图 §4.3(1)：350ms 断流 → 立即锁停）。
+        // 撤销下游授权并锁停巡航（超过许可超时阈值后立即锁停）。
         if ctl.patrol.status == "running" {
             ctl.patrol.status = "stopped";
             ctl.patrol.stop_reason = "license_lost".to_string();
@@ -692,6 +732,57 @@ impl Hub {
 
     // -- 手动控制（manual_forward.py 的移植） ------------------------------
 
+    /// Verify an admin token or fallback SHA-256 passphrase in constant time.
+    /// 使用常数时间比较校验管理员令牌或口令 SHA-256 摘要，任一命中即通过。
+    /// Both comparisons always run (no early return) so timing does not leak
+    /// which credential matched. 两个比较都执行、不做提前返回，避免时序泄露。
+    fn check_token_locked(ctl: &Control, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let mut ok = false;
+        if let Some(configured) = ctl.admin_token.as_deref() {
+            ok |= ct_eq(token.as_bytes(), configured.as_bytes());
+        }
+        if let Some(configured_sha) = ctl.password_sha256.as_deref() {
+            ok |= ct_eq(
+                sha256_hex(token.as_bytes()).as_bytes(),
+                configured_sha.as_bytes(),
+            );
+        }
+        ok
+    }
+
+    /// Public constant-time token verification for HTTP `/api/auth/verify`.
+    /// 供 HTTP `/api/auth/verify` 接口使用的常数时间令牌校验。
+    pub fn verify_admin_token(&self, token: &str) -> bool {
+        let ctl = self.control.lock().expect("control poisoned");
+        Self::check_token_locked(&ctl, token)
+    }
+
+    /// Authenticate a control WebSocket connection using the unified admin token.
+    /// 使用统一管理员令牌鉴权控制 WebSocket 连接并绑定许可接管会话。
+    pub fn manual_login_token_with_session(
+        &self,
+        conn: u64,
+        token: &str,
+        session_id: Option<&str>,
+    ) -> bool {
+        let mut ctl = self.control.lock().expect("control poisoned");
+        if Self::check_token_locked(&ctl, token) {
+            ctl.manual.authenticated.insert(conn);
+            ctl.manual.login_takeover_at = Some(now_ms());
+            ctl.manual.login_takeover_session = session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            true
+        } else {
+            ctl.manual.authenticated.remove(&conn);
+            false
+        }
+    }
+
     /// admin 登录（manual_forward.py:51-63）。失败时同时登出该连接。
     #[allow(dead_code)] // 兼容不带 session_id 的调用方与现有单测
     pub fn manual_login(&self, conn: u64, username: &str, password: &str) -> bool {
@@ -713,7 +804,10 @@ impl Hub {
             return false;
         };
         let user_ok = ct_eq(username.as_bytes(), b"admin");
-        let pass_ok = ct_eq(sha256_hex(password.as_bytes()).as_bytes(), configured.as_bytes());
+        let pass_ok = ct_eq(
+            sha256_hex(password.as_bytes()).as_bytes(),
+            configured.as_bytes(),
+        );
         if user_ok && pass_ok {
             ctl.manual.authenticated.insert(conn);
             // 最新登录顶替旧登录（2026-11-23 用户裁决）：发放一次性顶替凭证。
@@ -732,7 +826,12 @@ impl Hub {
     }
 
     pub fn manual_authenticated(&self, conn: u64) -> bool {
-        self.control.lock().expect("control poisoned").manual.authenticated.contains(&conn)
+        self.control
+            .lock()
+            .expect("control poisoned")
+            .manual
+            .authenticated
+            .contains(&conn)
     }
 
     /// 手动接管（manual_start）。成功后回发 manual_started 由调用方负责。
@@ -778,8 +877,7 @@ impl Hub {
             ("left", 0.0, -1.0),
             ("right", 0.0, 1.0),
         ];
-        let Some((_, x_sign, z_sign)) =
-            directions.iter().find(|(name, _, _)| *name == direction)
+        let Some((_, x_sign, z_sign)) = directions.iter().find(|(name, _, _)| *name == direction)
         else {
             return Err("未知控制方向".to_string());
         };
@@ -810,12 +908,18 @@ impl Hub {
         let now = now_ms();
         let m = &mut ctl.manual;
         m.cmd = (*x_sign * speed, *z_sign * speed);
+        // Mirror manual steering only; nav/auto paths never read prefs.
+        // 仅镜像手动转向；导航/自动路径从不读取偏好。
+        m.cmd.1 = crate::prefs::steer_wz(
+            m.cmd.1,
+            crate::prefs::global().snapshot().manual_steer_invert,
+        );
         m.speed = speed;
         m.direction = direction.to_string();
         m.owner = Some(conn);
         m.last_heartbeat_ms = now;
         m.deadline_ms = deadline;
-        m.steal_warned = false;   // 重新持有：允许下一次被顶替提示
+        m.steal_warned = false; // 重新持有：允许下一次被顶替提示
         Ok(())
     }
 
@@ -832,9 +936,7 @@ impl Hub {
             // owner 为 None = 空闲（自己刚被锁停拦截/还没持到），静默，
             // 不报「被接管」误报。
             if let Some(o) = ctl.manual.owner {
-                if o != conn
-                    && ctl.manual.authenticated.contains(&conn)
-                    && !ctl.manual.steal_warned
+                if o != conn && ctl.manual.authenticated.contains(&conn) && !ctl.manual.steal_warned
                 {
                     ctl.manual.steal_warned = true;
                     return Some("手动控制权已被其他页面接管".to_string());
@@ -843,8 +945,8 @@ impl Hub {
             return None;
         }
         ctl.manual.steal_warned = false;
-        let timeout = now.saturating_sub(ctl.manual.last_heartbeat_ms)
-            > MANUAL_HEARTBEAT_TIMEOUT_MS;
+        let timeout =
+            now.saturating_sub(ctl.manual.last_heartbeat_ms) > MANUAL_HEARTBEAT_TIMEOUT_MS;
         let expired = ctl.manual.deadline_ms.is_some_and(|d| now >= d);
         if timeout || expired {
             Self::manual_stop_locked(&mut ctl);
@@ -877,11 +979,14 @@ impl Hub {
 
     /// 引擎节拍：心跳超时 / timed 到期 → 归零停机（manual_forward.py::tick）。
     pub fn manual_tick(&self) {
-        let now = now_ms();
+        self.manual_tick_at(now_ms());
+    }
+
+    fn manual_tick_at(&self, now: u64) {
         let mut ctl = self.control.lock().expect("control poisoned");
         if ctl.manual.owner.is_some() {
-            let timeout = now.saturating_sub(ctl.manual.last_heartbeat_ms)
-                > MANUAL_HEARTBEAT_TIMEOUT_MS;
+            let timeout =
+                now.saturating_sub(ctl.manual.last_heartbeat_ms) > MANUAL_HEARTBEAT_TIMEOUT_MS;
             let expired = ctl.manual.deadline_ms.is_some_and(|d| now >= d);
             if timeout || expired {
                 Self::manual_stop_locked(&mut ctl);
@@ -923,11 +1028,7 @@ impl Hub {
     // -- 多航点巡航（patrol.py::validate_route / PatrolRunner 的仿真化） --
 
     /// 保存路线（patrol_save）。绑定当前地图标识，文案逐字对齐旧实现。
-    pub fn patrol_save(
-        &self,
-        raw_points: &Value,
-        map_id: Option<&str>,
-    ) -> (bool, String) {
+    pub fn patrol_save(&self, raw_points: &Value, map_id: Option<&str>) -> (bool, String) {
         let mut ctl = self.control.lock().expect("control poisoned");
         let Some(cur) = ctl.current_map_id.clone() else {
             return (
@@ -960,14 +1061,15 @@ impl Hub {
         for p in list {
             // 蓝图 §4.3(1)：[{x,y},...]；旧实现：[[x,y],...]。两者都收。
             let (x, y) = match p {
-                Value::Array(arr) if arr.len() >= 2 => {
-                    match (arr[0].as_f64(), arr[1].as_f64()) {
-                        (Some(x), Some(y)) => (x, y),
-                        _ => return (false, "航点坐标不是数字".to_string()),
-                    }
-                }
+                Value::Array(arr) if arr.len() >= 2 => match (arr[0].as_f64(), arr[1].as_f64()) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => return (false, "航点坐标不是数字".to_string()),
+                },
                 Value::Object(obj) => {
-                    match (obj.get("x").and_then(Value::as_f64), obj.get("y").and_then(Value::as_f64)) {
+                    match (
+                        obj.get("x").and_then(Value::as_f64),
+                        obj.get("y").and_then(Value::as_f64),
+                    ) {
                         (Some(x), Some(y)) => (x, y),
                         _ => return (false, "航点坐标不是数字".to_string()),
                     }
@@ -1000,8 +1102,16 @@ impl Hub {
                 );
             }
         }
-        ctl.patrol.route = Some(Route { map_id: cur, points: pts });
-        let n = ctl.patrol.route.as_ref().map(|r| r.points.len()).unwrap_or(0);
+        ctl.patrol.route = Some(Route {
+            map_id: cur,
+            points: pts,
+        });
+        let n = ctl
+            .patrol
+            .route
+            .as_ref()
+            .map(|r| r.points.len())
+            .unwrap_or(0);
         (true, format!("已保存 {n} 个航点"))
     }
 
@@ -1016,7 +1126,10 @@ impl Hub {
             return (false, "没有已保存的路线".to_string());
         };
         let Some(cur) = ctl.current_map_id.clone() else {
-            return (false, "当前地图未知（未指定地图文件），不能保存路线".to_string());
+            return (
+                false,
+                "当前地图未知（未指定地图文件），不能保存路线".to_string(),
+            );
         };
         if route.map_id != cur {
             Self::lock_locked(&mut ctl, "global_stop");
@@ -1043,9 +1156,10 @@ impl Hub {
         let ctl = self.control.lock().expect("control poisoned");
         let licensed = Self::license_fresh_locked(&ctl, now);
         let patrol = &ctl.patrol;
-        let route_pts: Option<Vec<Vec<f64>>> = patrol.route.as_ref().map(|r| {
-            r.points.iter().map(|(x, y)| vec![*x, *y]).collect()
-        });
+        let route_pts: Option<Vec<Vec<f64>>> = patrol
+            .route
+            .as_ref()
+            .map(|r| r.points.iter().map(|(x, y)| vec![*x, *y]).collect());
         let goal = match (&patrol.route, patrol.status) {
             (Some(r), "running") => {
                 let (x, y) = r.points[patrol.index.min(r.points.len() - 1)];
@@ -1066,6 +1180,12 @@ impl Hub {
         } else {
             ("ok", if released { "ok" } else { "not_released" })
         };
+        let (ota_valid, _) = crate::ros::ota_nav_evidence(now);
+        let ota_timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let nav = ctl.nav.view();
         json!({
             "t": "patrol_status",
             "map_id": patrol.route.as_ref().map(|r| r.map_id.clone()),
@@ -1089,6 +1209,9 @@ impl Hub {
             "license_state": license_state,
             "gate": gate,
             "route": route_pts,
+            "nav": nav,
+            "ota_valid": ota_valid,
+            "ota_timestamp": ota_timestamp,
             "session": {
                 "live": ctl.live_sessions.len(),
                 "lost": ctl.session_lost,
@@ -1103,7 +1226,7 @@ impl Hub {
         let mut ctl = self.control.lock().expect("control poisoned");
         if !x.is_finite() || !y.is_finite() || th.is_some_and(|t| !t.is_finite()) {
             ctl.nav.error = "目标坐标不是数字".to_string();
-            return (false, self.nav_view_locked(&ctl));
+            return (false, ctl.nav.view());
         }
         let now = now_ms();
         ctl.nav.seq += 1;
@@ -1112,7 +1235,7 @@ impl Hub {
         ctl.nav.goal_t_ms = Some(now);
         ctl.nav.result.clear();
         ctl.nav.error.clear();
-        (true, self.nav_view_locked(&ctl))
+        (true, ctl.nav.view())
     }
 
     /// 取消当前单点导航或清除残留目标（nav_cancel）。巡航运行中一并停止巡航；无目标且已在 idle 时返回 (false, view)。
@@ -1124,7 +1247,7 @@ impl Hub {
         let has_residual = ctl.nav.goal.is_some() || ctl.nav.state != "idle";
         if !active_motion && !has_residual {
             ctl.nav.error = "当前没有导航目标".to_string();
-            return (false, self.nav_view_locked(&ctl));
+            return (false, ctl.nav.view());
         }
         if patrol_running {
             ctl.patrol.status = "stopped";
@@ -1139,30 +1262,13 @@ impl Hub {
             String::new()
         };
         ctl.nav.error.clear();
-        (true, self.nav_view_locked(&ctl))
+        (true, ctl.nav.view())
     }
 
     /// 导航状态视图（nav_goal.py::_snapshot_locked 的字段）。
     pub fn nav_view(&self) -> Value {
         let ctl = self.control.lock().expect("control poisoned");
-        self.nav_view_locked(&ctl)
-    }
-
-    fn nav_view_locked(&self, ctl: &Control) -> Value {
-        let nav = &ctl.nav;
-        let now = now_ms();
-        json!({
-            "state": nav.state,
-            "goal": nav.goal.map(|g| json!({"x": g.x, "y": g.y, "yaw": g.yaw})),
-            "age": nav.goal_t_ms.map(|t| (now.saturating_sub(t) as f64 / 1000.0 * 10.0).round() / 10.0),
-            "feedback": Value::Null,
-            "feedback_age": Value::Null,
-            "result": nav.result,
-            "error": nav.error,
-            "plan_error": "",
-            "client": true,
-            "seq": nav.seq,
-        })
+        ctl.nav.view()
     }
 
     // -- 超声波 / 重定位 ---------------------------------------------------
@@ -1183,10 +1289,7 @@ impl Hub {
         if ctl.nav.state == "sending" || ctl.nav.state == "active" {
             return Some("点图导航进行中，请先取消导航后再重定位");
         }
-        if matches!(
-            ctl.patrol.status,
-            "running" | "holding_goal" | "cancelling"
-        ) {
+        if matches!(ctl.patrol.status, "running" | "holding_goal" | "cancelling") {
             return Some("巡航运行中，请先停止巡航后再重定位");
         }
         None
@@ -1221,18 +1324,14 @@ impl Hub {
         } else {
             ctl.live_sessions.remove(&conn);
         }
+        // Gate live camera preview on control authentication (unauthenticated state only views overview).
+        // 控制页相机实时流需登录后启用（未登录态仅允许只读查看概览）。
         if control_page && ctl.manual.authenticated.contains(&conn) {
             ctl.live_controls.insert(conn);
         } else {
             ctl.live_controls.remove(&conn);
         }
         (live, control_page)
-    }
-
-    /// 控制页未登录时的提示只发一次的判定辅助（web_debug.py:2620-2628）。
-    pub fn manual_logged_in(&self, conn: u64) -> bool {
-        self.control.lock().expect("control poisoned")
-            .manual.authenticated.contains(&conn)
     }
 
     /// 任何实时消息都算会话存活（许可帧、view 心跳）。
@@ -1244,7 +1343,12 @@ impl Hub {
 
     /// 视频通道：是否存在「已登录且在控制页」的会话（推相机）。
     pub fn has_live_control(&self) -> bool {
-        !self.control.lock().expect("control poisoned").live_controls.is_empty()
+        !self
+            .control
+            .lock()
+            .expect("control poisoned")
+            .live_controls
+            .is_empty()
     }
 
     /// 会话看护节拍（patrol.py::patrol_tick + _patrol_session_lost）：
@@ -1319,6 +1423,37 @@ impl Hub {
 }
 
 #[cfg(test)]
+impl Hub {
+    /// Reset runtime control state to a clean "stopped" baseline for tests so
+    /// that ordering across tests (serial or parallel) does not leak state.
+    /// 为测试将控制运行时状态重置为干净的「已停止」基线，消除用例间
+    /// （串行或并行）的状态泄漏。
+    pub(crate) fn reset_for_test(&self) {
+        let mut ctl = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        ctl.current_map_id = None;
+        ctl.map_seq_last = 0;
+        ctl.license = License::new();
+        ctl.manual = Manual::new();
+        ctl.patrol = Patrol::new();
+        ctl.nav = NavGoal::new();
+        ctl.cruise_on = false;
+        ctl.locked = true;
+        ctl.lock_reason = "global_stop".into();
+        ctl.user_locked = false;
+        ctl.us_latched = false;
+        ctl.relocal_busy = false;
+        ctl.live_t_ms = None;
+        ctl.session_lost.clear();
+        ctl.live_sessions.clear();
+        ctl.live_controls.clear();
+        drop(ctl);
+        let mut log = self.wslog.lock().unwrap_or_else(|e| e.into_inner());
+        log.items.clear();
+        log.last_frame_ms = 0;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1328,6 +1463,7 @@ mod tests {
             control: Mutex::new(Control {
                 server_session_id: "test-server-session".into(),
                 password_sha256: None,
+                admin_token: None,
                 boot_marker: PathBuf::new(),
                 current_map_id: None,
                 map_seq_last: 0,
@@ -1346,7 +1482,10 @@ mod tests {
                 live_sessions: HashSet::new(),
                 live_controls: HashSet::new(),
             }),
-            wslog: Mutex::new(WsLog { items: Vec::new(), last_frame_ms: 0 }),
+            wslog: Mutex::new(WsLog {
+                items: Vec::new(),
+                last_frame_ms: 0,
+            }),
             conn_seq: AtomicU64::new(1),
         }
     }
@@ -1357,7 +1496,8 @@ mod tests {
     #[test]
     fn test_license_release_only_holder_and_readopt() {
         let hub = test_hub();
-        hub.license_accept("sess-a", 1, None).expect("首次心跳 Adopt");
+        hub.license_accept("sess-a", 1, None)
+            .expect("首次心跳 Adopt");
 
         // 非持有者释放：无效，持有会话不动
         assert!(!hub.license_release("sess-b"));
@@ -1376,9 +1516,36 @@ mod tests {
         }
 
         // 释放后同会话号（seq 继续递增）可直接重新 Adopt
-        hub.license_accept("sess-a", 2, None).expect("释放后重新 Adopt");
+        hub.license_accept("sess-a", 2, None)
+            .expect("释放后重新 Adopt");
         let ctl = hub.control.lock().unwrap();
         assert_eq!(ctl.license.session.as_deref(), Some("sess-a"));
+    }
+
+    #[test]
+    fn test_web_license_fresh_through_550_ms() {
+        let hub = test_hub();
+        let mut ctl = hub.control.lock().unwrap();
+        ctl.license.last_rx_ms = Some(1_000);
+        assert!(Hub::license_fresh_locked(&ctl, 1_550));
+        assert!(!Hub::license_fresh_locked(&ctl, 1_551));
+    }
+
+    #[test]
+    fn test_manual_watchdog_accepts_550_ms_and_stops_at_551_ms() {
+        let hub = test_hub();
+        {
+            let mut ctl = hub.control.lock().unwrap();
+            ctl.manual.owner = Some(7);
+            ctl.manual.cmd = (0.4, 0.0);
+            ctl.manual.last_heartbeat_ms = 1_000;
+        }
+        hub.manual_tick_at(1_550);
+        assert_eq!(hub.control.lock().unwrap().manual.owner, Some(7));
+        hub.manual_tick_at(1_551);
+        let ctl = hub.control.lock().unwrap();
+        assert_eq!(ctl.manual.owner, None);
+        assert_eq!(ctl.manual.cmd, (0.0, 0.0));
     }
 
     /// 空会话号释放：直接忽略。
@@ -1392,7 +1559,7 @@ mod tests {
     }
 
     /// 登录顶替（2026-11-23 用户裁决）：登录后窗口内新会话号心跳立即接管
-    /// 旧会话（不等 350ms 断流），凭证一次性消费；旧会话续跳被拒。
+    /// 旧会话（不等 550ms 断流），凭证一次性消费；旧会话续跳被拒。
     #[test]
     fn test_login_takeover_immediate_and_one_shot() {
         let hub = test_hub();
@@ -1405,10 +1572,10 @@ mod tests {
         );
 
         // 登录发放凭证：窗口内新会话心跳立即接管，锁停一次（license_lost）
-        hub.control.lock().unwrap().password_sha256 =
-            Some(sha256_hex(b""));
+        hub.control.lock().unwrap().password_sha256 = Some(sha256_hex(b""));
         assert!(hub.manual_login(7, "admin", ""));
-        hub.license_accept("sess-new", 1, None).expect("登录顶替接管");
+        hub.license_accept("sess-new", 1, None)
+            .expect("登录顶替接管");
         {
             let ctl = hub.control.lock().unwrap();
             assert_eq!(ctl.license.session.as_deref(), Some("sess-new"));
@@ -1425,7 +1592,7 @@ mod tests {
         );
     }
 
-    /// 登录顶替窗口过期：凭证失效，回到「等 350ms 断流」原语义。
+    /// 登录顶替窗口过期：凭证失效，回到「等 550ms 断流」原语义。
     /// 窗口判定提为 login_takeover_active(now) 后可注入未来时刻直测；
     /// 整链行为以 login_takeover_active=false 时回到 mismatch 拒绝为准。
     #[test]
@@ -1473,7 +1640,10 @@ mod tests {
         {
             let ctl = hub.control.lock().unwrap();
             assert_eq!(ctl.license.session.as_deref(), Some("sess-a"));
-            assert!(ctl.manual.login_takeover_at.is_some(), "凭证未被旁路页面消费");
+            assert!(
+                ctl.manual.login_takeover_at.is_some(),
+                "凭证未被旁路页面消费"
+            );
         }
 
         // 登录页 C 随后心跳：立即接管并消费凭证
@@ -1484,5 +1654,141 @@ mod tests {
             assert!(ctl.manual.login_takeover_at.is_none(), "凭证已消费");
             assert!(ctl.manual.login_takeover_session.is_none());
         }
+    }
+
+    /// Verify unified admin token auth, SHA-256 fallback, and control camera gating.
+    /// 验证统一管理员令牌鉴权、SHA-256 回退校验及未登录禁止推送控制页相机流。
+    #[test]
+    fn test_admin_token_auth_and_readonly_control_preview() {
+        let hub = test_hub();
+        // Fail closed when neither admin_token nor password_sha256 is set.
+        // 未配置任何令牌与密码摘要时默认失败关闭。
+        assert!(!hub.verify_admin_token("anything"));
+        assert!(!hub.manual_login_token_with_session(1, "anything", None));
+
+        // Fallback to password_sha256 when admin_token is unset.
+        // 未设置 admin_token 时回退校验 OPI_WEB_PASSWORD_SHA256。
+        hub.control.lock().unwrap().password_sha256 = Some(sha256_hex(b"fallback-pass"));
+        assert!(hub.verify_admin_token("fallback-pass"));
+        assert!(!hub.verify_admin_token("wrong"));
+
+        // Token OR password-sha256 either passes once both are configured.
+        // 同时配置 admin_token 与口令摘要后，令牌或口令任一命中均通过。
+        hub.control.lock().unwrap().admin_token = Some("unified-secret".into());
+        assert!(hub.verify_admin_token("unified-secret"));
+        assert!(hub.verify_admin_token("fallback-pass"));
+
+        // Unauthenticated connection on control page must NOT enable live camera streaming.
+        // 未登录连接进入控制页不得启用相机实时流推送。
+        let (live, control_page) = hub.view_touch(22, "control");
+        assert!(live);
+        assert!(control_page);
+        assert!(!hub.has_live_control());
+        assert!(!hub.manual_authenticated(22));
+
+        // Authenticated connection on control page enables live camera streaming.
+        // 管理员令牌登录后进入控制页放行相机实时流推送。
+        assert!(hub.manual_login_token_with_session(11, "unified-secret", Some("sess-1")));
+        assert!(hub.manual_authenticated(11));
+        let (auth_live, auth_ctrl) = hub.view_touch(11, "control");
+        assert!(auth_live);
+        assert!(auth_ctrl);
+        assert!(hub.has_live_control());
+    }
+
+    /// Token 或口令 SHA-256 摘要任一命中即通过；两者均不命中或空输入拒绝。
+    /// 同时验证即使配置了 admin_token，口令原文仍可登录（C-LOGIN-ANY@1）。
+    #[test]
+    fn test_check_token_any_match() {
+        let hub = test_hub();
+        let mut ctl = hub.control.lock().unwrap();
+        ctl.admin_token = Some("unified-secret".into());
+        ctl.password_sha256 = Some(sha256_hex(b"admin"));
+        // token 命中
+        assert!(Hub::check_token_locked(&ctl, "unified-secret"));
+        // 口令原文命中（sha256 一致）
+        assert!(Hub::check_token_locked(&ctl, "admin"));
+        // 均不命中
+        assert!(!Hub::check_token_locked(&ctl, "wrong"));
+        // 空输入拒绝
+        assert!(!Hub::check_token_locked(&ctl, ""));
+    }
+
+    /// 未配置 admin_token 时仅口令摘要可登录，其余拒绝。
+    #[test]
+    fn test_check_token_password_only() {
+        let hub = test_hub();
+        let mut ctl = hub.control.lock().unwrap();
+        ctl.admin_token = None;
+        ctl.password_sha256 = Some(sha256_hex(b"admin"));
+        assert!(Hub::check_token_locked(&ctl, "admin"));
+        assert!(!Hub::check_token_locked(&ctl, "nope"));
+    }
+
+    /// Manual steer inversion must only flip `wz`, leave `vx` untouched, and
+    /// never touch the Nav2/auto command path.
+    /// 手动转向镜像只能翻转 `wz`，不改 `vx`，且绝不触碰 Nav2/自动命令链路。
+    #[test]
+    fn test_steer_invert_only_affects_manual_wz() {
+        let _guard = crate::test_support::lock_globals();
+        let hub = test_hub();
+        {
+            let mut ctl = hub.control.lock().unwrap();
+            ctl.manual.authenticated.insert(7);
+            ctl.locked = false;
+            ctl.user_locked = false;
+        }
+        let store = crate::prefs::global();
+        let original = store.snapshot();
+        store.set_in_memory_for_test(crate::prefs::Prefs {
+            manual_steer_invert: true,
+            ..original.clone()
+        });
+
+        // right: (vx, wz) = (0, +0.5); wz inverted to -0.5, vx unchanged.
+        hub.manual_start(7, 0.5, "hold", None, "right", true)
+            .expect("manual_start right");
+        let (vx, wz) = {
+            let ctl = hub.control.lock().unwrap();
+            ctl.manual.cmd
+        };
+        assert_eq!(vx, 0.0, "vx must not be mirrored");
+        assert_eq!(wz, -0.5, "wz must be negated when inverted");
+
+        // left: wz = -0.5; inverted to +0.5.
+        hub.manual_start(7, 0.5, "hold", None, "left", true)
+            .expect("manual_start left");
+        let (vx_left, wz_left) = {
+            let ctl = hub.control.lock().unwrap();
+            ctl.manual.cmd
+        };
+        assert_eq!((vx_left, wz_left), (0.0, 0.5));
+
+        // forward: (vx, wz) = (+0.5, 0); vx passes through untouched.
+        hub.manual_start(7, 0.5, "hold", None, "forward", true)
+            .expect("manual_start forward");
+        let (vx_fwd, wz_fwd) = {
+            let ctl = hub.control.lock().unwrap();
+            ctl.manual.cmd
+        };
+        assert_eq!((vx_fwd, wz_fwd), (0.5, 0.0));
+
+        // Nav/auto path untouched by manual steering inversion.
+        assert_eq!(hub.control.lock().unwrap().nav.state, "idle");
+
+        store.set_in_memory_for_test(original);
+    }
+
+    /// The Nav2/auto navigation goal must pass through verbatim, with no steer
+    /// inversion applied to any component.
+    /// Nav2/自动导航目标必须原样透传，任何分量都不应用转向镜像。
+    #[test]
+    fn test_auto_nav_goal_not_steer_inverted() {
+        let hub = test_hub();
+        let (ok, _view) = hub.nav_request(1.25, -2.5, Some(0.5));
+        assert!(ok);
+        let ctl = hub.control.lock().unwrap();
+        let goal = ctl.nav.goal.expect("goal recorded");
+        assert_eq!((goal.x, goal.y, goal.yaw), (1.25, -2.5, Some(0.5)));
     }
 }

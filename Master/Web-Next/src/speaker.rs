@@ -11,12 +11,13 @@
 //! 安全边界：所有外部命令带超时，失败原样回传错误字符串，不 panic；
 //! 阻塞调用只在 spawn_blocking 里跑，不占 tokio worker。
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+
+use crate::wav;
 
 /// 提示音参数：3 声 880 Hz / 120 ms，间隔 90 ms（总时长 ~0.54 s）。
 const TONE_HZ: f64 = 880.0;
@@ -40,7 +41,9 @@ fn write_test_tone() -> std::io::Result<PathBuf> {
     let tone_n = rate * TONE_MS as usize / 1000;
     let gap_n = rate * GAP_MS as usize / 1000;
     let fade = rate / 100; // 10 ms 淡入淡出，避免爆音
-    let mut pcm: Vec<i16> = Vec::with_capacity(rate);
+    let frame_bytes = usize::from(wav::BYTES_PER_FRAME);
+    let audio_frames = tone_n * TONE_COUNT as usize + gap_n * (TONE_COUNT - 1) as usize;
+    let mut pcm = Vec::with_capacity(audio_frames * frame_bytes);
     for k in 0..TONE_COUNT {
         for i in 0..tone_n {
             let mut a = 1.0f64;
@@ -50,34 +53,15 @@ fn write_test_tone() -> std::io::Result<PathBuf> {
                 a = (tone_n - i) as f64 / fade as f64;
             }
             let s = 12_000.0 * a * (std::f64::consts::TAU * TONE_HZ * i as f64 / rate as f64).sin();
-            pcm.push(s as i16);
+            pcm.extend_from_slice(&(s as i16).to_le_bytes());
         }
         if k + 1 < TONE_COUNT {
-            pcm.extend(std::iter::repeat(0i16).take(gap_n));
+            pcm.resize(pcm.len() + gap_n * frame_bytes, 0);
         }
-    }
-
-    let mut body: Vec<u8> = Vec::with_capacity(pcm.len() * 2 + 44);
-    let data_len = (pcm.len() * 2) as u32;
-    body.extend_from_slice(b"RIFF");
-    body.extend_from_slice(&(36 + data_len).to_le_bytes());
-    body.extend_from_slice(b"WAVEfmt ");
-    body.extend_from_slice(&16u32.to_le_bytes());
-    body.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    body.extend_from_slice(&1u16.to_le_bytes()); // 单声道
-    body.extend_from_slice(&RATE.to_le_bytes());
-    body.extend_from_slice(&(RATE * 2).to_le_bytes()); // byte rate
-    body.extend_from_slice(&2u16.to_le_bytes()); // block align
-    body.extend_from_slice(&16u16.to_le_bytes()); // bits
-    body.extend_from_slice(b"data");
-    body.extend_from_slice(&data_len.to_le_bytes());
-    for s in &pcm {
-        body.extend_from_slice(&s.to_le_bytes());
     }
 
     let path = std::env::temp_dir().join(format!("wbnext-speaker-{}.wav", std::process::id()));
-    let mut f = std::fs::File::create(&path)?;
-    f.write_all(&body)?;
+    wav::write_pcm16_mono(std::fs::File::create(&path)?, &pcm, RATE)?;
     Ok(path)
 }
 
@@ -98,7 +82,11 @@ fn run(cmd: &str, args: &[String]) -> Result<String, String> {
                 return if st.success() {
                     Ok(text)
                 } else {
-                    Err(if text.is_empty() { format!("{cmd} 退出码 {:?}", st.code()) } else { text })
+                    Err(if text.is_empty() {
+                        format!("{cmd} 退出码 {:?}", st.code())
+                    } else {
+                        text
+                    })
                 };
             }
             Ok(None) if std::time::Instant::now() < deadline => {
@@ -114,11 +102,51 @@ fn run(cmd: &str, args: &[String]) -> Result<String, String> {
     }
 }
 
+/// Sink used when IIR_AUDIO_SINK is unset. The old `iir_aec_sink` virtual sink is
+/// gone: echo cancellation happens inside the microphone module, so announcements
+/// go straight to the ES8388 codec, whose audible output is the headphone port.
+/// 未设置 IIR_AUDIO_SINK 时的默认播放端。旧的 iir_aec_sink 虚拟 sink 已取消：
+/// 回声消除在麦克风模块内完成，播报直接走 ES8388 编解码器，其可出声通路是耳机口。
+const DEFAULT_PULSE_SINK: &str = "alsa_output.platform-es8388-sound.stereo-fallback";
+
+/// Choose playback CLI and args: PulseAudio sink in WP5 mode, raw ALSA otherwise.
+/// 根据是否处于 WP5/PulseAudio 环境选择播放命令（WP5 走 paplay 混音至配置的 sink，避免与对讲争抢声卡）。
+fn playback_command(
+    use_pulse: bool,
+    sink_override: Option<&str>,
+    alsa_card: u32,
+    wav_path: &str,
+) -> (&'static str, Vec<String>, String) {
+    if use_pulse {
+        let sink = sink_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PULSE_SINK);
+        return (
+            "paplay",
+            vec!["--device".into(), sink.to_string(), wav_path.to_string()],
+            format!("pulse:{sink}"),
+        );
+    }
+    let dev = format!("plughw:{alsa_card},0");
+    (
+        "aplay",
+        vec!["-q".into(), "-D".into(), dev.clone(), wav_path.to_string()],
+        dev,
+    )
+}
+
 /// 播放三声测试音。阻塞 ~0.6 s，调用方放进 spawn_blocking。
 pub fn play_test_tone() -> Result<Value, String> {
     let path = write_test_tone().map_err(|e| format!("生成测试音失败：{e}"))?;
-    let dev = format!("plughw:{},0", card());
-    let res = run("aplay", &["-q".into(), "-D".into(), dev.clone(), path.display().to_string()]);
+    let pulse_env = std::env::var("PULSE_SERVER")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let sink_env = std::env::var("IIR_AUDIO_SINK").ok();
+    let use_pulse = crate::interaction::enabled() || pulse_env;
+    let wav_str = path.display().to_string();
+    let (cmd, args, dev) = playback_command(use_pulse, sink_env.as_deref(), card(), &wav_str);
+    let res = run(cmd, &args);
     let _ = std::fs::remove_file(&path);
     res.map(|_| json!({ "device": dev, "tones": TONE_COUNT }))
 }
@@ -133,7 +161,11 @@ fn amixer_stdout(args: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("无法启动 amixer：{e}"))?;
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if !out.status.success() {
-        return Err(if err.is_empty() { "amixer 执行失败".into() } else { err });
+        return Err(if err.is_empty() {
+            "amixer 执行失败".into()
+        } else {
+            err
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
@@ -186,7 +218,13 @@ pub fn set_volume(pct: u32) -> Result<u32, String> {
     let pct = pct.min(100);
     run(
         "amixer",
-        &["-c".into(), card().to_string(), "sset".into(), "PCM".into(), format!("{pct}%")],
+        &[
+            "-c".into(),
+            card().to_string(),
+            "sset".into(),
+            "PCM".into(),
+            format!("{pct}%"),
+        ],
     )?;
     // 回读实际值：amixer 会把百分比取整到原始刻度，回读保证滑块显示的是真值
     let applied = volume_percent().unwrap_or(pct);
@@ -211,11 +249,48 @@ mod tests {
         let p = write_test_tone().unwrap();
         let bytes = std::fs::read(&p).unwrap();
         std::fs::remove_file(&p).ok();
-        assert!(bytes.len() > 44);
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
-        // 三声 + 两段间隔 ≈ 0.54 s @48k mono 16bit ≈ 51.8 KB
-        let samples = (bytes.len() - 44) / 2;
-        assert!(samples > RATE as usize / 2, "samples={samples}");
+        assert_eq!(
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            48_000
+        );
+        assert_eq!(&bytes[36..40], b"data");
+
+        let tone_bytes = 5_760 * 2;
+        let gap_bytes = 4_320 * 2;
+        let data_len = 3 * tone_bytes + 2 * gap_bytes;
+        assert_eq!(
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+            data_len as u32
+        );
+        let pcm = &bytes[44..];
+        assert_eq!(pcm.len(), data_len);
+        let tone = &pcm[..tone_bytes];
+        assert_eq!(&tone[..2], &[0, 0]);
+        assert!(tone.iter().any(|&byte| byte != 0));
+        for section in pcm[tone_bytes..].chunks_exact(gap_bytes + tone_bytes) {
+            let (gap, repeated_tone) = section.split_at(gap_bytes);
+            assert!(gap.iter().all(|&byte| byte == 0));
+            assert_eq!(repeated_tone, tone);
+        }
+    }
+
+    #[test]
+    fn playback_command_uses_the_configured_sink_in_wp5() {
+        let (cmd, args, dev) = playback_command(true, None, 2, "/tmp/test.wav");
+        assert_eq!(cmd, "paplay");
+        assert_eq!(args, vec!["--device", DEFAULT_PULSE_SINK, "/tmp/test.wav"]);
+        assert_eq!(dev, format!("pulse:{DEFAULT_PULSE_SINK}"));
+
+        let (cmd2, args2, dev2) = playback_command(true, Some("custom_sink"), 2, "/tmp/test.wav");
+        assert_eq!(cmd2, "paplay");
+        assert_eq!(args2, vec!["--device", "custom_sink", "/tmp/test.wav"]);
+        assert_eq!(dev2, "pulse:custom_sink");
+
+        let (cmd3, args3, dev3) = playback_command(false, None, 2, "/tmp/test.wav");
+        assert_eq!(cmd3, "aplay");
+        assert_eq!(args3, vec!["-q", "-D", "plughw:2,0", "/tmp/test.wav"]);
+        assert_eq!(dev3, "plughw:2,0");
     }
 }

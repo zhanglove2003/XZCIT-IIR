@@ -7,7 +7,7 @@
 //!   "pose":{x,y,th}}` 占据栅格（`d` 键名按蓝图 §4.3 序列图逐字）；
 //! - 5Hz `{"t":"pose","pose":{...},"pose_age":...,"map_age":...}` 位姿；
 //! - 仅存在「已登录且在控制页」会话时 `{"t":"img","d":...,"w":384,"h":216,
-//!   "fps":5.0,"mime":"image/png"}` 相机帧（看/开分离：点云与栅格免登录
+//!   "fps":16.0,"mime":"image/png"}` 相机帧（看/开分离：点云与栅格免登录
 //!   直推，相机只在控制页显示）。
 //!
 //! 慢客户端丢帧降级（web_debug.py::_video_loop + VIDEO_DROP_LIMIT）：
@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::fake;
+use crate::media::{self, MediaSnapshot, PoseSnapshot};
 use crate::safety;
 
 /// 状态轮询周期（ms）：与旧实现一致的主循环节拍。
@@ -33,8 +33,9 @@ const SCAN_PERIOD_MS: u64 = 100;
 const MAP_PERIOD_MS: u64 = 1000;
 /// 位姿推送周期（ms）：静态地图下独立轻量 pose 帧按 5Hz 推。
 const POSE_PERIOD_MS: u64 = 200;
-/// 图像推送周期（ms）：最多 IMG_HZ=5 帧/秒。
-const IMG_PERIOD_MS: u64 = 200;
+/// Image push period (ms): ~16 fps cap for smooth JPEG preview over /ws/video.
+/// 图像推送周期（ms）：约 16 fps 上限，兼顾流畅实时预览与带宽占用。
+const IMG_PERIOD_MS: u64 = 60;
 /// 显示帧发送可写等待时限（ms）。
 const DISPLAY_SEND_TIMEOUT_MS: u64 = 500;
 /// 连续丢弃多少帧后主动断开（慢客户端降级）。
@@ -63,14 +64,7 @@ pub async fn handle_socket(socket: WebSocket) {
     });
     let _ = reader; // 主循环退出、sink 落地后自然结束
 
-    let mut last_img_seq: u64 = 0;
-    let mut last_scan_seq: u64 = 0;
-    let mut last_map_seq: u64 = 0;
-    let mut last_pose_ms: u64 = 0;
-    let mut next_scan = 0u64;
-    let mut next_map = 0u64;
-    let mut next_pose = 0u64;
-    let mut next_img = 0u64;
+    let mut frames = VideoFrames::default();
     let mut drops: u32 = 0;
 
     let mut close_rx = close_rx;
@@ -101,17 +95,8 @@ pub async fn handle_socket(socket: WebSocket) {
                     break;
                 }
                 let now = safety::now_ms();
-                for frame in build_frames(
-                    now,
-                    &mut last_img_seq,
-                    &mut last_scan_seq,
-                    &mut last_map_seq,
-                    &mut last_pose_ms,
-                    &mut next_scan,
-                    &mut next_map,
-                    &mut next_pose,
-                    &mut next_img,
-                ) {
+                let media = media::global().snapshot();
+                for frame in frames.build(now, &media, || safety::global().has_live_control()) {
                     match tx.try_send(Message::Text(frame.into())) {
                         Ok(()) => drops = 0,
                         Err(mpsc::error::TrySendError::Full(_)) => drops += 1,
@@ -123,7 +108,7 @@ pub async fn handle_socket(socket: WebSocket) {
                 }
                 if drops >= VIDEO_DROP_LIMIT {
                     // 慢客户端降级：主动断开，页面会自动重连（web_debug.py:2500-2505）。
-                    eprintln!("视频客户端连续 {VIDEO_DROP_LIMIT} 帧不可写，主动断开（慢客户端降级）");
+                    crate::log_warn!("视频客户端连续 {VIDEO_DROP_LIMIT} 帧不可写，主动断开（慢客户端降级）");
                     break;
                 }
             }
@@ -135,114 +120,121 @@ pub async fn handle_socket(socket: WebSocket) {
     let _ = rx.close();
 }
 
-/// 按节流周期构建本拍要推的帧（顺序：img → scan → map → pose，与旧实现一致）。
-#[allow(clippy::too_many_arguments)]
-fn build_frames(
-    now: u64,
-    last_img_seq: &mut u64,
-    last_scan_seq: &mut u64,
-    last_map_seq: &mut u64,
-    last_pose_ms: &mut u64,
-    next_scan: &mut u64,
-    next_map: &mut u64,
-    next_pose: &mut u64,
-    next_img: &mut u64,
-) -> Vec<String> {
-    let hub = safety::global();
-    let media = fake::media_slot().read().expect("media poisoned");
-    let mut out = Vec::with_capacity(4);
-
-    // 相机帧：仅存在已登录且在控制页的会话时推送（看/开分离）。
-    if media.image_seq != *last_img_seq
-        && !media.image_b64.is_empty()
-        && now >= *next_img
-        && hub.has_live_control()
-    {
-        *last_img_seq = media.image_seq;
-        *next_img = now + IMG_PERIOD_MS;
-        out.push(
-            json!({
-                "t": "img",
-                "d": media.image_b64.as_ref(),
-                "w": media.image_w,
-                "h": media.image_h,
-                "fps": media.image_fps,
-                "mime": media.image_mime,
-            })
-            .to_string(),
-        );
-    }
-
-    // 雷达点云：10Hz 上限，新帧才推。
-    if media.scan_seq != *last_scan_seq && !media.scan.is_empty() && now >= *next_scan {
-        *last_scan_seq = media.scan_seq;
-        *next_scan = now + SCAN_PERIOD_MS;
-        let pts: Vec<[f64; 2]> = media.scan.iter().map(|(d, r)| [*d, *r]).collect();
-        out.push(
-            json!({
-                "t": "scan",
-                "p": pts,
-                "hz": media_scan_hz(&media),
-                "n": media.scan_valid,
-                "all": media.scan.len(),
-            })
-            .to_string(),
-        );
-    }
-
-    // 占据栅格：seq 变化才推，1Hz 上限；位姿与栅格同帧携带。
-    let pose = pose_value(&media);
-    let pose_age = pose_age_value(&media, now);
-    if media.grid.seq != 0 && media.grid.seq != *last_map_seq && now >= *next_map {
-        *last_map_seq = media.grid.seq;
-        *next_map = now + MAP_PERIOD_MS;
-        *last_pose_ms = media.pose_mono_ms;
-        *next_pose = now + POSE_PERIOD_MS;
-        let grid_age = unix_now() - media.grid.grid_t_unix;
-        out.push(
-            json!({
-                "t": "map",
-                "seq": media.grid.seq,
-                "w": media.grid.w,
-                "h": media.grid.h,
-                "res": media.grid.res,
-                "ox": media.grid.ox,
-                "oy": media.grid.oy,
-                "age": (grid_age * 100.0).round() / 100.0,
-                "d": media.grid.data_b64.as_ref(),
-                "pose": pose,
-                "pose_age": pose_age,
-            })
-            .to_string(),
-        );
-    } else if media.pose_mono_ms != *last_pose_ms && media.pose_mono_ms > 0 && now >= *next_pose {
-        // 静态地图模式下单独推实时位姿（5Hz，避免重复发送整幅栅格）。
-        *last_pose_ms = media.pose_mono_ms;
-        *next_pose = now + POSE_PERIOD_MS;
-        let map_age = unix_now() - media.grid.grid_t_unix;
-        out.push(
-            json!({
-                "t": "pose",
-                "pose": pose,
-                "pose_age": pose_age,
-                "map_age": (map_age * 100.0).round() / 100.0,
-            })
-            .to_string(),
-        );
-    }
-
-    out
+#[derive(Default)]
+struct FrameCursor {
+    last: u64,
+    next: u64,
 }
 
-fn media_scan_hz(media: &fake::Media) -> f64 {
-    // 契约 frameMap /scan 行修订点：读 media.scan_hz 实测值——Fake 引擎写
-    // 常量 SCAN_HZ（声明 fake.rs:49、写入位 fake.rs:629，行为不变）；ros
-    // 模式由桥接层按 2s 窗口实测写入，不再恒报 10.0 假值。
-    media.scan_hz
+impl FrameCursor {
+    fn ready(&self, version: u64, now: u64) -> bool {
+        version != self.last && now >= self.next
+    }
+
+    fn advance(&mut self, version: u64, now: u64, period: u64) {
+        self.last = version;
+        self.next = now + period;
+    }
 }
 
-fn pose_value(media: &fake::Media) -> serde_json::Value {
-    let (x, y, th) = media.pose;
+#[derive(Default)]
+struct VideoFrames {
+    image: FrameCursor,
+    scan: FrameCursor,
+    map: FrameCursor,
+    pose: FrameCursor,
+}
+
+impl VideoFrames {
+    /// Build one tick of outbound frames in image, scan, map, pose order.
+    fn build(
+        &mut self,
+        now: u64,
+        media: &MediaSnapshot,
+        has_live_control: impl FnOnce() -> bool,
+    ) -> Vec<String> {
+        let mut out = Vec::with_capacity(4);
+
+        // The Web UI hides the preview once WHEP connects.
+        if self.image.ready(media.image_seq, now)
+            && !media.image_b64.is_empty()
+            && has_live_control()
+        {
+            self.image.advance(media.image_seq, now, IMG_PERIOD_MS);
+            out.push(
+                json!({
+                    "t": "img",
+                    "d": media.image_b64.as_ref(),
+                    "w": media.image_w,
+                    "h": media.image_h,
+                    "fps": media.image_fps,
+                    "mime": media.image_mime,
+                })
+                .to_string(),
+            );
+        }
+
+        // 雷达点云：10Hz 上限，新帧才推。
+        if self.scan.ready(media.scan_seq, now) && !media.scan.is_empty() {
+            self.scan.advance(media.scan_seq, now, SCAN_PERIOD_MS);
+            let pts: Vec<[f64; 2]> = media.scan.iter().map(|(d, r)| [*d, *r]).collect();
+            out.push(
+                json!({
+                    "t": "scan",
+                    "p": pts,
+                    "hz": media.scan_hz,
+                    "n": media.scan_valid,
+                    "all": media.scan.len(),
+                })
+                .to_string(),
+            );
+        }
+
+        // 占据栅格：seq 变化才推，1Hz 上限；位姿与栅格同帧携带。
+        if media.grid.seq != 0 && self.map.ready(media.grid.seq, now) {
+            self.map.advance(media.grid.seq, now, MAP_PERIOD_MS);
+            self.pose
+                .advance(media.pose.map_or(0, |pose| pose.seq), now, POSE_PERIOD_MS);
+            let grid_age = unix_now() - media.grid.grid_t_unix;
+            out.push(
+                json!({
+                    "t": "map",
+                    "seq": media.grid.seq,
+                    "w": media.grid.w,
+                    "h": media.grid.h,
+                    "res": media.grid.res,
+                    "ox": media.grid.ox,
+                    "oy": media.grid.oy,
+                    "age": (grid_age * 100.0).round() / 100.0,
+                    "d": media.grid.data_b64.as_ref(),
+                    "pose": pose_value(media.pose),
+                    "pose_age": pose_age_value(media.pose, now),
+                })
+                .to_string(),
+            );
+        } else if let Some(pose) = media.pose
+            && self.pose.ready(pose.seq, now)
+        {
+            // 静态地图模式下单独推实时位姿（5Hz，避免重复发送整幅栅格）。
+            self.pose.advance(pose.seq, now, POSE_PERIOD_MS);
+            let map_age = unix_now() - media.grid.grid_t_unix;
+            out.push(
+                json!({
+                    "t": "pose",
+                    "pose": pose_value(Some(pose)),
+                    "pose_age": pose_age_value(Some(pose), now),
+                    "map_age": (map_age * 100.0).round() / 100.0,
+                })
+                .to_string(),
+            );
+        }
+
+        out
+    }
+}
+
+fn pose_value(pose: Option<PoseSnapshot>) -> serde_json::Value {
+    let (x, y, th) = pose.map_or((0.0, 0.0, 0.0), |pose| pose.position);
     json!({
         "x": (x * 1000.0).round() / 1000.0,
         "y": (y * 1000.0).round() / 1000.0,
@@ -250,12 +242,11 @@ fn pose_value(media: &fake::Media) -> serde_json::Value {
     })
 }
 
-fn pose_age_value(media: &fake::Media, now: u64) -> serde_json::Value {
-    if media.pose_mono_ms == 0 {
-        return serde_json::Value::Null;
-    }
-    let age = now.saturating_sub(media.pose_mono_ms) as f64 / 1000.0;
-    json!((age * 100.0).round() / 100.0)
+fn pose_age_value(pose: Option<PoseSnapshot>, now: u64) -> Option<f64> {
+    pose.map(|pose| {
+        let age = pose.age_ms(now) as f64 / 1000.0;
+        (age * 100.0).round() / 100.0
+    })
 }
 
 fn unix_now() -> f64 {
@@ -263,4 +254,123 @@ fn unix_now() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{GridSnapshot, MediaStore};
+
+    #[test]
+    fn a_pose_at_zero_is_available_and_updates_within_the_same_millisecond() {
+        let media = MediaStore::default();
+        let mut frames = VideoFrames::default();
+        assert!(frames.build(0, &media.snapshot(), || false).is_empty());
+
+        media.publish_pose((1.0, 2.0, 0.5), || 0);
+        let initial = frames.build(0, &media.snapshot(), || false);
+        assert_eq!(initial.len(), 1);
+        let initial: serde_json::Value = serde_json::from_str(&initial[0]).unwrap();
+        assert_eq!(initial["pose_age"], 0.0);
+
+        media.publish_pose((3.0, 4.0, 0.5), || 0);
+        let updated = frames.build(200, &media.snapshot(), || false);
+        assert_eq!(updated.len(), 1);
+        let updated: serde_json::Value = serde_json::from_str(&updated[0]).unwrap();
+        assert_eq!(updated["pose"], json!({"x": 3.0, "y": 4.0, "th": 0.5}));
+        assert_eq!(updated["pose_age"], 0.2);
+    }
+
+    #[test]
+    fn a_map_consumes_the_pose_for_this_connection_but_not_for_other_viewers() {
+        let media = MediaStore::default();
+        media.publish_grid(GridSnapshot {
+            seq: 1,
+            w: 3,
+            h: 2,
+            res: 0.05,
+            ox: 0.0,
+            oy: 0.0,
+            data_b64: "grid".into(),
+            grid_t_unix: 0.0,
+        });
+        media.publish_pose((1.2344, -0.6784, 0.12346), || 900);
+        let snapshot = media.snapshot();
+        let mut first = VideoFrames::default();
+        let frames = first.build(1000, &snapshot, || panic!("no image to authorize"));
+        assert_eq!(frames.len(), 1);
+        let map: serde_json::Value = serde_json::from_str(&frames[0]).unwrap();
+        assert_eq!(map["t"], "map");
+        assert_eq!(map["pose"], json!({"x": 1.234, "y": -0.678, "th": 0.1235}));
+        assert_eq!(map["pose_age"], 0.1);
+
+        assert!(first.build(1000, &snapshot, || false).is_empty());
+        assert_eq!(
+            VideoFrames::default()
+                .build(1000, &snapshot, || false)
+                .len(),
+            1
+        );
+
+        media.publish_pose((2.0, 3.0, 0.5), || 1050);
+        let mut snapshot = media.snapshot();
+        snapshot.grid = std::sync::Arc::new(GridSnapshot {
+            seq: 2,
+            w: 3,
+            h: 2,
+            res: 0.05,
+            ox: 0.0,
+            oy: 0.0,
+            data_b64: "grid".into(),
+            grid_t_unix: 0.0,
+        });
+        assert!(first.build(1199, &snapshot, || false).is_empty());
+        let frames = first.build(1200, &snapshot, || false);
+        assert_eq!(frames.len(), 1);
+        let pose: serde_json::Value = serde_json::from_str(&frames[0]).unwrap();
+        assert_eq!(pose["t"], "pose");
+        assert_eq!(pose["pose_age"], 0.15);
+
+        media.publish_image("image", 9, 6, "image/png", 15.0);
+        media.publish_scan(vec![(0.0, 1.0)], 1, 10.0);
+        let frames = VideoFrames::default().build(1200, &media.snapshot(), || true);
+        let kinds: Vec<_> = frames
+            .iter()
+            .map(|frame| serde_json::from_str::<serde_json::Value>(frame).unwrap()["t"].clone())
+            .collect();
+        assert_eq!(kinds, ["img", "scan", "map"]);
+    }
+
+    #[test]
+    fn skipped_images_remain_pending_until_control_is_live() {
+        let media = MediaStore::default();
+        media.publish_image("image", 9, 6, "image/png", 15.0);
+        media.publish_scan(vec![(0.0, 1.0)], 1, 10.0);
+        let snapshot = media.snapshot();
+        let mut frames = VideoFrames::default();
+
+        let observer = frames.build(500, &snapshot, || false);
+        assert_eq!(observer.len(), 1);
+        let scan: serde_json::Value = serde_json::from_str(&observer[0]).unwrap();
+        assert_eq!(scan["t"], "scan");
+
+        let operator = frames.build(500, &snapshot, || true);
+        assert_eq!(operator.len(), 1);
+        let image: serde_json::Value = serde_json::from_str(&operator[0]).unwrap();
+        assert_eq!(image["t"], "img");
+        assert!(
+            frames
+                .build(500, &snapshot, || panic!("same frame"))
+                .is_empty()
+        );
+
+        media.publish_image("new", 9, 6, "image/png", 15.0);
+        let snapshot = media.snapshot();
+        assert!(
+            frames
+                .build(559, &snapshot, || panic!("throttled"))
+                .is_empty()
+        );
+        assert_eq!(frames.build(560, &snapshot, || true).len(), 1);
+    }
 }

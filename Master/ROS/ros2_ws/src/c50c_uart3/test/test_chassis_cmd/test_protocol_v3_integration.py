@@ -303,16 +303,11 @@ def test_arbiter_seq_survives_reconnect_until_firmware_session_changes(fw):
     a.on_serial_reconnect()
     assert a.frame_seq.next_value == 3, '同一固件会话内重连不得清零序号'
 
-    # 重连清掉了会话证据（_session_id=None），所以重连后读到的第一条会话帧
-    # 与"无"不同，按现有 on_session_observed 语义清零。这是既有行为：
-    # 属于"重连后授权必须重新建立"，本测试不改它。此后的会话帧不再清零。
+    # 重连后同一会话的证据重新建立，序号继续使用。
     a.on_session_observed(fw.session, clock[0], accepted=True)
-    assert a.frame_seq.next_value == 0
+    assert a.frame_seq.next_value == 3
     a.on_session_observed(fw.session, clock[0], accepted=True)
-    assert a.frame_seq.next_value == 0
-
-    # 从 0 继续：固件仍在同一会话，若 last >= 0 则 0 会被判 STALE_SEQ。
-    # 这一条记录的是现状（见 task-results/onsite/reconnect.md 的限制一节）。
+    assert a.frame_seq.next_value == 3
 
     a.on_publisher_count(1, 0)
     a.on_firmware_confirm(True)
@@ -320,8 +315,8 @@ def test_arbiter_seq_survives_reconnect_until_firmware_session_changes(fw):
     a.on_nav_cmd(0.05, 0.0, 0.0, clock[0])
     fw.feed_bytes(a.evaluate(clock[0]).frame)
     st = fw.state
-    assert st.accept == 3               # 本帧没有被接受
-    assert st.stale_seq == 1            # 序号 0 在重连前已用过 → STALE_SEQ
+    assert st.accept == 4
+    assert st.stale_seq == 0
 
     # 固件换会话（等价于固件重启）才清零。
     a.on_session_observed(fw.session ^ 0xFFFF, clock[0], accepted=True)

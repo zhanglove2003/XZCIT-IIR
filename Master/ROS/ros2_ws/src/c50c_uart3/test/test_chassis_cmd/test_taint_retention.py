@@ -21,7 +21,7 @@ from c50c_uart3.chassis_cmd.ownership import (
     mark_endpoint_tainted,
 )
 from sim_confirm import mark_endpoint_clean, mark_chain_clean, \
-    new_receipt as _new_receipt
+    new_receipt as _new_receipt, grant_safety, TEST_SAFETY_MAX_AGE_S
 
 _SIM = _new_receipt('test_taint_retention')
 
@@ -83,7 +83,8 @@ def make(port, *, clean=True):
     """
     if clean:
         mark_endpoint_clean(port, receipt=_SIM)
-    arb = Arbiter()
+    arb = Arbiter(safety_max_age_s=TEST_SAFETY_MAX_AGE_S)
+    grant_safety(arb)
     arb.on_publisher_count(1, 0)
     arb.on_firmware_confirm(True)
     tr = OwnerSerialTransport(port)

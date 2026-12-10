@@ -8,6 +8,17 @@ geometry_msgs、std_msgs 的最小对象，并替换 Node 基类。
 
 import types
 
+# Active fake clock used by test doubles for monotonic time.
+# 测试替身用于单调时间的当前假时钟。
+_ACTIVE_FAKE_CLOCK = None
+
+
+def current_monotonic():
+    """Return active fake clock seconds for module-scoped test stubs.
+    返回当前假时钟秒数，供模块内测试桩使用。
+    """
+    return _ACTIVE_FAKE_CLOCK.ns / 1e9 if _ACTIVE_FAKE_CLOCK is not None else 0.0
+
 
 class _Msg:
     """可带默认字段的消息基类。
@@ -494,7 +505,9 @@ class FakeClock:
     """手工推进的时钟，单位纳秒。"""
 
     def __init__(self, start_ns=1_000_000_000):
+        global _ACTIVE_FAKE_CLOCK
         self.ns = start_ns
+        _ACTIVE_FAKE_CLOCK = self
 
     def advance(self, seconds):
         self.ns += int(round(seconds * 1e9))

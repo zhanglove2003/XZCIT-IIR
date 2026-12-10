@@ -1,0 +1,22 @@
+[Unit]
+
+PartOf=iir.target
+Description=IIR BLE provisioning daemon
+# Non-core service: iir.target only Wants= it, so a Bluetooth failure never
+# cascades into a whole-release rollback.
+# 非核心服务：iir.target 仅以 Wants= 拉起，蓝牙故障不会级联触发整机回滚。
+After=iir-web.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+# systemd does not expand env vars in WorkingDirectory; run-ble-prov.sh cd's to
+# ${IIR_DEPLOY_DIR}/../Master/BLE before exec.
+# systemd 的 WorkingDirectory 不展开环境变量；由 run-ble-prov.sh 在 exec 前
+# 切换到 ${IIR_DEPLOY_DIR}/../Master/BLE。
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-ble-prov.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

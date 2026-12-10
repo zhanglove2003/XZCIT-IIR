@@ -1,0 +1,13 @@
+[Unit]
+Description=IIR LiDAR mapping
+Requires=iir-chassis.service
+After=iir-chassis.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-mapping.sh
+TimeoutStartSec=90
+TimeoutStopSec=10
+KillMode=control-group

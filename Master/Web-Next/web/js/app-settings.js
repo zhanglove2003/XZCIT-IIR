@@ -1,0 +1,163 @@
+/* =====================================================================
+ * app-settings.js — 设置域：偏好开关 / 摄像头旋转 / Web 端口 / Wi-Fi
+ * Settings domain: preference switches, camera rotation, web port, Wi-Fi.
+ * 零构建原生 IIFE：注册到 window.C50C.App.Settings，由外壳启动时 bind()。
+ * ===================================================================== */
+(function () {
+  'use strict';
+  var C = window.C50C = window.C50C || {};
+  var A = C.App = C.App || {};
+  var Store = C.Store;
+
+  var { $, toast } = C.Ui;
+
+  /* ================= 鉴权与请求 ================= */
+
+  /** Handle JSON requests and settings-specific errors.
+   *  处理 JSON 请求和设置接口的错误。 */
+  function api(method, url, payload) {
+    var opts = { method: method };
+    if (payload !== undefined) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(payload);
+    }
+    return Store.fetchWithAdminToken(url, opts).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401) {
+          C.Auth.onUnauthorized(j.message);
+          throw new Error('unauthorized');
+        }
+        if (!r.ok) throw new Error(j.message || j.error || '请求失败');
+        return j;
+      });
+    });
+  }
+
+  /* ================= 偏好与 Web 设置 ================= */
+
+  function savePrefs(patch) {
+    if (!C.Auth.require('保存设置')) return;
+    api('PUT', '/api/settings/prefs', patch)
+      .then(function () { toast('设置已保存', 'ok'); })
+      .catch(function (e) { toast(e.message || '保存失败', 'bad'); });
+  }
+
+  function saveWeb() {
+    if (!C.Auth.require('保存设置')) return;
+    var portEl = $('set-web-port');
+    var forceEl = $('set-force-https');
+    var port = Number(portEl && portEl.value);
+    var force = !!(forceEl && forceEl.checked);
+    api('PUT', '/api/settings/web', { web_port: port, force_https: force })
+      .then(function () { toast('Web 设置已保存', 'ok'); })
+      .catch(function (e) { toast(e.message || '保存失败', 'bad'); });
+  }
+
+  /* ================= Wi-Fi ================= */
+
+  function renderWifiList(listEl, networks) {
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (!networks.length) {
+      var empty = document.createElement('li');
+      empty.className = 'st';
+      empty.textContent = '未发现网络';
+      listEl.appendChild(empty);
+      return;
+    }
+    networks.forEach(function (net) {
+      var li = document.createElement('li');
+      li.className = 'wifi-item';
+      var name = document.createElement('b');
+      name.textContent = net.ssid;
+      var meta = document.createElement('span');
+      meta.className = 'st';
+      meta.textContent = (net.security || '开放') + ' · ' + net.signal + '%' + (net.in_use ? ' · 已连接' : '');
+      li.appendChild(name);
+      li.appendChild(meta);
+      li.addEventListener('click', function () {
+        var ssidEl = $('set-wifi-ssid');
+        if (ssidEl) ssidEl.value = net.ssid;
+      });
+      listEl.appendChild(li);
+    });
+  }
+
+  function scanWifi() {
+    if (!C.Auth.require('扫描 Wi-Fi')) return;
+    var btn = $('set-wifi-scan');
+    var listEl = $('set-wifi-list');
+    if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+    api('GET', '/api/settings/wifi/scan')
+      .then(function (j) { renderWifiList(listEl, j.networks || []); })
+      .catch(function (e) { toast(e.message || '扫描失败', 'bad'); })
+      .then(function () {
+        if (btn) { btn.disabled = false; btn.textContent = '扫描附近 Wi-Fi'; }
+      });
+  }
+
+  function connectWifi() {
+    if (!C.Auth.require('连接 Wi-Fi')) return;
+    var ssidEl = $('set-wifi-ssid');
+    var passEl = $('set-wifi-pass');
+    var ssid = ssidEl ? ssidEl.value.trim() : '';
+    var password = passEl ? passEl.value : '';
+    if (!ssid) { toast('请输入 SSID', 'bad'); return; }
+    api('POST', '/api/settings/wifi/connect', { ssid: ssid, password: password })
+      .then(function () {
+        toast('连接已发起', 'ok');
+        if (passEl) passEl.value = '';
+      })
+      .catch(function (e) { toast(e.message || '连接失败', 'bad'); });
+  }
+
+  /* ================= 装载与绑定 ================= */
+
+  function load() {
+    if (!Store.getToken()) return;
+    api('GET', '/api/settings/prefs')
+      .then(function (j) {
+        var p = j.prefs || {};
+        var steerEl = $('set-steer-invert');
+        var camEl = $('set-camera-rotation');
+        var portEl = $('set-web-port');
+        var forceEl = $('set-force-https');
+        if (steerEl) steerEl.checked = !!p.manual_steer_invert;
+        if (camEl) camEl.value = String(p.camera_rotation_deg);
+        if (p.camera_rotation_deg !== undefined) A.Camera.setRotation(p.camera_rotation_deg);
+        if (portEl) portEl.value = p.web_port;
+        if (forceEl) forceEl.checked = !!p.force_https;
+      })
+      .catch(function () { /* not logged in or transient failure: keep defaults */ });
+  }
+
+  /** Bind the settings panel controls during shell startup.
+   *  在外壳启动时绑定设置面板控件。 */
+  function bind() {
+    var steerEl = $('set-steer-invert');
+    if (steerEl) {
+      steerEl.addEventListener('change', function () {
+        savePrefs({ manual_steer_invert: !!steerEl.checked });
+      });
+    }
+    var camEl = $('set-camera-rotation');
+    if (camEl) {
+      camEl.addEventListener('change', function () {
+        var deg = Number(camEl.value);
+        A.Camera.setRotation(deg);
+        savePrefs({ camera_rotation_deg: deg });
+      });
+    }
+    var portEl = $('set-web-port');
+    if (portEl) portEl.addEventListener('change', saveWeb);
+    var forceEl = $('set-force-https');
+    if (forceEl) forceEl.addEventListener('change', saveWeb);
+
+    var scanBtn = $('set-wifi-scan');
+    if (scanBtn) scanBtn.addEventListener('click', scanWifi);
+    var connectBtn = $('set-wifi-connect');
+    if (connectBtn) connectBtn.addEventListener('click', connectWifi);
+  }
+
+  A.Settings = { bind: bind, load: load };
+})();

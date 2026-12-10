@@ -1,0 +1,14 @@
+[Unit]
+PartOf=iir.target
+Description=IIR camera capture
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-camera.sh
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

@@ -202,6 +202,18 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM
 
+  /* Non-initialized RAM section preserved across NVIC_SystemReset() for ISP jump magic. */
+  /* 在 NVIC_SystemReset() 软复位后保持不变的未初始化 RAM 段，用于传递 ISP 跳转魔数。 */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    _snoinit = .;
+    *(.noinit)
+    *(.noinit*)
+    . = ALIGN(4);
+    _enoinit = .;
+  } >RAM
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack :
   {

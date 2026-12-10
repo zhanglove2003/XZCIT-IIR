@@ -169,6 +169,11 @@ def test_status_frame_bytes_are_verified_when_supplied():
     bridge.notify_status_frame(bytes(bad_bcc))
     assert bridge.transport.stream_locked is True, 'BCC 错不得解锁'
 
+    bad_last_payload_byte = bytearray(_status_frame())
+    bad_last_payload_byte[45] ^= 0x01
+    bridge.notify_status_frame(bytes(bad_last_payload_byte))
+    assert bridge.transport.stream_locked is True, '末尾 PWM 字节也必须参与 BCC'
+
     short = _status_frame()[:47]
     bridge.notify_status_frame(short)
     assert bridge.transport.stream_locked is True, '长度不足不得解锁'

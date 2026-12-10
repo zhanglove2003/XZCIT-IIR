@@ -1,0 +1,23 @@
+[Unit]
+PartOf=iir.target
+Description=IIR inspection Gateway
+# User units have no network-online.target; requiring the system target would
+# make the unit unstartable.
+# 用户级 unit 没有 network-online.target；依赖系统 target 会导致无法启动。
+After=iir-web.service
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+Environment=OPI_GATEWAY_BACKEND=ros
+Environment=OPI_GATEWAY_HOST=127.0.0.1
+Environment=OPI_GATEWAY_PORT=8089
+Environment=OPI_GATEWAY_MEDIA_DIR=%h/.cache/iir/captures
+# systemd does not expand env vars in WorkingDirectory; run-gateway.sh cd's to
+# ${IIR_DEPLOY_DIR}/../Master/Gateway before exec.
+# systemd 的 WorkingDirectory 不展开环境变量；由 run-gateway.sh 在 exec 前
+# 切换到 ${IIR_DEPLOY_DIR}/../Master/Gateway。
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-gateway.sh
+
+[Install]
+WantedBy=default.target

@@ -5,10 +5,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for path in (SRC, HERE, os.path.join(os.path.dirname(SRC), 'iir_lidar_geometry')):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 import fake_ros  # noqa: E402
 
@@ -25,6 +24,7 @@ fake_ros.install()
 import pytest  # noqa: E402
 
 import lidar_fixtures  # noqa: E402
+from opi_robot.fusion_node import fusion_node as _fusion_node  # noqa: E402
 from opi_robot.lidar_node import reader as _reader  # noqa: E402
 
 
@@ -37,5 +37,9 @@ def _fake_monotonic(monkeypatch):
     monkeypatch.setattr(
         _reader, 'time',
         types.SimpleNamespace(monotonic=lidar_fixtures.monotonic))
+    # Keep FusionNode's module-scoped monotonic clock aligned with FakeClock.
+    # 让 FusionNode 的模块级单调时钟与 FakeClock 保持同步。
+    monkeypatch.setattr(
+        _fusion_node, 'monotonic', fake_ros.current_monotonic, raising=False)
     yield lidar_fixtures
     lidar_fixtures.set_monotonic(start)

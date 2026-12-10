@@ -114,7 +114,7 @@ _PREAMBLE = r'''
 
 /* 控制方式位（BALANCE/Inc/balance_task.h:84-92） */
 enum {
-    _ROS_Control = (1 << 0), _PS2_Control = (1 << 1), _APP_Control = (1 << 2),
+    _ROS_Control = (1 << 0), _APP_Control = (1 << 2),
     _RC_Control = (1 << 3), _CAN_Control = (1 << 4), _USART_Control = (1 << 5),
 };
 typedef void*   USART_TypeDef;

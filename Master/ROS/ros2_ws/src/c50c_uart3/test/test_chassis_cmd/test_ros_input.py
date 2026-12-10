@@ -297,9 +297,8 @@ def test_reconnect_blocks_nonzero(ros, chain, clock):
     clock.advance(0.02)
     rec = chain.tick(clock())
     assert rec.is_zero
-    assert rec.zero_reason in (ZeroReason.OUTPUT_BLOCKED,
-                               ZeroReason.BRIDGE_REARMING,
-                               ZeroReason.NO_SESSION)
+    assert rec.frame is None
+    assert rec.zero_reason is ZeroReason.RECEIVER_UNKNOWN
 
 
 def test_reconnect_clears_ros_counters(ros, chain, clock):

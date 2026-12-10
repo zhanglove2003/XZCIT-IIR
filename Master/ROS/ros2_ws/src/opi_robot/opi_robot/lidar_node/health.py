@@ -14,7 +14,7 @@
 
 import math
 
-from . import geometry
+from iir_lidar_geometry import geometry
 
 wrap_deg = geometry.wrap_deg
 wrap_rad = geometry.wrap_rad

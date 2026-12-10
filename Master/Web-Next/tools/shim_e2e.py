@@ -62,8 +62,8 @@ def ensure_binary() -> str:
     local = os.path.join(here, "target", "debug", "web_next")
     if os.path.exists(local):
         return local
-    print("SIM-STEP cargo build（无现成二进制）")
-    subprocess.run(["cargo", "build"], cwd=here, check=True, timeout=600)
+    print("SIM-STEP cargo build --locked（无现成二进制）")
+    subprocess.run(["cargo", "build", "--locked"], cwd=here, check=True, timeout=600)
     if os.path.exists(local):
         return local
     raise FileNotFoundError("web_next 二进制未找到且 cargo build 未产出")

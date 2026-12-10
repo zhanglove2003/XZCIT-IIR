@@ -7,7 +7,7 @@
 1. 雷达用 `/dev/serial/by-path/`。
 2. 摄像头用 `/dev/v4l/by-id/`。
 3. 不用 `/dev/ttyUSB0` 与 `/dev/video0`。
-4. 每次换 USB 口或换设备后，重新确认路径并写入 `launch/robot.launch.py`。
+4. 每次换 USB 口或换设备后，重新确认路径并更新设备配置。
 
 ## 两种稳定路径的区别
 
@@ -29,7 +29,7 @@ by-path 说明"插在哪个口"。by-id 说明"是哪台设备"。
 摄像头: /dev/v4l/by-id/usb-HD_720P_Webcam_HD_720P_Webcam_20130901-video-index0
 ```
 
-两个值都写在 `launch/robot.launch.py` 的默认参数里。
+雷达默认值位于 `launch/robot.launch.py`，摄像头默认值位于 `launch/camera.launch.py`。
 
 ## 重新确认路径
 
@@ -81,6 +81,7 @@ udevadm info -q property -n /dev/video0 | grep -E 'ID_SERIAL|ID_PATH'
 
 ```bash
 ros2 launch opi_robot robot.launch.py \
-  lidar_port:=/dev/serial/by-path/platform-fc8c0000.usb-usb-0:1:1.0-port0 \
+  lidar_port:=/dev/serial/by-path/platform-fc8c0000.usb-usb-0:1:1.0-port0
+ros2 launch opi_robot camera.launch.py \
   video_device:=/dev/v4l/by-id/usb-HD_720P_Webcam_HD_720P_Webcam_20130901-video-index0
 ```

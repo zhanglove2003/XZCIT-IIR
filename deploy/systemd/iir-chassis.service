@@ -1,0 +1,18 @@
+[Unit]
+PartOf=iir.target
+Description=IIR C50C chassis serial bridge (protocol_v3 on /dev/iir_chassis)
+# Keep this unit standalone so the OTA agent can stop it to release /dev/iir_chassis
+# before flashing STM32 and start it again afterwards.
+# 独立托管底盘串口桥，以便 WP6 OTA 代理在刷写 STM32 前精准 stop 释放
+# /dev/iir_chassis，刷完后再 start 恢复运行。
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/run-chassis.sh
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "timeout_s": 60,
+    "poll_interval_s": 2,
+    "max_parallel": 4,
+    "scope": "all"
+  },
+  "package": "xzcit-iir-ota-1.0.0.tar.gz",
+  "robots": [
+    {
+      "name": "iir-robot-01",
+      "base_url": "https://10.0.0.11",
+      "admin_token_env": "IIR_ROBOT01_ADMIN_TOKEN",
+      "verify_tls": true
+    },
+    {
+      "name": "iir-robot-02",
+      "base_url": "https://10.0.0.12",
+      "admin_token_env": "IIR_ROBOT02_ADMIN_TOKEN",
+      "verify_tls": true
+    }
+  ]
+}

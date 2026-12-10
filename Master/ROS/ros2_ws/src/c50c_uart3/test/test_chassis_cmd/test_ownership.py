@@ -279,6 +279,8 @@ def test_reconnect_blocks_nonzero_until_confirmed():
         chain.submit_nav(0.05, 0.0, 0.0, 100.02 + i * 0.01)
         assert chain.tick(100.02 + i * 0.01).is_zero, '重连后不得放行非零'
 
+    mark_endpoint_clean(port, receipt=_SIM)   # 重连后重新构造接收证据
+    mark_chain_clean(chain, receipt=_SIM)
     h.on_firmware_confirm(True)              # 模拟确认后才可恢复
     chain.submit_nav(0.05, 0.0, 0.0, 100.5)
     chain.tick(100.5)

@@ -14,14 +14,11 @@
   ('cmd_vel_smoothed','/cmd_vel_smoothed') 覆盖该重映射，smoother 真正发到
   /cmd_vel_smoothed，本 relay 的默认输入才成立。
 
-量纲/符号（交接文档 §4，实测常数）：
-  - Nav2 输出 REP-103：linear.x = m/s，angular.z = rad/s。
-  - 底盘命令层 angular.z 量纲 = 轮差速（左/右轮速差，m/s），且符号与 REP-103 相反。
-    实测：一条 +0.8 的命令层 vz ≈ 1.93 rad/s 车体转向（增益 2.41），
-    rad/s = 2.41 × 命令层_vz。
-  - linear.x：开环效率 0.78（cmd 0.4 → 实走 0.31 m/s），故命令层 vx = nav_vx / 0.78。
-  - 命令层 vz = -nav_wz / 2.41（取负 + 增益补偿；若漏取负，则命令层 -0.8 → +1.93 rad/s，
-    是相反方向的旋转——首次试验必须实测确认这一符号）。
+量纲/符号：
+  - Nav2 和当前固件均采用 REP-103：linear.x 为 m/s，angular.z 为 rad/s，
+    正角速度表示逆时针。中继保留角速度的数值和符号。
+  - linear.x 暂沿用旧车的开环效率补偿（0.78）。
+  - 更换接线后的实际转向和速度均需上机验证。
 
 安全策略：
   - 只做"补偿换算"，不做放大：|nav linear.x| 与 |nav angular.z| 相加不得超过 MAX_OUT_MPS
@@ -35,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -44,28 +42,31 @@ import time
 
 # ---- 实测常数（交接文档 §4）------------------------------------------------
 LIN_EFF = 0.78          # 开环效率：命令层 vx = nav_vx / 0.78
-ANG_GAIN = 2.41         # rad/s → 命令层轮差速：命令层 vz = -nav_wz / 2.41
 # 初次调试硬上限，全部以 Nav2 REP-103 量纲计：
 #   上游 linear.x（m/s）≤ 0.15 → 补偿后命令层 vx ≤ 0.15/0.78 = 0.192（车实走 ≈0.15 m/s）
-#   上游 angular.z（rad/s）≤ 0.15 → 命令层 |vz| ≤ 0.15/2.41 = 0.062
+#   上游 angular.z 与命令层 angular.z 均以 rad/s 为单位。
 # 含义：以“实走等效速度”为上限，而不是把命令层数值钳在 0.15。
 MAX_OUT_MPS = 0.15
 MAX_OUT_RADPS = 0.80
 STALE_TIMEOUT_S = 1.0
 ZERO_EPS = 1e-6
+HEARTBEAT_PERIOD_S = 1.0
+TASK_STATE_STALE_S = 2.0
+TASK_STATES = ('IDLE', 'NAVIGATING', 'PATROLLING', 'DOCKING', 'CHARGING')
 
 LOG = logging.getLogger('nav_relay')
 
 
 def convert(nav_vx: float, nav_wz: float, *,
-            lin_eff: float = LIN_EFF, ang_gain: float = ANG_GAIN,
+            lin_eff: float = LIN_EFF,
             max_out: float = MAX_OUT_MPS,
             max_ang: float | None = None,
             turn_priority_wz: float = 0.0,
             force_pivot: bool = False,
-            allow_reverse: bool = False
+            allow_reverse: bool = False,
+            min_turning_radius: float = 0.0
             ) -> tuple[float, float, str | None]:
-    """Nav2 (m/s, rad/s) → 底盘命令层 (vx m/s, vz 轮差速 m/s)。
+    """Nav2 (m/s, rad/s) → 底盘命令层 (m/s, rad/s)。
 
     线性速度上限始终按 max_out（默认 0.15 m/s）；角速度上限按 max_ang
     （未指定时沿用 max_out，兼容既有单测；传入 --max-ang 时独立放宽到
@@ -73,7 +74,7 @@ def convert(nav_vx: float, nav_wz: float, *,
     当 turn_priority_wz > 0 且 |nav_wz| >= turn_priority_wz 时，压零前进
     vx（只保留原地转向），避免底层 PWM_MIN_CMD=3360 把左/右轮同时抬平
     成 0.23 m/s 直冲进障碍物。
-    换算本身只补偿开环效率/转向增益（vx=nav_vx/0.78、vz=-nav_wz/2.41）。
+    线速度沿用开环效率补偿；角速度按当前固件契约直接传递。
 
     倒车（nav_vx < 0）默认拒发：倒车方向未验证（与 nav2_params.yaml 的
     min_vel_x=0 / velocity_smoother min_velocity[0]=0 同一口径），需显式
@@ -86,7 +87,8 @@ def convert(nav_vx: float, nav_wz: float, *,
     for name, v in (('nav_vx', nav_vx), ('nav_wz', nav_wz)):
         if not math.isfinite(v):
             return 0.0, 0.0, f'{name} 非有限值: {v!r}'
-    if lin_eff <= 0.0 or ang_gain <= 0.0 or max_out <= 0.0 or ang_limit <= 0.0:
+    if (lin_eff <= 0.0 or max_out <= 0.0 or ang_limit <= 0.0 or
+            not math.isfinite(min_turning_radius) or min_turning_radius < 0.0):
         return 0.0, 0.0, '换算常数非法'
     if not allow_reverse and nav_vx < -ZERO_EPS:
         return 0.0, 0.0, (f'倒车方向未验证：nav_vx={nav_vx:.3f} m/s < 0'
@@ -98,8 +100,92 @@ def convert(nav_vx: float, nav_wz: float, *,
     in_pivot = force_pivot or (turn_priority_wz > 0.0 and abs(nav_wz) >= turn_priority_wz)
     eff_vx = 0.0 if in_pivot else nav_vx
     vx = eff_vx / lin_eff
-    wz = -nav_wz / ang_gain
-    return vx, wz, None
+    # Reject curvature outside the configured radius; do not rewrite the planned path.
+    # 拒绝超过配置曲率的命令，禁止改写规划路径。
+    if min_turning_radius > 0.0 and abs(nav_wz) * min_turning_radius > abs(eff_vx) + ZERO_EPS:
+        return 0.0, 0.0, '导航转弯半径小于配置值'
+    return vx, nav_wz, None
+
+
+class TaskStateTracker:
+    """Aggregate task state for the 1 Hz OTA liveness heartbeat.
+    汇总任务状态，用于 1 Hz OTA 存活心跳。
+
+    The Gateway refreshes ``nav_updated_at`` on every heartbeat. An idle
+    relay still proves that the navigation stack is alive; a busy state keeps
+    OTA blocked; a dead relay stops renewing and the Gateway fails closed.
+    Gateway 每次心跳刷新 ``nav_updated_at``。空闲但中继存活时持续续期；
+    忙碌态保持 OTA 拦截；中继死亡后不再续期，由 Gateway 失败关闭。
+    """
+
+    def __init__(self, now=time.monotonic, wall_clock=time.time,
+                 stale_s=TASK_STATE_STALE_S):
+        self._now = now
+        self._wall_clock = wall_clock
+        self._stale_s = float(stale_s)
+        self._nav_cmd_at = None
+        self._nav_cmd_moving = False
+        self._nav_action_at = None
+        self._nav_action_active = False
+        self._patrol_at = None
+        self._patrol_active = False
+        self._charging_at = None
+        self._charging_state = ''
+        self._docking_hold = False
+
+    def _fresh(self, stamp, now):
+        return stamp is not None and 0.0 <= now - stamp <= self._stale_s
+
+    def note_nav_cmd(self, vx, wz, now=None):
+        """Record one Nav2 command; nonzero means the robot is navigating.
+        记录一条 Nav2 命令；非零表示机器人正在导航。
+        """
+        at = self._now() if now is None else float(now)
+        try:
+            moving = (abs(float(vx)) > ZERO_EPS) or (abs(float(wz)) > ZERO_EPS)
+        except (TypeError, ValueError):
+            moving = False
+        self._nav_cmd_at = at
+        self._nav_cmd_moving = moving
+
+    def note_nav_action(self, active, now=None):
+        """Record Nav2 action-server activity. 记录 Nav2 动作服务端活动。"""
+        self._nav_action_at = self._now() if now is None else float(now)
+        self._nav_action_active = bool(active)
+
+    def note_patrol(self, status, now=None):
+        """Record the patrol runner state string. 记录巡逻运行器状态字符串。"""
+        self._patrol_at = self._now() if now is None else float(now)
+        self._patrol_active = status in ('running', 'holding_goal', 'paused')
+
+    def note_charging(self, state, now=None):
+        """Record the charging coordinator state string. 记录回充协调器状态字符串。"""
+        self._charging_at = self._now() if now is None else float(now)
+        self._charging_state = str(state or '')
+
+    def note_docking_hold(self, held):
+        """Record the charging velocity-ownership handover. 记录回充速度所有权交接。"""
+        self._docking_hold = bool(held)
+
+    def state(self, now=None):
+        """Return one of TASK_STATES. 返回 TASK_STATES 中的当前状态。"""
+        at = self._now() if now is None else float(now)
+        charging = self._charging_state if self._fresh(self._charging_at, at) else ''
+        if charging == 'charging':
+            return 'CHARGING'
+        if self._docking_hold or (charging and charging not in ('idle', 'failed')):
+            return 'DOCKING'
+        if self._fresh(self._patrol_at, at) and self._patrol_active:
+            return 'PATROLLING'
+        if ((self._fresh(self._nav_cmd_at, at) and self._nav_cmd_moving) or
+                (self._fresh(self._nav_action_at, at) and self._nav_action_active)):
+            return 'NAVIGATING'
+        return 'IDLE'
+
+    def snapshot(self, now=None):
+        """Return the heartbeat payload. 返回心跳载荷。"""
+        return {'state': self.state(now), 'timestamp': self._wall_clock(),
+                'source': 'nav_relay'}
 
 
 def _diag_no_ros(exc) -> None:
@@ -136,20 +222,59 @@ class NavRelay:
         # 容器内核对（无源码）；部署预检须 `ros2 topic info /cmd_vel_smoothed -v`
         # 确认两端 QoS 对齐后再动车，未对齐时此处要显式改成 BEST_EFFORT。
         self.sub = node.create_subscription(Twist, args.input, self.on_cmd, 10)
+        from action_msgs.msg import GoalStatusArray
+        from std_msgs.msg import Bool, String
+        self.charging_hold = False
+        self.charging_hold_rx = None
+        self.charging_cmd_rx = None
+        self.charging_hold_sub = node.create_subscription(
+            Bool, '/charging/nav_hold', self.on_charging_hold, 10)
+        self.charging_cmd_sub = node.create_subscription(
+            Twist, '/charging/cmd_vel', self.on_charging_cmd, 10)
+        # Task heartbeat proves the relay is alive even when the robot is idle.
+        # 任务心跳在机器人空闲时仍证明中继存活。
+        self.tracker = TaskStateTracker()
+        self._heartbeat_msg_type = String
+        heartbeat_topic = getattr(args, 'heartbeat_topic', '/nav/heartbeat')
+        heartbeat_period = float(getattr(args, 'heartbeat_period',
+                                         HEARTBEAT_PERIOD_S))
+        self.heartbeat_pub = node.create_publisher(
+            String, heartbeat_topic, 10)
+        self.heartbeat_timer = node.create_timer(
+            max(0.1, heartbeat_period), self.publish_heartbeat)
+        self.patrol_sub = node.create_subscription(
+            String, getattr(args, 'patrol_topic', '/patrol_status'),
+            self.on_patrol_status, 10)
+        self.charging_status_sub = node.create_subscription(
+            String, getattr(args, 'charging_status_topic', '/charging/status'),
+            self.on_charging_status, 10)
+        self.nav_action_subs = [
+            node.create_subscription(
+                GoalStatusArray,
+                getattr(args, 'nav_to_status_topic',
+                        '/navigate_to_pose/_action/status'),
+                lambda msg: self.on_nav_action(msg), 10),
+            node.create_subscription(
+                GoalStatusArray,
+                getattr(args, 'nav_through_status_topic',
+                        '/navigate_through_poses/_action/status'),
+                lambda msg: self.on_nav_action(msg), 10),
+        ]
         self.zero_sent_after_stale = False
         self.last_rx = None
         self.in_turn_pivot = False
         self.counts = {'rx': 0, 'sent': 0, 'rejected': 0, 'zero': 0}
         node.create_timer(0.2, self.watchdog)
-        LOG.info('nav_relay 启动：sub=%s pub=%s LIN_EFF=%.3f ANG_GAIN=%.3f '
-                 'MAX_OUT=%.3f m/s MAX_ANG=%.3f rad/s TURN_PRIO=%.3f TURN_REL=%.3f STALE=%.1fs zero_on_exit=%s allow_reverse=%s',
-                 args.input, args.out, args.lin_eff, args.ang_gain,
+        LOG.info('nav_relay 启动：sub=%s pub=%s heartbeat=%s@%.1fHz LIN_EFF=%.3f '
+                 'MAX_OUT=%.3f m/s MAX_ANG=%.3f rad/s TURN_PRIO=%.3f TURN_REL=%.3f STALE=%.1fs zero_on_exit=%s allow_reverse=%s MIN_RADIUS=%.3f',
+                 args.input, args.out, heartbeat_topic,
+                 1.0 / max(0.1, heartbeat_period), args.lin_eff,
                  args.max_out,
                  args.max_out if args.max_ang is None else args.max_ang,
                  getattr(args, 'turn_priority_wz', 0.0),
                  getattr(args, 'turn_release_wz', 0.0),
                  args.stale_timeout, args.zero_on_exit,
-                 getattr(args, 'allow_reverse', False))
+                 getattr(args, 'allow_reverse', False), args.min_turning_radius)
 
     # ---- 内部 -------------------------------------------------------------
     def _publish(self, vx: float, wz: float) -> None:
@@ -168,12 +293,84 @@ class NavRelay:
         LOG.info('发送零速 nav_cmd_vel（原因：%s）', why)
 
     # ---- 回调 -------------------------------------------------------------
+    def on_charging_hold(self, msg) -> None:
+        held = bool(msg.data)
+        if held != self.charging_hold:
+            self.publish_zero('回充速度所有权交接')
+            self.last_rx = None
+            self.charging_cmd_rx = None
+        self.charging_hold = held
+        self.charging_hold_rx = time.monotonic()
+        tracker = getattr(self, 'tracker', None)
+        if tracker is not None:
+            tracker.note_docking_hold(held)
+
+    def on_patrol_status(self, msg) -> None:
+        """Track the patrol runner state from /patrol_status JSON.
+        从 /patrol_status JSON 跟踪巡逻运行器状态。
+        """
+        try:
+            data = json.loads(msg.data)
+        except (TypeError, ValueError):
+            self.tracker.note_patrol(None)
+            return
+        if not isinstance(data, dict):
+            self.tracker.note_patrol(None)
+            return
+        self.tracker.note_patrol(data.get('status'))
+
+    def on_charging_status(self, msg) -> None:
+        """Track the charging coordinator state from /charging/status JSON.
+        从 /charging/status JSON 跟踪回充协调器状态。
+        """
+        try:
+            data = json.loads(msg.data)
+        except (TypeError, ValueError):
+            self.tracker.note_charging(None)
+            return
+        if not isinstance(data, dict):
+            self.tracker.note_charging(None)
+            return
+        self.tracker.note_charging(data.get('state'))
+
+    def on_nav_action(self, msg) -> None:
+        """Track active Nav2 action goals. 跟踪活动的 Nav2 动作目标。"""
+        active = any(item.status in (1, 2, 3)
+                     for item in getattr(msg, 'status_list', []))
+        self.tracker.note_nav_action(active)
+
+    def publish_heartbeat(self) -> None:
+        """Publish the 1 Hz task-state heartbeat. 发布 1 Hz 任务状态心跳。"""
+        payload = self.tracker.snapshot()
+        self.heartbeat_pub.publish(self._heartbeat_msg_type(data=json.dumps(
+            payload, separators=(',', ':'))))
+
+    def on_charging_cmd(self, msg) -> None:
+        now = time.monotonic()
+        if (not self.charging_hold or self.charging_hold_rx is None or
+                now - self.charging_hold_rx > 0.3):
+            return
+        vx, wz = float(msg.linear.x), float(msg.angular.z)
+        # Undocking is straight; use chassis units without the navigation gain.
+        # 退桩只允许直行，使用底盘单位，不应用导航补偿。
+        if not math.isfinite(vx) or vx < 0.0 or vx > self.args.max_out or wz != 0.0:
+            self.charging_cmd_rx = None
+            self.publish_zero('退桩命令超限')
+            return
+        self.charging_cmd_rx = now
+        self._publish(vx, 0.0)
+
     def on_cmd(self, msg) -> None:
+        if self.charging_hold:
+            return
         self.counts['rx'] += 1
         self.last_rx = time.monotonic()
         self.zero_sent_after_stale = False
         nav_vx = float(msg.linear.x)
         nav_wz = float(msg.angular.z)
+        tracker = getattr(self, 'tracker', None)
+        if tracker is not None:
+            tracker.note_nav_cmd(nav_vx, nav_wz)
         tp = float(getattr(self.args, 'turn_priority_wz', 0.0) or 0.0)
         tr = float(getattr(self.args, 'turn_release_wz', 0.0) or 0.0)
         if tp > 0.0:
@@ -186,12 +383,12 @@ class NavRelay:
             self.in_turn_pivot = False
         vx, wz, reason = convert(nav_vx, nav_wz,
                                  lin_eff=self.args.lin_eff,
-                                 ang_gain=self.args.ang_gain,
                                  max_out=self.args.max_out,
                                  max_ang=getattr(self.args, 'max_ang', None),
                                  turn_priority_wz=tp,
                                  force_pivot=self.in_turn_pivot,
-                                 allow_reverse=getattr(self.args, 'allow_reverse', False))
+                                 allow_reverse=getattr(self.args, 'allow_reverse', False),
+                                 min_turning_radius=self.args.min_turning_radius)
         if reason is not None:
             self.counts['rejected'] += 1
             LOG.warning('拒发并归零：%s', reason)
@@ -200,12 +397,20 @@ class NavRelay:
         self._publish(vx, wz)
         self.counts['sent'] += 1
         if self.counts['sent'] % 20 == 1:
-            LOG.info('nav_in=(%.3f m/s, %.3f rad/s) -> 命令层=(%.3f, %.3f) 轮差单位见 README '
+            LOG.info('nav_in=(%.3f m/s, %.3f rad/s) -> 命令层=(%.3f m/s, %.3f rad/s) '
                      '[rx=%d sent=%d rejected=%d]',
                      nav_vx, nav_wz, vx, wz,
                      self.counts['rx'], self.counts['sent'], self.counts['rejected'])
 
     def watchdog(self) -> None:
+        if self.charging_hold:
+            now = time.monotonic()
+            if (self.charging_hold_rx is None or now - self.charging_hold_rx > 0.3 or
+                    self.charging_cmd_rx is None or now - self.charging_cmd_rx > 0.3):
+                # Keep ownership latched after timeout; never revive cached Nav2 motion.
+                # 超时后保持速度所有权锁存，禁止恢复缓存的 Nav2 运动。
+                self._publish(0.0, 0.0)
+            return
         if self.last_rx is None or self.zero_sent_after_stale:
             return
         if time.monotonic() - self.last_rx > self.args.stale_timeout:
@@ -234,12 +439,12 @@ def parse_args(argv=None):
                    help='发布话题（默认 /nav_cmd_vel，桥 arbiter 导航通道）')
     p.add_argument('--lin-eff', type=float, default=LIN_EFF,
                    help='开环效率（默认 %.2f，实测）' % LIN_EFF)
-    p.add_argument('--ang-gain', type=float, default=ANG_GAIN,
-                   help='rad/s→轮差速增益（默认 %.2f，实测；符号内部取负）' % ANG_GAIN)
     p.add_argument('--max-out', type=float, default=MAX_OUT_MPS,
                    help='线速度硬上限 m/s（默认 %.2f）' % MAX_OUT_MPS)
     p.add_argument('--max-ang', type=float, default=None,
                    help='角速度上限 rad/s（默认跟随 --max-out；最高 %.2f）' % MAX_OUT_RADPS)
+    p.add_argument('--min-turning-radius', type=float, default=0.0,
+                   help='Minimum allowed navigation radius in metres; 0 disables / 最小导航转弯半径，0 为关闭')
     p.add_argument('--turn-priority-wz', dest='turn_priority_wz', type=float, default=0.0,
                    help='转向优先进入阈值 rad/s（|wz|>=阈值时压零前进 vx；0=禁用）')
     p.add_argument('--turn-release-wz', dest='turn_release_wz', type=float, default=0.0,
@@ -247,6 +452,24 @@ def parse_args(argv=None):
     p.add_argument('--stale-timeout', dest='stale_timeout', type=float,
                    default=STALE_TIMEOUT_S,
                    help='上游超时秒数（默认 %.1f）' % STALE_TIMEOUT_S)
+    p.add_argument('--heartbeat-topic', dest='heartbeat_topic',
+                   default='/nav/heartbeat',
+                   help='任务状态心跳话题（默认 /nav/heartbeat）')
+    p.add_argument('--heartbeat-period', dest='heartbeat_period', type=float,
+                   default=HEARTBEAT_PERIOD_S,
+                   help='任务状态心跳周期秒（默认 %.1f）' % HEARTBEAT_PERIOD_S)
+    p.add_argument('--patrol-topic', dest='patrol_topic',
+                   default='/patrol_status',
+                   help='巡逻状态 JSON 话题（默认 /patrol_status）')
+    p.add_argument('--charging-status-topic', dest='charging_status_topic',
+                   default='/charging/status',
+                   help='回充状态 JSON 话题（默认 /charging/status）')
+    p.add_argument('--nav-to-status-topic', dest='nav_to_status_topic',
+                   default='/navigate_to_pose/_action/status',
+                   help='navigate_to_pose 动作状态话题')
+    p.add_argument('--nav-through-status-topic', dest='nav_through_status_topic',
+                   default='/navigate_through_poses/_action/status',
+                   help='navigate_through_poses 动作状态话题')
     p.add_argument('--allow-reverse', dest='allow_reverse', action='store_true',
                    help='放行倒车（linear.x<0）。默认关闭：倒车方向未验证')
     p.add_argument('--no-zero-on-exit', dest='zero_on_exit', action='store_false',
@@ -267,6 +490,9 @@ def main(argv=None) -> int:
         return 2
     if not hasattr(args, 'stale_timeout') or args.stale_timeout <= 0:
         sys.stderr.write('[nav_relay][FATAL] --stale-timeout 必须为正数\n')
+        return 2
+    if not hasattr(args, 'heartbeat_period') or args.heartbeat_period <= 0:
+        sys.stderr.write('[nav_relay][FATAL] --heartbeat-period 必须为正数\n')
         return 2
     if args.max_out > MAX_OUT_MPS:
         LOG.warning('--max-out=%.3f 超出首调上限 %.2f，已钳到上限', args.max_out, MAX_OUT_MPS)

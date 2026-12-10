@@ -32,9 +32,10 @@ GEOM = MC.make_geometry()        # 0.25 × 0.15，半角 30°
 def test_direction_from_command():
     assert motion_direction_for(0.3, 0.0) == 'front'
     assert motion_direction_for(-0.3, 0.0) == 'rear'
-    # 命令层 angular.z：+ = 顺时针右转（manual_forward / heading_correction）
-    assert motion_direction_for(0.0, 0.4) == 'right'
-    assert motion_direction_for(0.0, -0.4) == 'left'
+    # Positive angular velocity is counter-clockwise in the current firmware.
+    # 当前固件以逆时针角速度为正。
+    assert motion_direction_for(0.0, 0.4) == 'left'
+    assert motion_direction_for(0.0, -0.4) == 'right'
     assert motion_direction_for(0.0, 0.0) == 'front'     # 静止：默认前方
     assert motion_direction_for(-0.3, 0.4) == 'rear'     # 有前进/后退时以前后为准
 
@@ -101,6 +102,53 @@ def twist(node):
     msgs = node.publishers['auto_cmd_vel'].messages
     assert msgs
     return msgs[-1]
+
+
+@pytest.mark.parametrize('beam,blocked_direction', [(180, 'rear'), (90, 'left'), (270, 'right')])
+def test_ir_target_checks_reverse_and_turn_while_cruise_disabled(beam, blocked_direction):
+    node = make_node(cruise=False)
+    feed(node, beam=(beam, 0.3))
+    if beam != 180:
+        node.latest_scan.ranges[180] = 3.0
+    wz = -0.2 if blocked_direction == 'right' else 0.2
+    node.subscriptions['/dock/target'].callback(fake_ros.String(data=json.dumps(
+        {'active': True, 'generation': 17, 'session': 123, 'vx': -0.1, 'wz': wz})))
+    node.decide()
+    result = safety(node)
+    assert result['allowed'] is False
+    assert result['dock']['generation'] == 17
+    assert result['dock']['checks'][blocked_direction]['blocked'] is True
+
+
+def test_ir_target_clear_reports_same_generation():
+    node = make_node(cruise=False)
+    feed(node)
+    node.latest_scan.ranges[180] = 3.0
+    node.subscriptions['/dock/target'].callback(fake_ros.String(data=json.dumps(
+        {'active': True, 'generation': 18, 'session': 123, 'vx': -0.1, 'wz': 0.2})))
+    node.decide()
+    result = safety(node)
+    assert result['allowed'] is True
+    assert result['dock']['generation'] == 18
+    assert result['dock']['session'] == 123
+    assert set(result['dock']['checks']) == {'rear', 'left'}
+
+
+def test_ir_target_expiry_and_front_ultrasonic_remain_blocking():
+    node = make_node(cruise=False)
+    # Use half of the configured stop distance; the threshold was field-tuned to 5 cm.
+    # 使用配置停机阈值的一半；现场已将该阈值收紧到 5 cm。
+    feed(node, us=node.us_stop_d * 0.5)
+    node.latest_scan.ranges[180] = 3.0
+    node.subscriptions['/dock/target'].callback(fake_ros.String(data=json.dumps(
+        {'active': True, 'generation': 19, 'session': 123, 'vx': -0.1, 'wz': 0.2})))
+    node.decide()
+    assert safety(node)['allowed'] is False
+    assert safety(node)['ultrasonic']['deny'] is True
+
+    node.get_clock().advance(0.31)
+    node.decide()
+    assert safety(node)['reason'] == 'dock_target_stale'
 
 
 # ---------------------------------------------------------------- 同源
@@ -179,7 +227,7 @@ def test_cruise_side_obstacle_blocks_forward():
 
 def test_turn_side_obstacle_blocks():
     """无巡航意图、转角命令：方向门按该侧扇区判（未在标定帧内判两侧）。"""
-    for command, direction in (((0.0, -0.4), 'left'), ((0.0, 0.4), 'right')):
+    for command, direction in (((0.0, 0.4), 'left'), ((0.0, -0.4), 'right')):
         node = make_node(cruise=False)
         feed(node, front=3.0)
         node._last_cmd = command
@@ -215,8 +263,8 @@ def test_uncalibrated_body_blocks():
 
 @pytest.mark.parametrize('command,direction,beam_deg', [
     ((-0.3, 0.0), 'rear', 180),
-    ((0.0, -0.4), 'left', 90),       # 实测左纸箱为 +90°
-    ((0.0, 0.4), 'right', 270),      # 实测右纸箱为 −90°
+    ((0.0, 0.4), 'left', 90),
+    ((0.0, -0.4), 'right', 270),
 ])
 def test_reverse_and_turn_use_their_own_sector(command, direction, beam_deg):
     node = make_node()
@@ -296,9 +344,32 @@ def test_ultrasonic_long_gap_latches_until_rearmed():
     assert safety(node)['allowed'] is True
 
 
+def test_ultrasonic_stable_recovery_restores_permission_and_logs_once():
+    node = make_node()
+    feed(node, us=0.8)
+    node.get_clock().advance(0.55)
+    feed(node, us=None)
+    node.decide()
+    assert safety(node)['ultrasonic']['fault_reason'] == 'stale'
+
+    for _ in range(17):
+        feed(node, us=0.8)
+        node.decide()
+    assert safety(node)['allowed'] is True
+    feed(node, us=0.8)
+    node.decide()
+    prefix = 'ultrasonic_stale_recovered '
+    events = [json.loads(text[len(prefix):])
+              for level, text in node.get_logger().lines
+              if level == 'info' and text.startswith(prefix)]
+    assert len(events) == 1
+    assert events[0]['frames'] >= 10 and events[0]['duration_s'] >= 1.5
+    assert events[0]['range_m'] == 0.8
+
+
 def test_ultrasonic_near_stop_remains_during_tolerated_gap():
     node = make_node()
-    feed(node, us=0.3)
+    feed(node, us=node.us_stop_d * 0.5)
     node.get_clock().advance(0.45)
     feed(node, us=None)
     node.decide()
@@ -313,8 +384,8 @@ def test_ultrasonic_near_reading_stops_after_tolerated_gap():
     feed(node, us=None)
     node.decide()
     assert safety(node)['allowed'] is True
-    node.on_ultrasonic(fake_ros.Range(range=0.3, min_range=0.02,
-                                      max_range=4.5))
+    node.on_ultrasonic(fake_ros.Range(range=node.us_stop_d * 0.5,
+                                      min_range=0.02, max_range=4.5))
     node.decide()
     assert safety(node)['reason'] == 'ultrasonic_stop'
 
@@ -361,17 +432,6 @@ def test_node_ultrasonic_rearm_topic():
     assert st['ultrasonic']['valid'] is True and st['reason'] == 'ok'
 
 
-def test_web_us_view_never_says_pass_when_invalid():
-    """网页状态负载只转述服务端：无效时 ultrasonic.valid=False / deny=True。"""
-    node = make_node()
-    feed(node, us=float('nan'))                # [2026-11-18] 坏数据 → 无效
-    node.decide()
-    us = report(node)['ultrasonic']
-    assert us['valid'] is False and us['deny'] is True
-    html = open('opi_robot/web_node/console_page.html', encoding='utf-8').read()
-    assert "us.fault === true || us.valid === false" in html
-    assert "usM !== null ? '通行'" not in html
-
 
 # ---------------------------------------------------------------- 慢行区
 
@@ -403,58 +463,25 @@ def test_far_clear_full_speed():
     assert twist(node).linear.x == pytest.approx(0.4)
 
 
-# ---------------------------------------------------------------- B7 转向口径对齐
-#
-# tree-r1-reviewer.md §B7：融合节点与 guard 对同一个 angular.z 判方向相反。
-# guard 侧已在 B4 修为命令层口径（c50c_uart3/motion_guard.py direction_sectors：
-# vz>0 → 查右 +90°；见 loop/reviews/b4-turn-sign-fix.md，红→绿记录在该文件），
-# 依据是 nav_relay.py:89 的 vz=-nav_wz/2.41 取负转换与 manual_forward.py:89-95
-# 的"左转发负值"。fusion_node.motion_direction_for 仍是 REP-103 口径
-# （ang>0 → 'left'），同一 /auto_cmd_vel、/nav_cmd_vel 的 angular.z 在
-# fusion 方向门与 guard scan_blocked 里会查相反一侧。
-#
-# 修复：motion_direction_for 对齐命令层（ang>0 → 'right'）。左右物理方向
-# （雷达安装角）仍未上板标定，这里只统一"同一命令在两处判同一侧"。
-#
-# ---------------------------------------------------------------- B7 红绿输出
-# 修复前（把候选副本 fusion_node.motion_direction_for 还原为报告指控的
-# REP-103 旧口径 ang>0→'left'，同命令跑本文件 -k b7）：
-#   $ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=.:/tmp/b7pkg/c50c_uart3 \
-#     python3 -m pytest -q test/test_motion_gate.py -k b7
-#   FAILED test/test_motion_gate.py::test_b7_motion_direction_matches_guard_command_layer
-#       - assert 'left' == 'right'
-#   FAILED test/test_motion_gate.py::test_b7_turn_sector_agrees_with_guard_side
-#       - assert 'left' == 'right'   （+0.4 被判左转、查左扇区 → 左侧 0.3 m 近物拦停）
-#   2 failed, 21 deselected in 0.06s
-# 修复后（候选实现本就是命令层口径，ang>0→'right'，对账用例落地）：
-#   同命令（PYTHONPATH=.:/tmp/b7pkg/c50c_uart3 → .:../c50c_uart3）
-#   2 passed, 21 deselected in 0.06s   /   全文件 23 passed in 0.09s
-# 另：pure_tests/test_motion_check.py 的 4 个预存失败（B4 复核 open 项，
-# 扇区左右映射/数值不同步）已同步 opi_robot/test 版数值后 34 passed。
-
 def test_b7_motion_direction_matches_guard_command_layer():
-    """纯逻辑：motion_direction_for 的转向口径必须与 guard 一致。
-
-    guard 的 direction_sectors（B4 修复后）按命令层 vz>0=右转查 −90°；
-    fusion 若仍按 REP-103（ang>0=左）则同一命令在两处查相反侧——
-    修复前本用例红（ang>0 得 'left'）。
+    """Use the firmware's counter-clockwise-positive convention.
+    使用固件的逆时针为正约定。
     """
-    assert motion_direction_for(0.0, 0.4) == 'right'
-    assert motion_direction_for(0.0, -0.4) == 'left'
+    assert motion_direction_for(0.0, 0.4) == 'left'
+    assert motion_direction_for(0.0, -0.4) == 'right'
     assert motion_direction_for(0.3, 0.4) == 'front'   # 前进为主仍以前为准
     assert motion_direction_for(-0.3, 0.4) == 'rear'
 
 
 def test_b7_turn_sector_agrees_with_guard_side():
-    """端到端：+angular.z（命令层右转）时右侧近物必须拦停、左侧不拦。
-
-    构造只有左 +90° 扇区近物的一帧：修复前 fusion 按 REP-103 把
-    ang>0 判成左转、查左扇区 → left_blocked（红）；修复后按命令层判
-    右转、查右扇区 → 放行，与 guard B4 修复后的行为一致。
+    """A left-side obstacle blocks a positive angular command.
+    左侧障碍物阻止正角速度命令。
     """
-    node = make_node(cruise=False)
-    feed(node, front=3.0, beam=(90, 0.3))     # 实测左纸箱为 +90°
-    node._last_cmd = (0.0, 0.4)               # 命令层 +0.4 = 右转
-    verdict = node.motion_verdict(active=False)
-    assert verdict['direction'] == 'right'
-    assert verdict['blocked'] is False, verdict['reason']  # 左侧近物不该拦右转
+    node = make_node()
+    feed(node, front=3.0, beam=(90, 0.3))
+    node.decide()
+    result = node.evaluate(node.now_s())
+    result.update(node._command(result['motion'], 0.0, 0.4))
+    verdict = result['motion']
+    assert verdict['direction'] == 'left'
+    assert verdict['blocked'] is True, verdict['reason']

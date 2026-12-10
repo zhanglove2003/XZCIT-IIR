@@ -1,0 +1,4 @@
+# OTA agent runtime dependencies.
+# OTA 代理运行时依赖。
+-r ../iir_common/http-requirements.txt
+python-multipart>=0.0.9

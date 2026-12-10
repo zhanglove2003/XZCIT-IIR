@@ -139,9 +139,6 @@ class TestScriptsUseSameContext:
         src = (ROOT / 'opi_robot' / 'cam_node' / 'camera_node.py').read_text()
         assert "super().__init__('camera_node', context=context)" in src
 
-    def test_web_bridge_accepts_context_keyword(self):
-        src = (ROOT / 'opi_robot' / 'web_node' / 'web_debug.py').read_text()
-        assert "super().__init__('web_bridge', context=context)" in src
 
     def test_diag_check_constructs_lidar_with_context(self):
         src = self._src('real_ros_diag_check.py')

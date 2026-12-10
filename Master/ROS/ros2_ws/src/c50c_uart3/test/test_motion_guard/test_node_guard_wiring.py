@@ -217,6 +217,19 @@ def test_ensure_attaches_expected_topics_and_starts_latched(wiring):
     assert w.ensure() is w.bridge               # 不重复建
 
 
+def test_v3_coexist_guard_decides_without_writing(wiring):
+    w, node, clock, port = wiring
+    w.firmware_protocol = 'v3'
+    w.coexist = True
+    assert w.ensure() is not None
+    assert w.bridge.guard.stopped
+    subs_by_topic(node)['/guard_authorize'](Msg(data=True))
+    assert w.can_write() == (False, 'coexist')
+    assert w.guard_tick_record_only().frame_kind == 'none'
+    assert w.tick() is None
+    assert written(w.port_path) == b''
+
+
 @pytest.mark.parametrize('kw,why', [
     (dict(firmware_protocol='v3'), 'firmware_not_baseline'),
     (dict(has_other_writer=True), 'other_writer_present'),
@@ -460,9 +473,9 @@ def node_cls(monkeypatch):
     stub_mod('rclpy.signals', SignalHandlerOptions=Msg(NO=0))
     stub_mod('tf2_ros', TransformBroadcaster=object)
     for pkg, names in (('diagnostic_msgs', ('DiagnosticArray', 'DiagnosticStatus', 'KeyValue')),
-                       ('geometry_msgs', ('TransformStamped',)),
+                       ('geometry_msgs', ('TransformStamped', 'Twist')),
                        ('nav_msgs', ('Odometry',)),
-                       ('sensor_msgs', ('Imu', 'Range'))):
+                       ('sensor_msgs', ('Imu', 'Range', 'LaserScan'))):
         pkgmod = stub_mod(pkg)
         msgmod = stub_mod(pkg + '.msg', **{n: type(n, (Msg,), {}) for n in names})
         pkgmod.msg = msgmod
@@ -478,11 +491,15 @@ def node_cls(monkeypatch):
 
 def make_node(uart3_node, tmp_path):
     node = uart3_node.C50CUart3Node.__new__(uart3_node.C50CUart3Node)
+    node._drive_lock = uart3_node.threading.RLock()
+    node._dock_safety = uart3_node.DockSafety()
+    node._uplink_parser = uart3_node.UplinkStreamParser()
     node._params = {'ultrasonic_max_range_m': 4.5}
     node.logger = Log()
     node._odom_candidate = None
     node._guard_wiring = None
-    node._drive_bridge = Msg(cycle=lambda: (None, None))
+    node._drive_bridge = Msg(cycle=lambda: (None, None),
+                             on_serial_reconnected=lambda: None)
     node._drive_wiring = None
     node._drive_enabled = True
     node._drive_fd_authorised = True
@@ -503,6 +520,8 @@ def make_node(uart3_node, tmp_path):
     node._ultrasonic_max_range_m = 4.5
     node.get_clock = lambda: Msg(now=lambda: Msg(to_msg=lambda: Stamp(1700000000, 0)))
     node._drive_port = port
+    node._fd = fd
+    node._drive_timer = None
     node._test_path = path
     node._test_fd = fd
     # 节点上真正的 create_subscription（__new__ 绕过基类，绑到桩节点）
@@ -510,6 +529,97 @@ def make_node(uart3_node, tmp_path):
     node.create_subscription = stub_node.create_subscription
     node._stub_node = stub_node
     return node
+
+
+def test_reopen_reuses_bridge_port_timer_and_subscriptions(node_cls):
+    from c50c_uart3.chassis_cmd.handshake import session_frame_for
+
+    node = make_node(node_cls, None)
+    node._fd = None
+    node._drive_port = None
+    node._drive_bridge = None
+    node._drive_input_enable = True
+    node._drive_firmware_protocol = 'v3'
+    node._device = '/dev/pts/9'
+    node._stop_event = node_cls.threading.Event()
+    node._serial_open_count = 0
+    node._baudrate = 115200
+    timers = []
+    node.create_timer = lambda period, cb: timers.append(Msg(period=period, cb=cb)) or timers[-1]
+    node._open_serial = lambda: os.dup(node._test_fd)
+    seen = []
+    guard = Msg(bridge=None, on_serial_reconnected=lambda: None)
+
+    def read_loop():
+        seen.append((node._drive_bridge, node._drive_port, node._drive_timer,
+                     node._drive_wiring, node._guard_wiring, node._fd))
+        assert node._drive_port.fd == node._fd
+        if len(seen) == 1:
+            node._guard_wiring = guard
+            node._feed_drive_bridge(session_frame_for(7))
+            node._drive_bridge.chain._arbiter.frame_seq.take()
+        else:
+            assert node._drive_bridge.chain._arbiter.session_id is None
+            node._feed_drive_bridge(session_frame_for(7))
+            assert node._drive_bridge.chain._arbiter.frame_seq.next_value == 1
+            node._stop_event.set()
+
+    node._read_loop = read_loop
+    try:
+        node._run()
+        assert len(seen) == 2
+        assert seen[0][:4] == seen[1][:4]
+        assert seen[1][4] is guard
+        assert len(timers) == 1
+        assert len(node._stub_node.subs) == 6
+        assert node._fd is None and node._drive_port.fd == -1
+    finally:
+        os.close(node._test_fd)
+        os.unlink(node._test_path)
+
+
+def test_disconnected_node_never_writes_or_consumes_sequence(node_cls):
+    from c50c_uart3.chassis_cmd.bridge import StraightDriveBridge
+
+    node = make_node(node_cls, None)
+    node._drive_bridge = StraightDriveBridge(node._drive_port, device='/dev/pts/9')
+    arbiter = node._drive_bridge.chain._arbiter
+    arbiter.on_session_observed(7, time.monotonic(), accepted=True)
+    node._fd = None
+    try:
+        before = arbiter.frame_seq.next_value
+        node._drive_cycle()
+        assert not node.send_sos_command(True)
+        assert node._write_session_ack(b'123') == 0
+        assert arbiter.frame_seq.next_value == before
+        assert written(node._test_path) == b''
+    finally:
+        os.close(node._test_fd)
+        os.unlink(node._test_path)
+
+
+@pytest.mark.parametrize('first_write', ['ack', 'service'])
+def test_short_ack_or_service_write_latches_stream_taint(node_cls, first_write):
+    from c50c_uart3.chassis_cmd.bridge import StraightDriveBridge
+    from c50c_uart3.chassis_cmd.ownership import endpoint_is_tainted
+
+    node = make_node(node_cls, None)
+    node._drive_bridge = StraightDriveBridge(node._drive_port, device='/dev/pts/9')
+    calls = []
+    node._drive_port.write_bytes = lambda data: calls.append(data) or len(data) - 1
+    try:
+        if first_write == 'ack':
+            assert node._write_session_ack(b'123') != 3
+        else:
+            assert not node.send_sos_command(True)
+        assert endpoint_is_tainted(node._drive_port) is True
+        assert node._drive_bridge.chain._arbiter.stream_poisoned
+        assert node._write_session_ack(b'456') == 0
+        assert not node.send_sos_command(False)
+        assert len(calls) == 1
+    finally:
+        os.close(node._test_fd)
+        os.unlink(node._test_path)
 
 
 def test_node_callsites_attach_reconnect_and_status(node_cls, monkeypatch):
@@ -535,6 +645,9 @@ def test_node_callsites_attach_reconnect_and_status(node_cls, monkeypatch):
 
             def guard_tick_record_only(self):
                 return Msg(frame_kind='none')
+
+            def publish_status(self):
+                pass
 
             def on_serial_reconnected(self):
                 self.stopped = True
@@ -570,6 +683,7 @@ def test_node_drive_cycle_uses_guard_frame_and_never_both(node_cls, monkeypatch)
         class Wiring:
             def __init__(self, nd, **kw):
                 self.can = True
+                self.bridge = self
 
             def ensure(self):
                 return self
@@ -584,6 +698,9 @@ def test_node_drive_cycle_uses_guard_frame_and_never_both(node_cls, monkeypatch)
             def guard_tick_record_only(self):
                 calls.append('guard_ro')
                 return Msg(frame_kind='none')
+
+            def publish_status(self):
+                pass
 
             def forward_stop_to_arbiter(self, chain):
                 # 与真实 GuardWiring.forward_stop_to_arbiter 同签名：
@@ -601,6 +718,27 @@ def test_node_drive_cycle_uses_guard_frame_and_never_both(node_cls, monkeypatch)
         # record_only 分支：先 guard 只决策，再把锁停边沿注入直行桥仲裁器
         assert calls == ['guard', 'guard_ro', ('fwd_stop', None)]
         assert bridge_calls == [1]
+    finally:
+        os.close(node._test_fd)
+        os.unlink(node._test_path)
+
+
+def test_node_does_not_run_bridge_when_guard_cannot_attach(node_cls, monkeypatch):
+    node = make_node(node_cls, None)
+    try:
+        class Wiring:
+            def __init__(self, nd, **kw):
+                self.bridge = None
+
+            def ensure(self):
+                return None
+
+        bridge_calls = []
+        node._drive_bridge = Msg(cycle=lambda: (bridge_calls.append(1), (None, None))[1])
+        node._drive_wiring = Msg(refresh_publishers=lambda: None)
+        monkeypatch.setattr(gw, 'GuardWiring', Wiring)
+        node._drive_cycle()
+        assert bridge_calls == []
     finally:
         os.close(node._test_fd)
         os.unlink(node._test_path)

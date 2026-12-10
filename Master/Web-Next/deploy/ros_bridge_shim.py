@@ -47,6 +47,7 @@ import json
 import math
 import os
 import pickle
+import signal
 import socket
 import subprocess
 import sys
@@ -57,17 +58,19 @@ from collections import deque
 from http.client import HTTPConnection
 from urllib.parse import urlparse
 
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
+
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from rclpy.qos import (
-    DurabilityPolicy,
-    HistoryPolicy,
-    QoSProfile,
-    ReliabilityPolicy,
-)
+from rclpy.qos import DurabilityPolicy, QoSProfile
 
-from diagnostic_msgs.msg import DiagnosticArray
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from sensor_msgs.msg import CompressedImage, Imu, LaserScan
 from std_msgs.msg import Bool, String as RosString
@@ -102,6 +105,11 @@ try:  # AMCL 无运动刷新（发布 /initialpose 后触发粒子重算，web_d
 except ImportError:  # pragma: no cover
     EmptySrv = None
 
+try:  # 自动回充红外对接开关（/chassis/set_auto_dock）
+    from std_srvs.srv import SetBool as SetBoolSrv
+except ImportError:  # pragma: no cover
+    SetBoolSrv = None
+
 try:  # 定位校准后清代价地图（清掉 AMCL 漂移期墙体残影，web_debug.py:94-97）
     from nav2_msgs.srv import ClearEntireCostmap as ClearCostmapSrv
 except ImportError:  # pragma: no cover
@@ -114,37 +122,29 @@ except ImportError:  # pragma: no cover
     RLOC = None
 
 # ---------------------------------------------------------------------------
-# QoS（照抄 opi_robot/qos.py:16-61，不手写第二套）
+# QoS — reuse the package-wide contract from opi_robot.qos (single source; no
+# second hand-written copy). opi_robot/qos.py has no rclpy import at module top
+# level, so importing it here is safe under the bridge's runtime environment.
+# QoS — 复用 opi_robot.qos 的全包统一约定（单一真源，不再手写第二套）。
+# opi_robot/qos.py 模块顶层不 import rclpy，故在垫片运行环境下导入安全。
 # ---------------------------------------------------------------------------
 
-SENSOR_QOS_SPEC = {
-    'reliability': 'BEST_EFFORT',
-    'history': 'KEEP_LAST',
-    'depth': 10,
-    'durability': 'VOLATILE',
-}
-STATUS_RELIABILITY = 'RELIABLE'
-STATUS_QOS_DEPTH = 10
-
-
-def sensor_qos(depth=None) -> QoSProfile:
-    q = QoSProfile(depth=SENSOR_QOS_SPEC['depth'] if depth is None else int(depth))
-    q.reliability = getattr(ReliabilityPolicy, SENSOR_QOS_SPEC['reliability'])
-    q.history = getattr(HistoryPolicy, SENSOR_QOS_SPEC['history'])
-    q.durability = getattr(DurabilityPolicy, SENSOR_QOS_SPEC['durability'])
-    return q
-
-
-def status_qos(depth=None) -> QoSProfile:
-    q = QoSProfile(depth=STATUS_QOS_DEPTH if depth is None else int(depth))
-    q.reliability = getattr(ReliabilityPolicy, STATUS_RELIABILITY)
-    q.history = HistoryPolicy.KEEP_LAST
-    q.durability = DurabilityPolicy.VOLATILE
-    return q
+from opi_robot.qos import (
+    SENSOR_QOS_SPEC,
+    STATUS_RELIABILITY,
+    STATUS_QOS_DEPTH,
+    sensor_qos,
+    status_qos,
+)
 
 
 def map_qos() -> QoSProfile:
-    """status_qos(1) + TRANSIENT_LOCAL（web_debug.py:1159-1170 硬前提）。"""
+    """status_qos(1) + TRANSIENT_LOCAL（web_debug.py:1159-1170 硬前提）。
+
+    Not provided by opi_robot.qos, so this /map TRANSIENT_LOCAL override stays
+    local to the shim.
+    opi_robot.qos 无对应实现，故 /map 的 TRANSIENT_LOCAL 覆盖仍保留在垫片本地。
+    """
     profile = status_qos(1)
     try:
         profile.durability = DurabilityPolicy.TRANSIENT_LOCAL
@@ -154,7 +154,14 @@ def map_qos() -> QoSProfile:
 
 
 # ---------------------------------------------------------------------------
-# 诊断解析（chassis.py / sensors.py 的逐字移植）
+# Diagnostic parsing (retained locally on purpose).
+# These subscription-side parsers are NOT deduplicated against
+# opi_robot/diagnostic_level: that module is publish-side with stricter level
+# semantics and a different field contract, so replacing these would change the
+# bridge's wire output. Kept local with controlled retention.
+# 诊断解析（本地受控保留）。
+# 这些订阅端解析器刻意不与 opi_robot/diagnostic_level 去重：后者是发布端、level
+# 语义更严且字段契约不同，替换会改变垫片的线上输出。故本地保留、受控维护。
 # ---------------------------------------------------------------------------
 
 # 诊断里可能使用的底盘状态名。任一命中即视为底盘状态源（chassis.py:46）。
@@ -258,22 +265,14 @@ def _decode_level(level):
 # 图像嗅探（web_debug.py:2104-2135 _sniff_mime/_image_size/_jpeg_size）
 # ---------------------------------------------------------------------------
 
-def sniff_mime(data: bytes) -> str:
-    if data[:8] == b'\x89PNG\r\n\x1a\n':
-        return 'image/png'
-    return 'image/jpeg'
-
-
-def image_size(data: bytes):
-    """按魔数读宽高，JPEG 与 PNG 都支持；读不出如实置 null。"""
-    try:
-        if data[:8] == b'\x89PNG\r\n\x1a\n' and len(data) >= 24:
-            w = int.from_bytes(data[16:20], 'big')
-            h = int.from_bytes(data[20:24], 'big')
-            return w, h
-        return _jpeg_size(data)
-    except Exception:
-        return None, None
+def image_metadata(data: bytes) -> tuple[str, int | None, int | None]:
+    """Read the preview MIME type and dimensions from the encoded bytes."""
+    is_png = data.startswith(b'\x89PNG\r\n\x1a\n')
+    mime = 'image/png' if is_png else 'image/jpeg'
+    if is_png and len(data) >= 24:
+        return mime, int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+    width, height = _jpeg_size(data)
+    return mime, width, height
 
 
 def _jpeg_size(data: bytes):
@@ -316,6 +315,26 @@ PATROL_RESEND_S = 0.10                   # web_debug.py:357-366（10Hz 重发）
 BATCH_FRAMES = 32                        # 契约 endpointContract①
 BATCH_WINDOW_S = 0.2                     # 200ms 或满 32 帧成批
 IMG_PASSTHROUGH_BYTES = 64 * 1024        # img 大帧直通不攒批
+WEB_IMG_INTERVAL_S = float(os.environ.get('IIR_WEB_IMG_INTERVAL_S', '0.066'))
+WEB_IMG_QUALITY = int(os.environ.get('IIR_WEB_IMG_QUALITY', '55'))
+
+
+def _reencode_jpeg(data: bytes, quality: int) -> bytes:
+    """Downsample JPEG quality for Web preview to reduce bandwidth and latency."""
+    if cv2 is None or np is None or quality <= 0 or quality >= 95:
+        return data
+    try:
+        arr = np.frombuffer(data, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return data
+        ok, enc = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if not ok:
+            return data
+        out = enc.tobytes()
+        return out if len(out) < len(data) else data
+    except Exception:
+        return data
 RECONNECT_BACKOFF_S = 1.0                # 失败重连退避（契约 shimOutline⑤）
 PROBE_NODES_S = 3.0                      # probe 周期必须小于 hub 10s 活性窗口
 PROBE_SAFETY_S = 2.0
@@ -437,6 +456,8 @@ class BridgeShim(Node):
         self.create_subscription(CompressedImage, 'image_raw/compressed',
                                  self.on_image, sensor_qos())
         self.create_subscription(LaserScan, 'scan', self.on_scan, sensor_qos())
+        self.create_subscription(DiagnosticStatus, '/chassis/dock_status',
+                                 self.on_dock_status, status_qos())
         self.create_subscription(DiagnosticArray, 'diagnostics',
                                  self.on_diagnostics, status_qos())
         self.create_subscription(Imu, 'imu/data_raw', self.on_imu, sensor_qos())
@@ -472,10 +493,9 @@ class BridgeShim(Node):
                 self._tf_buffer = None
 
         # 雷达/相机/IMU 实测计数（web_debug.py:1281-1292,1316-1346 同构）
-        self._img_n = 0
-        self._img_t0 = time.time()
-        self._scan_n = 0
-        self._scan_t0 = time.time()
+        # Throttle image base64 encoding to ~20 Hz (0.05 s) for responsive Web preview without overloading CPU.
+        # 将相机图像 base64 编码节流至约 20 Hz（0.05 s），既保证前端 15+ fps 流畅画面又避免满帧编码浪费 CPU。
+        self._img_last_emit = 0.0
         self._scan_last_emit = 0.0  # 100Hz 源节流到 20Hz：点云桶驻留渲染用不到全速率
         self._imu_n = 0
         self._imu_t0 = time.time()
@@ -522,6 +542,15 @@ class BridgeShim(Node):
                 self._nav_ok = True
             except Exception as exc:  # pragma: no cover
                 log('NavigateToPose 客户端建失败：%r' % (exc,))
+        self._auto_dock_cli = (
+            self.create_client(SetBoolSrv, '/chassis/set_auto_dock')
+            if SetBoolSrv is not None else None
+        )
+        self._dock_delay_timer = None
+        self._dock_ir_mask = 0
+        self._dock_red_state = 0
+        self._dock_charging = False
+        self._dock_status_t = 0.0
         # rid → 目标状态（发出去未接受 / 已接受未结束）
         self._nav_lock = threading.Lock()
         self._nav_goals = {}   # rid -> {'handle': handle|None, 'parked': bool,
@@ -541,11 +570,29 @@ class BridgeShim(Node):
     # ---- 帧入队 ----
     def emit(self, frame: dict, direct: bool = False) -> None:
         with self._frames_lock:
+            if frame.get('t') == 'img':
+                self._frames = deque(
+                    ((d, f) for (d, f) in self._frames if f.get('t') != 'img'),
+                    maxlen=self._frames.maxlen,
+                )
             self._frames.append((direct, frame))
 
+    def nav_action_ready(self) -> bool:
+        """Report whether the NavigateToPose action client sees a live server.
+        报告 NavigateToPose 动作客户端是否已检测到在线服务端。
+        """
+        if not self._nav_ok or self._nav_client is None:
+            return False
+        try:
+            return bool(self._nav_client.server_is_ready())
+        except Exception:
+            return False
+
     def hello_frame(self) -> dict:
+        nav_ready = self.nav_action_ready()
         return {
             't': 'bridge_hello',
+            'nav_ready': nav_ready,
             'topics': {
                 'subscriptions': ['image_raw/compressed', 'scan', 'diagnostics',
                                   'imu/data_raw', 'map', 'drive_safety']
@@ -557,25 +604,24 @@ class BridgeShim(Node):
                 'moving_bins': self._moving_ok,
                 'tf': self._tf_buffer is not None,
                 'nav_action': self._nav_ok,
+                'nav_ready': nav_ready,
             },
         }
 
     # ---- 订阅回调：仅做 web_debug.py 已验证的字节级变换 ----
     def on_image(self, msg) -> None:
-        """原始编码字节 base64，不重编码；魔数嗅探 mime 与宽高
-        （on_image web_debug.py:1295-1314）。"""
-        data = bytes(msg.data)
-        w, h = image_size(data)
-        b64 = base64.b64encode(data).decode('ascii')
-        self._img_n += 1
+        """Throttle previews and base64-encode the selected compressed bytes.
+        预览按配置节流，并对选定的压缩图像字节做 base64 编码。"""
         now = time.time()
-        dt = now - self._img_t0
-        if dt > 2.0:
-            self._img_n = 0
-            self._img_t0 = now
+        if now - self._img_last_emit < WEB_IMG_INTERVAL_S:
+            return
+        self._img_last_emit = now
+        data = _reencode_jpeg(bytes(msg.data), WEB_IMG_QUALITY)
+        mime, w, h = image_metadata(data)
+        b64 = base64.b64encode(data).decode('ascii')
         # 大帧直通不攒批（契约 shimOutline⑤）
         self.emit({'t': 'img', 'd': b64, 'w': w, 'h': h,
-                   'mime': sniff_mime(data)}, direct=len(data) > IMG_PASSTHROUGH_BYTES)
+                   'mime': mime}, direct=len(data) > IMG_PASSTHROUGH_BYTES)
 
     def on_scan(self, msg) -> None:
         """deg=round(degrees(angle_min+inc*i),2)，nan/inf/超程点记 0.0 保证
@@ -601,11 +647,7 @@ class BridgeShim(Node):
                 continue
             valid += 1
             pts.append([deg, round(float(r), 3)])
-        self._scan_n += 1
         now = time.time()
-        if now - self._scan_t0 > 2.0:
-            self._scan_n = 0
-            self._scan_t0 = now
         # numpy 全局重定位缓存：保持最近一批完整 scan（含无效点 0.0，
         # relocalize._extract_scan 会按 MIN_RANGE_M 过滤；锁保护防并发读）
         with self._reloc_lock:
@@ -625,23 +667,18 @@ class BridgeShim(Node):
         if self._map_seq == 1:
             log('收到首帧 /map：%dx%d res=%.3f（全局重定位栅格缓存就绪）'
                 % (int(info.width), int(info.height), float(info.resolution)))
-        map_grid = {
+        map_metadata = {
+            'seq': self._map_seq,
             'w': int(info.width),
             'h': int(info.height),
             'res': float(info.resolution),
             'ox': float(info.origin.position.x),
             'oy': float(info.origin.position.y),
-            'data': data,
-            'seq': self._map_seq,
         }
+        map_grid = {**map_metadata, 'data': data}
         map_frame = {
             't': 'map',
-            'seq': self._map_seq,
-            'w': int(info.width),
-            'h': int(info.height),
-            'res': float(info.resolution),
-            'ox': float(info.origin.position.x),
-            'oy': float(info.origin.position.y),
+            **map_metadata,
             'd': base64.b64encode(zlib.compress(data, 6)).decode('ascii'),
         }
         with self._reloc_lock:
@@ -672,6 +709,19 @@ class BridgeShim(Node):
             'y': round(float(t.transform.translation.y), 3),
             'th': round(th, 4),
         }})
+
+    def on_dock_status(self, msg) -> None:
+        kv = {item.key: item.value for item in msg.values}
+        with self._nav_lock:
+            self._dock_status_t = time.monotonic()
+            if 'charging' in kv and kv['charging'] in ('true', 'false'):
+                self._dock_charging = (kv['charging'] == 'true')
+            if 'ir_mask' in kv:
+                self._dock_ir_mask = _to_int(kv['ir_mask']) or 0
+            if 'red_state' in kv:
+                self._dock_red_state = _to_int(kv['red_state']) or 0
+        if 'charging' in kv and kv['charging'] in ('true', 'false'):
+            self.emit({'t': 'dock_charging', 'charging': kv['charging'] == 'true'})
 
     def on_diagnostics(self, msg) -> None:
         """拆两帧：chassis（parse_chassis_status）+ lidar_diag
@@ -768,6 +818,7 @@ class BridgeShim(Node):
         self._nodes_seen['chassis_status_node'] = bool(param_alive or chassis_alive)
         self.emit({'t': 'probe',
                    'nodes_seen': dict(self._nodes_seen),
+                   'nav_ready': self.nav_action_ready(),
                    'safety': {
                        'drive_enable': self._safety_values['drive_enable'],
                        'drive_input_enable': self._safety_values['drive_input_enable'],
@@ -1002,18 +1053,24 @@ class BridgeShim(Node):
             vx, wz = self._manual_cmd
         self._publish_twist(vx, wz)
 
-    def _patrol_tick(self) -> None:
-        """10Hz 重发 hub 缓存的 patrol_status 帧（web_debug.py:357-366）。"""
-        with self._patrol_lock:
-            frame = self._patrol_frame
-        if frame is None:
-            return
+    def _publish_patrol_frame(self, frame: dict) -> None:
+        """Publish the cached Hub patrol frame verbatim, preserving ota_timestamp.
+        原样发布缓存的 Hub 巡逻帧，保留源 ota_timestamp 不改写。
+        """
         try:
             self._pub_patrol.publish(
                 RosString(data=json.dumps(frame, separators=(',', ':'),
                                           allow_nan=False)))
         except Exception:
             pass
+
+    def _patrol_tick(self) -> None:
+        """10Hz 重发 hub 缓存的 patrol_status 帧（web_debug.py:357-366）。"""
+        with self._patrol_lock:
+            frame = self._patrol_frame
+        if frame is None:
+            return
+        self._publish_patrol_frame(frame)
 
     # ---- 看门狗（HANDOVER 坑 16/19 防复发）----
     def record_publish_failure(self, kind: str, exc: Exception) -> None:
@@ -1113,9 +1170,19 @@ class BridgeShim(Node):
                 # numpy 全局扫描匹配重定位（旧栈真实现），结果经 cmd_ack
                 # 回执；一次性边沿命令，不重放。
                 self._relocalize_global(cmd)
+            elif kind == 'inspection_capture':
+                from inspection_capture import build_capture_hook
+                build_capture_hook(self)(cmd['index'], {})
             elif kind == 'patrol_status':
+                frame = cmd.get('frame')
                 with self._patrol_lock:
-                    self._patrol_frame = cmd.get('frame')
+                    self._patrol_frame = frame
+                # Forward fresh Hub snapshots right away instead of waiting for
+                # the 10Hz resend timer so Gateway sees current timestamps.
+                # 立即转发新鲜的 Hub 快照而非等待 10Hz 重发定时器，确保
+                # Gateway 看到最新源时间戳。
+                if frame is not None:
+                    self._publish_patrol_frame(frame)
             else:
                 log('未知命令类型 %r，忽略' % (kind,))
         except Exception as exc:
@@ -1144,6 +1211,58 @@ class BridgeShim(Node):
         self.emit({'t': 'cmd_ack', 'id': cmd_id, 'c': kind,
                    'ok': bool(ok), 'error': error})
 
+    def _set_auto_dock(self, enable: bool, reason: str) -> None:
+        if self._auto_dock_cli is None or SetBoolSrv is None:
+            log('自动回充服务不可用（缺 std_srvs.srv.SetBool）[%s]' % reason)
+            return
+        if not self._auto_dock_cli.service_is_ready():
+            log('自动回充服务 /chassis/set_auto_dock 未就绪（%s）' % reason)
+            return
+        req = SetBoolSrv.Request()
+        req.data = bool(enable)
+        try:
+            fut = self._auto_dock_cli.call_async(req)
+        except Exception as exc:
+            log('自动回充 set_auto_dock(%s) [%s] 调用异常：%r' % (enable, reason, exc))
+            return
+
+        def _done(f):
+            try:
+                resp = f.result()
+                log('自动回充 set_auto_dock(%s) [%s] -> success=%s msg=%s'
+                    % (enable, reason, getattr(resp, 'success', None),
+                       getattr(resp, 'message', '')))
+            except Exception as exc:
+                log('自动回充 set_auto_dock(%s) [%s] 回调异常：%r'
+                    % (enable, reason, exc))
+
+        fut.add_done_callback(_done)
+
+    def _cancel_dock_delay(self) -> None:
+        with self._nav_lock:
+            t = self._dock_delay_timer
+            self._dock_delay_timer = None
+        if t is not None:
+            t.cancel()
+
+    def _schedule_auto_dock(self, delay_s: float = 1.5,
+                            reason: str = 'dock_nav_succeeded') -> None:
+        self._cancel_dock_delay()
+
+        def _fire():
+            with self._nav_lock:
+                if self._dock_delay_timer is not t:
+                    return
+                self._dock_delay_timer = None
+            self._set_auto_dock(True, reason)
+
+        t = threading.Timer(delay_s, _fire)
+        t.daemon = True
+        with self._nav_lock:
+            self._dock_delay_timer = t
+        log('回场导航到达，%.1fs 后触发红外自动回充' % delay_s)
+        t.start()
+
     # ---- navigate_to_pose（nav_goal.py 的桥接版）----
     def _nav_dispatch(self, cmd: dict) -> None:
         rid = cmd.get('rid')
@@ -1161,6 +1280,51 @@ class BridgeShim(Node):
             return
         yaw = cmd.get('yaw')
         yaw = 0.0 if yaw is None else float(yaw)
+        is_dock = bool(cmd.get('dock')) or (x == 0.0 and y == 0.0)
+        self._cancel_dock_delay()
+        with self._reloc_lock:
+            has_map = self._map_grid is not None
+        if is_dock and not has_map:
+            with self._nav_lock:
+                charging = self._dock_charging
+                ir_mask = self._dock_ir_mask
+                red_state = self._dock_red_state
+                age = time.monotonic() - self._dock_status_t
+            if age < 5.0 and charging:
+                self.emit({'t': 'nav_result', 'rid': rid, 'status': 'succeeded',
+                           'text': '小车已在充电中', 'plan_error': ''})
+                return
+            if age < 5.0 and (ir_mask > 0 or red_state > 0):
+                self._set_auto_dock(True, 'no_map_ir_dock')
+                self.emit({'t': 'nav_result', 'rid': rid, 'status': 'succeeded',
+                           'text': '未加载地图，检测到红外信号，已启动红外直接回充', 'plan_error': ''})
+                return
+            self.emit({'t': 'nav_result', 'rid': rid, 'status': 'failed',
+                       'text': '未加载地图且未检测到充电桩红外信号，无法直接红外回充',
+                       'plan_error': 'no_ir_signal'})
+            return
+        # 回场别名：前端「回场」按钮硬编码发 (0,0,0)——那是旧图（20261120）的
+        # 桩位；换图后 0 点落在走廊西墙边。此处透明替换为 dock_pose 文件里的
+        # 新图真桩位（若 web_next 已预先解析则直接沿用其坐标）。
+        if is_dock and x == 0.0 and y == 0.0:
+            dock_path = os.environ.get(
+                'DOCK_POSE_FILE',
+                '/home/orangepi/maps/c50c-field-20261129/dock_pose.txt')
+            try:
+                with open(dock_path, 'r', encoding='utf-8') as f:
+                    parts = [ln for ln in f.read().splitlines()
+                             if ln.strip() and not ln.strip().startswith('#')]
+                dx, dy, dyaw = (float(v) for v in parts[0].split())
+                x, y, yaw = dx, dy, dyaw
+                log('回场别名 (0,0) -> dock (%.3f, %.3f, %.3f)' % (x, y, yaw))
+            except FileNotFoundError:
+                log('回场别名生效但 %s 不存在，保持 (0,0)' % dock_path)
+            except Exception as exc:
+                log('回场位姿读取失败 %r，保持 (0,0)' % (exc,))
+        elif is_dock:
+            log('回场目标 dock (%.3f, %.3f, %.3f)' % (x, y, yaw))
+        else:
+            self._set_auto_dock(False, 'new_nav_goal')
         msg = PoseStamped()
         msg.header.frame_id = 'map'
         # stamp=零时间戳（nav_goal.py:134,157-159：rclpy.time.Time().to_msg()
@@ -1174,7 +1338,8 @@ class BridgeShim(Node):
         with self._nav_lock:
             self._nav_seq += 1
             self._nav_goals[rid] = {'handle': None, 'parked': False,
-                                    'canceled': False, 'active': False}
+                                    'canceled': False, 'active': False,
+                                    'is_dock': is_dock}
         if not self._nav_client.wait_for_server(timeout_sec=2.0):
             # 服务发现没就绪：按发送失败处理（nav_goal.py:140-143 语义）
             with self._nav_lock:
@@ -1277,13 +1442,17 @@ class BridgeShim(Node):
         if err_code:
             plan_error = 'error_code=%d(%s)' % (err_code, 'nav2')
         with self._nav_lock:
-            self._nav_goals.pop(rid, None)
+            entry = self._nav_goals.pop(rid, None)
         nav_status = ('succeeded' if code == 4
                       else 'cancelled' if code == 5 else 'failed')
         self.emit({'t': 'nav_result', 'rid': rid, 'status': nav_status,
                    'text': text, 'plan_error': plan_error})
+        if code == 4 and entry and entry.get('is_dock'):
+            self._schedule_auto_dock(3.0, 'dock_nav_succeeded')
 
     def _nav_cancel(self, rid) -> None:
+        self._cancel_dock_delay()
+        self._set_auto_dock(False, 'nav_cancel')
         if rid is None:
             return
         with self._nav_lock:
@@ -1360,7 +1529,9 @@ def upstream_thread(node: BridgeShim, token: str) -> None:
                         continue
                     break
                 if direct and batch:
-                    # 大帧直通：先把手上的小批发出去
+                    # 大帧直通：放回队首，先把手上的小批发出去
+                    with node._frames_lock:
+                        node._frames.appendleft((direct, frame))
                     break
                 batch.append(frame)
                 if direct:
@@ -1462,22 +1633,39 @@ def main() -> int:
     log('垫片启动：server=%s:%d token=%s tf=%s nav=%s' % (
         node._host, node._port, '已配置' if token else '缺失',
         node._tf_buffer is not None, node._nav_ok))
+    stop_event = threading.Event()
+
+    def _handle_stop(signum, _frame) -> None:
+        log('收到信号 %s，优雅退出' % signum)
+        stop_event.set()
+        with node._cmd_lock:
+            conn = node._cmd_conn
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
     up = threading.Thread(target=upstream_thread, args=(node, token), daemon=True)
     cmd = threading.Thread(target=command_thread, args=(node, token), daemon=True)
     up.start()
     cmd.start()
     try:
-        while True:
-            time.sleep(1.0)
+        while not stop_event.wait(1.0):
             node.cmd_watchdog()
     except KeyboardInterrupt:
         log('收到 Ctrl-C，退出')
     finally:
-        executor.shutdown()
+        stop_event.set()
+        executor.shutdown(timeout_sec=0.5)
         try:
             node.destroy_node()
         finally:
-            rclpy.shutdown()
+            if rclpy.ok():
+                rclpy.shutdown()
     return 0
 
 

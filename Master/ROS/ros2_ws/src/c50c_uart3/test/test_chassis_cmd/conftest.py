@@ -35,16 +35,7 @@ def clock():
 
 
 @pytest.fixture
-def firmware():
-    from fw_parser_harness import FirmwareModel
-    model = FirmwareModel.start()
-    try:
-        yield model
-    finally:
-        model.close()
 
-
-@pytest.fixture
 def transport():
     # 第六轮：端口默认"不可判定 = 按脏处理"。内存假串口没有残帧，
     # 测试用显式证据把它声明为干净。生产路径没有这个入口。

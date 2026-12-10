@@ -12,7 +12,10 @@
   var FADE_MS = 6000;       // 点云余晖时长
   var SECTOR_DEG = 34;      // 移动角区宽度
   var SECTOR_DEG_MS = 0.085; // 角区转速（deg/ms ≈ 85°/s）
-  var RANGE_MIN = 2;        // 自适应量程下限 m
+  // Lower min range to 1.2 m and default zoom to 3.0 m so nearby obstacles are legible.
+  // 下调量程下限至 1.2 m、默认近景 3.0 m，确保 0.5 m 近距障碍清晰可读。
+  var RANGE_MIN = 1.2;      // 自适应量程下限 m
+  var DEFAULT_NEAR_RANGE_M = 3.0;
   var RANGE_MAX = 15;
 
   /** 720 桶驻留点云：半径 + 最近命中时刻 */
@@ -36,26 +39,20 @@
     bucketSeen.fill(0);
   }
 
-  /** 解析当前生效主题（meta 为 light dark 时跟随系统） */
-  function isDark() {
-    var content = document.querySelector('meta[name="color-scheme"]').content;
-    if (content === 'dark') return true;
-    if (content === 'light') return false;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  }
-
   /**
    * 创建一个雷达画布实例。
    * @param canvas 画布元素
    * @param pages  仅在这些路由页活跃时绘制
+   * @param getScheme Returns the shell's effective color scheme / 返回 shell 当前生效的主题。
    */
-  function create(canvas, pages) {
+  function create(canvas, pages, getScheme) {
     var rect = { w: 0, h: 0, dpr: 1 };
     var ctx = canvas.getContext('2d');
     var lastIngestT = -1;
-    var rangeShown = 6;
-    // 用户量程覆盖：null = 跟随 radiusMax(now) 自适应；滚轮置数值，双击回 null
-    var rangeOverride = null;
+    var rangeShown = DEFAULT_NEAR_RANGE_M;
+    // Default 3.0 m near range; wheel adjusts continuously and dblclick toggles near/adaptive.
+    // 默认 3.0 m 近景视野；滚轮缩放、双击在 3.0 m 近景与自适应全景间切换。
+    var rangeOverride = DEFAULT_NEAR_RANGE_M;
 
     if (typeof ResizeObserver !== 'undefined') {
       // 预缓存坐标（蓝图 §5.2.1）：尺寸变化才触碰布局，绘制循环零重排
@@ -83,7 +80,7 @@
     function draw(now) {
       var w = rect.w, h = rect.h, dpr = rect.dpr;
       if (!w || !h) return;
-      var dark = isDark();
+      var dark = getScheme() === 'dark';
       var cx = w / 2, cy = h / 2;
       var Rpx = Math.min(cx, cy) - 16;
       if (Rpx <= 10) return;
@@ -135,34 +132,41 @@
       ctx.strokeStyle = 'rgba(' + acc + ',0.45)';
       ctx.stroke();
 
-      // 点云：deg 0 = 车头方向（画面上方），逆时针为正 → 屏幕 y 取负
+      // Render points in ROS REP-103 frame: deg 0 = front (top), CCW positive (left -> -x).
+      // 按 REP-103 坐标系绘制点云：deg 0 = 车头正前（上方），逆时针为正（左侧对应屏幕负 x）。
       for (var i = 0; i < BUCKETS; i++) {
         if (!bucketSeen[i]) continue;
         var age = now - bucketT[i];
         if (age >= FADE_MS) continue;
-        var alpha = Math.max(0.12, 1 - age / FADE_MS);
+        var alpha = Math.max(0.16, 1 - age / FADE_MS);
         var r = bucketR[i];
         if (r > rangeShown) continue;
         var ang = (i / 2) * Math.PI / 180;
-        var px = cx + Math.sin(ang) * (r / rangeShown) * Rpx;
+        var px = cx - Math.sin(ang) * (r / rangeShown) * Rpx;
         var py = cy - Math.cos(ang) * (r / rangeShown) * Rpx;
         ctx.fillStyle = dark
           ? 'rgba(120,200,255,' + alpha.toFixed(3) + ')'
           : 'rgba(30,90,180,' + alpha.toFixed(3) + ')';
-        ctx.fillRect(px - 1.1, py - 1.1, 2.2, 2.2);
+        ctx.fillRect(px - 1.4, py - 1.4, 2.8, 2.8);
       }
 
-      // 车体
+      // Vehicle heading triangle + front cardinal label.
+      // 车体指向三角与正前方标识。
       ctx.fillStyle = dark ? '#e7e9ef' : '#1b1e26';
       ctx.beginPath();
-      ctx.moveTo(cx, cy - 7);
-      ctx.lineTo(cx + 5, cy + 6);
-      ctx.lineTo(cx - 5, cy + 6);
+      ctx.moveTo(cx, cy - 8);
+      ctx.lineTo(cx + 5.5, cy + 6.5);
+      ctx.lineTo(cx - 5.5, cy + 6.5);
       ctx.closePath();
       ctx.fill();
 
+      ctx.fillStyle = dark ? 'rgba(231,233,239,0.55)' : 'rgba(27,30,38,0.6)';
+      ctx.font = '10px ui-sans-serif, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('前', cx, cy - Rpx + 8);
+
       // 量程标注
-      ctx.fillStyle = dark ? 'rgba(231,233,239,0.45)' : 'rgba(27,30,38,0.5)';
+      ctx.fillStyle = dark ? 'rgba(231,233,239,0.55)' : 'rgba(27,30,38,0.6)';
       ctx.font = '10px ui-monospace, monospace';
       ctx.textAlign = 'right';
       ctx.fillText(rangeShown.toFixed(1) + ' m', w - 8, h - 8);
@@ -192,7 +196,9 @@
     canvas.addEventListener('dblclick', function (e) {
       e.preventDefault();
       e.stopPropagation();
-      rangeOverride = null;   // 回自适应：下一帧平滑跟回 radiusMax(now)
+      // Toggle between auto adaptive range and default 3.0 m near range.
+      // 双击在自适应全景与默认 3.0 m 近景之间切换。
+      rangeOverride = rangeOverride == null ? DEFAULT_NEAR_RANGE_M : null;
     });
 
     return { frame: frame };

@@ -292,5 +292,5 @@ def test_stop_discard_survives_reconnect(clock):
     a.on_stop(False)
     # 重连已清空命令；解除停车后不得因空缓存而改变判定，仍禁止非零。
     d = a.evaluate(clock())
-    assert d.is_zero and d.zero_reason in (ZeroReason.NO_NAV_COMMAND,
-                                           ZeroReason.OUTPUT_BLOCKED)
+    assert d.is_zero and d.frame is None
+    assert d.zero_reason is ZeroReason.RECEIVER_UNKNOWN

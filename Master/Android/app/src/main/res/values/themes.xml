@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform theme only styles the launch window; Compose Material3 owns the
+         in-app look. Keep it NoActionBar so the app does not draw a second bar.
+         平台主题仅负责启动窗口，应用内外观由 Compose Material3 负责；使用
+         NoActionBar 避免出现第二条标题栏。 -->
+    <style name="Theme.Iir" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

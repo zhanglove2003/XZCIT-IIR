@@ -147,7 +147,7 @@ def _import_uart3_node(monkeypatch):
     # Twist 给节点订阅回调（RosSubscriptionInput.start 里惰性导入）。
     mod('geometry_msgs.msg', TransformStamped=object, Twist=Twist)
     mod('std_msgs')
-    mod('std_msgs.msg', Bool=Bool)
+    mod('std_msgs.msg', Bool=Bool, String=type('String', (), {}))
     mod('nav_msgs')
     mod('nav_msgs.msg', Odometry=object)
     mod('sensor_msgs')
@@ -194,7 +194,7 @@ def test_default_off_node_path_creates_no_bridge(monkeypatch):
 
 
 def test_node_enabled_path_subscribes_without_second_timer(monkeypatch):
-    """drive_enable=True + drive_input_enable=True：三订阅、零定时器、收据去处。
+    """drive_enable=True + drive_input_enable=True：六订阅、零定时器、收据去处。
 
     节点定时器只有一个（驱动路径唯一）；接线对象按 ``with_timer=False``
     建订阅，自己不建定时器。
@@ -220,7 +220,7 @@ def test_node_enabled_path_subscribes_without_second_timer(monkeypatch):
     assert node._drive_bridge is not None
     assert node._drive_port is port
     assert node._drive_handshake._receipt_sink is port
-    assert len(node.timers) == 1 and len(node.subs) == 3
+    assert len(node.timers) == 1 and len(node.subs) == 6
     assert node._drive_wiring is not None
     assert node._drive_wiring.started is True
 
@@ -328,6 +328,40 @@ def _first_zero(bridge, clock):
                     f'locked={bridge.transport.stream_locked} '
                     f'evidence={bridge.session_evidence()}')
     return rec
+
+
+def test_reconnect_discards_session_receipt_and_zero_evidence():
+    bridge, port, clock, _ = _stack(enabled=True)
+    _first_zero(bridge, clock)
+    assert bridge.chain._arbiter.receiver_clean
+    assert getattr(port, SESSION_RECEIPT_ATTR, None) is not None
+    assert not bridge.transport.stream_locked
+
+    bridge.on_serial_reconnected()
+
+    assert not bridge.chain._arbiter.receiver_clean
+    assert not bridge.session_evidence()
+    assert getattr(port, SESSION_RECEIPT_ATTR, None) is None
+    assert bridge.transport.stream_locked
+    assert not bridge._session_zero_written
+    assert not bridge._session_open
+    before = bytes(port.stream)
+    _tick(bridge, clock)
+    assert bytes(port.stream) == before
+
+
+def test_reconnect_retains_stream_taint():
+    from c50c_uart3.chassis_cmd.ownership import endpoint_is_tainted, mark_endpoint_tainted
+
+    bridge, port, _, _ = _stack(enabled=True)
+    mark_endpoint_tainted(port, 'short write')
+    bridge.chain._arbiter.on_write_result(False, stream_poisoned=True)
+
+    bridge.on_serial_reconnected()
+
+    assert endpoint_is_tainted(port) is True
+    assert bridge.transport.stream_locked
+    assert bridge.chain._arbiter.stream_poisoned
 
 
 def _ack(session_id: int) -> bytes:

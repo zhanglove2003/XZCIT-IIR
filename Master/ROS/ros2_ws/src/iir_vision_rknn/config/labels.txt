@@ -1,0 +1,5 @@
+# Default inspection labels consumed by the RKNN detector when no external COCO table is mounted.
+# 未挂载外部 COCO 标签表时 RKNN 检测器使用的默认巡检标签。
+# Format: stable_english_key,Chinese display name
+# 格式：稳定英文键,中文显示名
+person,人员

@@ -56,9 +56,12 @@ class StraightCommandChain:
         self._arbiter.on_auto_cmd(vx, vy, vz, now)
 
     def set_safety_permission(self, allowed: bool, reason: str, ttl_s: float,
-                              now: float) -> None:
+                              now: float, *, reverse: dict | None = None,
+                              manual_evidence: dict | None = None) -> None:
         """安全许可（/drive_safety）。转发给仲裁器的有效期门。"""
-        self._arbiter.on_safety_permission(allowed, reason, ttl_s, now)
+        self._arbiter.on_safety_permission(
+            allowed, reason, ttl_s, now, reverse=reverse,
+            manual_evidence=manual_evidence)
 
     def set_sources(self, nav_publishers: int, demo_publishers: int,
                     manual_publishers: int | None = None,
@@ -131,6 +134,22 @@ class StraightCommandChain:
         self._tick_index += 1
         self.records.append(rec)
         return rec
+
+    def send_dock_permission(self, generation: int, now: float) -> bool:
+        """Send permission through the same transport and sequence as motion frames.
+        通过运动帧共用的传输器和序号发送回充许可。
+        """
+        if not self._arbiter.dock_enable_allowed(now):
+            return False
+        from ..protocol_v3_ext import encode_dock_permission_frame
+        frame = encode_dock_permission_frame(generation, seq=self._arbiter.frame_seq.take())
+        try:
+            ok = bool(self._transport.write(frame))
+        except Exception:  # noqa: BLE001
+            ok = False
+        poisoned = bool(getattr(self._transport, 'stream_locked', True))
+        self._arbiter.on_write_result(ok, stream_poisoned=poisoned and not ok)
+        return ok
 
     @property
     def counts(self) -> dict:

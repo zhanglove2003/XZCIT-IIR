@@ -48,6 +48,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import select
 import threading
@@ -62,16 +63,57 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
-from sensor_msgs.msg import Imu, Range
+try:
+    from sensor_msgs.msg import BatteryState, Imu
+except ImportError:
+    from sensor_msgs.msg import Imu
+    BatteryState = None
+try:
+    from sensor_msgs.msg import Range
+except ImportError:
+    Range = object
+try:
+    from std_srvs.srv import SetBool
+except ImportError:
+    SetBool = None
 from tf2_ros import TransformBroadcaster
 
+from .battery_state import (
+    BatteryStateSampler,
+    DEFAULT_EMPTY_V,
+    DEFAULT_FULL_V,
+    DEFAULT_STALE_S,
+)
 from .chassis_cmd.arbiter import FIRMWARE_PROTOCOLS, PROTOCOL_BASELINE
 from .chassis_cmd.bridge import DEFAULT_FIRMWARE_PROTOCOL
+from .chassis_cmd.ownership import endpoint_is_tainted, mark_endpoint_tainted
 from .conversions import imu_measurements
 from .frame_parser import StatusFrame, StatusFrameParser
+from .uart3_payloads import (build_chassis_diagnostics_values,
+                             build_safety_status, ultrasonic_range_m)
+from .dock_safety import DockSafety
+from .uplink_stream import UplinkStreamParser
+try:
+    from std_msgs.msg import Float32, String
+except ImportError:
+    try:
+        from std_msgs.msg import String
+    except ImportError:
+        String = None
+    Float32 = None
 from .gyro_bias import GyroBiasCorrector, GyroZBiasEstimator
 from .odom_msg import OdomCandidate, OdomCandidateConfig
+from .protocol_v3_ext import (
+    ExtStatusFrameParser,
+    ExtTelemetryFrame,
+    VersionTelemetry,
+    decode_version_frame,
+    encode_auto_dock_frame,
+    encode_led_beep_frame,
+    encode_sos_frame,
+)
 from .serial_util import find_device_holders
+from .chassis_cmd.serial_no_reset import configure_no_reset
 
 BAUD_RATES = {
     9600: termios.B9600,
@@ -105,6 +147,21 @@ class C50CUart3Node(Node):
         # 只能人工重启服务）。静默达到该阈值即主动退出读循环，由 _run
         # 重开串口；0 = 关闭看门狗。
         self.declare_parameter('serial_starve_reopen_s', 5.0)
+        # DTR/RTS idle levels for CH9102F auto-download circuit; -1 leaves unchanged.
+        # CH9102F 一键下载电路的 DTR/RTS 空闲电平；-1 表示不修改。
+        self.declare_parameter('serial_idle_dtr', -1)
+        self.declare_parameter('serial_idle_rts', -1)
+        # Battery percentage publication uses an explicit voltage span.
+        # Defaults use the 2026-11-20 field calibration (6S Li-ion, 21.0..24.5 V)
+        # recorded in opi_robot.web_node.console_views. Missing or stale frames
+        # publish nothing, so the Gateway stays fail-closed with 503.
+        # 电量百分比发布使用显式电压区间。默认值采用 opi_robot.web_node.console_views
+        # 记录的 2026-11-20 现场标定（6S 锂离子，21.0..24.5 V）。状态帧缺失或
+        # 过期时不发布任何值，Gateway 保持 503 失败关闭。
+        self.declare_parameter('battery_empty_v', DEFAULT_EMPTY_V)
+        self.declare_parameter('battery_full_v', DEFAULT_FULL_V)
+        self.declare_parameter('battery_stale_s', DEFAULT_STALE_S)
+        self.declare_parameter('battery_publish_period_s', 1.0)
 
         # ---- 里程计候选（影子）输出：默认关闭，开启也只发影子话题 ----
         # 协方差/速度标度均为占位或未标定值——见 odom_msg 模块文档。
@@ -138,6 +195,9 @@ class C50CUart3Node(Node):
         # 默认不开基线，避免改变既有 v3 路径；没有自动探测、没有回退。
         self.declare_parameter('drive_firmware_protocol',
                                DEFAULT_FIRMWARE_PROTOCOL)
+        # Configurable maximum linear speed limit (m/s) for the v3 command arbiter.
+        # 可配置的 v3 指令仲裁器线速度上限（m/s，默认保持已验证的 0.4 m/s）。
+        self.declare_parameter('drive_max_linear_mps', 0.4)
 
         device = self.get_parameter('device').value
         if not device:
@@ -163,6 +223,27 @@ class C50CUart3Node(Node):
                                                 qos_profile_sensor_data)
         self._chassis_publisher = self.create_publisher(DiagnosticArray,
                                                         '/diagnostics', 10)
+        # Gateway OTA interlocks subscribe to /battery_state and require a
+        # fresh percentage in 0..1. Publish only from real chassis voltage.
+        # Gateway OTA 互锁订阅 /battery_state，要求 0..1 的新鲜百分比。
+        # 这里只根据真实底盘电压发布，不提供模拟默认值。
+        self._battery_sampler = BatteryStateSampler(
+            empty_v=float(self.get_parameter('battery_empty_v').value),
+            full_v=float(self.get_parameter('battery_full_v').value),
+            stale_s=float(self.get_parameter('battery_stale_s').value))
+        self._battery_publisher = None
+        if BatteryState is not None:
+            self._battery_publisher = self.create_publisher(
+                BatteryState, '/battery_state', qos_profile_sensor_data)
+        # WP5 interaction asks for battery voltage in volts on /battery_voltage.
+        # WP5 交互节点通过 /battery_voltage 以伏特询问电池电压。
+        self._battery_voltage_publisher = None
+        if Float32 is not None:
+            self._battery_voltage_publisher = self.create_publisher(
+                Float32, '/battery_voltage', 10)
+        self.create_timer(
+            max(0.1, float(self.get_parameter('battery_publish_period_s').value)),
+            self._publish_battery_state)
         # [C50C 2026-11-15] 前置 HC-SR04 超声波（50 字节状态帧 [46..47]）。
         # frame_id 为传感器自身坐标系；base_link→ultrasonic_front 的静态 TF
         # 随 Nav2 集成另行部署（安装位车头正中、离地约 5 cm，待实测补外参）。
@@ -174,8 +255,26 @@ class C50CUart3Node(Node):
             self.get_parameter('ultrasonic_max_range_m').value)
         self._ultrasonic_publisher = self.create_publisher(
             Range, 'ultrasonic_front', qos_profile_sensor_data)
+        self._ultrasonic_std_publisher = self.create_publisher(
+            Range, '/ultrasonic/front', qos_profile_sensor_data)
+        self._safety_status_publisher = self.create_publisher(
+            DiagnosticStatus, '/chassis/safety_status', 10)
+        self._dock_status_publisher = self.create_publisher(
+            DiagnosticStatus, '/chassis/dock_status', 10)
+        self._drive_lock = threading.RLock()
+        self._dock_safety = DockSafety()
+        self._uplink_parser = UplinkStreamParser()
+        self._dock_target_publisher = self.create_publisher(String, '/dock/target', 10)
+        self._version_publisher = self.create_publisher(String, '/chassis/version', 10)
+        self.create_subscription(String, 'drive_safety', self._on_dock_safety, 10)
         self._parser = StatusFrameParser()
+        self._ext_parser = ExtStatusFrameParser()
         self._last_frame_monotonic: float | None = None
+        if SetBool is not None and hasattr(self, 'create_service'):
+            self._auto_dock_srv = self.create_service(
+                SetBool, '/chassis/set_auto_dock', self._on_set_auto_dock_srv)
+            self._sos_srv = self.create_service(
+                SetBool, '/chassis/set_sos', self._on_set_sos_srv)
 
         # 里程计候选：默认关闭（无发布器、无积分状态）；开启后只发影子话题
         self._odom_enabled = bool(self.get_parameter('odom_enable').value)
@@ -201,6 +300,8 @@ class C50CUart3Node(Node):
         # 也不存在"失败后退回 v3"的分支（回退会让两种方言证据混用）。
         self._drive_firmware_protocol = str(
             self.get_parameter('drive_firmware_protocol').value)
+        self._drive_max_linear_mps = float(
+            self.get_parameter('drive_max_linear_mps').value)
         if self._drive_firmware_protocol not in FIRMWARE_PROTOCOLS:
             raise RuntimeError(
                 f'drive_firmware_protocol={self._drive_firmware_protocol!r} '
@@ -314,6 +415,13 @@ class C50CUart3Node(Node):
             attrs[4] = attrs[5] = BAUD_RATES[self._baudrate]
             attrs[6][termios.VMIN] = attrs[6][termios.VTIME] = 0
             termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            # Clear HUPCL and set safe idle DTR/RTS for the CH9102F download circuit.
+            # 清除 HUPCL 并为 CH9102F 下载电路设置安全的 DTR/RTS 空闲电平。
+            configure_no_reset(
+                fd,
+                idle_dtr=int(self.get_parameter('serial_idle_dtr').value),
+                idle_rts=int(self.get_parameter('serial_idle_rts').value),
+            )
             termios.tcflush(fd, termios.TCIFLUSH)
         except Exception:
             os.close(fd)
@@ -335,7 +443,7 @@ class C50CUart3Node(Node):
     def _run(self) -> None:
         while not self._stop_event.is_set():
             try:
-                self._fd = self._open_serial()
+                fd = self._open_serial()
             except OSError as exc:
                 self.get_logger().error(
                     f'打开串口 {self._device} 失败: {exc}；2 s 后重试')
@@ -346,14 +454,16 @@ class C50CUart3Node(Node):
             self.get_logger().info(
                 f'已打开串口并设置后续打开限制 {self._device} @ '
                 f'{self._baudrate} 8N1（{mode}）')
-            self._serial_open_count += 1
-            if self._serial_open_count > 1:
-                # 与里程计开关无关：解析器残余在任何模式下都必须丢弃
-                self._on_serial_reconnected()
-            # 重连之后才挂桥：这样桥收到的是"已重连"的状态，而不是在
-            # 旧状态上新建后再补一次重连通知。
-            self._attach_drive_bridge()
             try:
+                with self._drive_lock:
+                    self._serial_open_count += 1
+                    if self._serial_open_count > 1:
+                        self._on_serial_reconnected()
+                    self._fd = fd
+                    if self._drive_port is not None:
+                        self._drive_port.fd = fd
+                    else:
+                        self._attach_drive_bridge()
                 self._read_loop()
             except OSError as exc:
                 self.get_logger().error(f'串口读取异常: {exc}；尝试重新打开')
@@ -361,17 +471,23 @@ class C50CUart3Node(Node):
                 self.get_logger().error(f'接收线程异常退出: {exc!r}')
                 return
             finally:
-                if self._fd is not None:
+                with self._drive_lock:
+                    self._fd = None
+                    if self._drive_port is not None:
+                        self._drive_port.fd = -1
+                        self._drive_bridge.on_serial_reconnected()
+                    self._dock_safety.reset()
+                    if self._guard_wiring is not None:
+                        self._guard_wiring.on_serial_reconnected()
                     # 先解除独占再关闭：TIOCEXCL 不随 close 自动清除（内核
                     # 不在 tty_release 里复位），不解除的话本节点自己下一次
                     # open 会被 EBUSY 挡住（pty 上实测；USB 设备重枚举虽然
                     # 是新 tty 实例不受影响，但显式解除在语义上总是对的）
                     try:
-                        fcntl.ioctl(self._fd, termios.TIOCNXCL)
+                        fcntl.ioctl(fd, termios.TIOCNXCL)
                     except OSError:
                         pass
-                    os.close(self._fd)
-                    self._fd = None
+                    os.close(fd)
 
     def _reset_drive_handshake(self) -> None:
         """串口重开后作废会话证据：必须重新在线上读到会话帧。"""
@@ -380,7 +496,7 @@ class C50CUart3Node(Node):
         from .chassis_cmd.handshake import SessionHandshake
         self._drive_handshake = SessionHandshake(
             self._drive_bridge.chain._arbiter,     # noqa: SLF001
-            clock=time.monotonic)
+            clock=time.monotonic, receipt_sink=self._drive_port)
 
     def _on_serial_reconnected(self) -> None:
         """串口（重新）打开成功且非首次时调用，与里程计开关无关。
@@ -394,10 +510,18 @@ class C50CUart3Node(Node):
           （被动判定依赖间隔超过阈值，重连场景由本方法明确触发）。
         """
         self._parser.reset()
-        self._reset_drive_handshake()
-        if self._guard_wiring is not None:
-            # 重连默认锁停：清缓存、回传/传感器证据与解停请求
-            self._guard_wiring.on_serial_reconnected()
+        self._uplink_parser.reset()
+        with self._drive_lock:
+            self._dock_safety.reset()
+            if self._drive_bridge is not None:
+                self._drive_bridge.on_serial_reconnected()
+            self._reset_drive_handshake()
+            if self._guard_wiring is not None:
+                # 重连默认锁停：清缓存、回传/传感器证据与解停请求
+                self._guard_wiring.on_serial_reconnected()
+        ext_parser = getattr(self, '_ext_parser', None)
+        if ext_parser is not None:
+            ext_parser.reset()
         if self._odom_candidate is not None:
             self._odom_candidate.reset_time_base()
             self.get_logger().warn(
@@ -425,9 +549,19 @@ class C50CUart3Node(Node):
             if not chunk:
                 raise OSError('serial disconnected')
             last_rx = time.monotonic()
-            self._feed_drive_bridge(chunk)
-            for frame in self._parser.feed(chunk):
-                self._handle_frame(frame)
+            for kind, raw_frame in self._uplink_parser.feed(chunk):
+                if kind == 'session':
+                    self._feed_drive_bridge(raw_frame)
+                elif kind == 'ext_status':
+                    for ext_frame in self._ext_parser.feed(raw_frame):
+                        self._handle_ext_frame(ext_frame)
+                elif kind == 'dock_target':
+                    self._handle_dock_target(raw_frame)
+                elif kind == 'version':
+                    self._handle_version(raw_frame)
+                else:
+                    for frame in self._parser.feed(raw_frame):
+                        self._handle_frame(frame)
 
     # ------------------------------------------------------------------ 发布
     def _handle_frame(self, frame: StatusFrame) -> None:
@@ -439,6 +573,9 @@ class C50CUart3Node(Node):
                 f'{self._frame_gap_warn_s:.3f}s（标称 50ms）：可能丢帧或固件未发送；'
                 '帧无序列号，无法精确计数')
         self._last_frame_monotonic = now_monotonic
+        sampler = getattr(self, '_battery_sampler', None)
+        if sampler is not None:
+            sampler.on_voltage_mv(frame.voltage_mv, now_monotonic)
 
         # 帧内无采样时间戳：消息戳统一用主机接收时刻（节点时钟）。20 Hz 发送 +
         # 串口/调度延迟，抖动不补偿——已声明的限制。里程计积分的时间基准
@@ -449,6 +586,7 @@ class C50CUart3Node(Node):
         self._publish_imu(frame, stamp)
         self._publish_ultrasonic(frame, stamp)
         self._publish_chassis_diagnostics(frame, stamp)
+        self._publish_safety_from_status(frame)
         if self._odom_candidate is not None:
             self._update_odom(frame, now_monotonic, stamp)
         if self._guard_wiring is not None:
@@ -457,21 +595,9 @@ class C50CUart3Node(Node):
 
     def _publish_chassis_diagnostics(self, frame: StatusFrame, stamp) -> None:
         """发布同一校验帧；电压和编码器标度仍需实车确认。"""
-        values = {
-            'raw_frame_hex': frame.frame_bytes.hex(),
-            'parser_frames_accepted_total': self._parser.frames_accepted,
-            'parser_candidates_rejected_total': self._parser.candidates_rejected,
-            'voltage_mv': frame.voltage_mv,
-            'vx_mm_s': frame.chassis_velocity_mm_s[0],
-            'vy_mm_s': frame.chassis_velocity_mm_s[1],
-            'yaw_rate_mrad_s': frame.chassis_yaw_rate_mrad_s,
-            'stop_flag': frame.stop_flag,
-        }
-        for name, value in zip('abcd', frame.encoder_counts):
-            values[f'encoder_{name}_reported'] = value
-        for channel, value in enumerate(frame.pwm_counts, start=1):
-            values[f'pwm_ch{channel}'] = value
-        values['ultrasonic_front_mm'] = frame.ultrasonic_front_mm
+        values = build_chassis_diagnostics_values(
+            frame, self._parser.frames_accepted,
+            self._parser.candidates_rejected)
         status = DiagnosticStatus()
         status.name = 'chassis'
         status.hardware_id = 'c50c_uart3'
@@ -483,6 +609,34 @@ class C50CUart3Node(Node):
         msg.header.stamp = stamp
         msg.status = [status]
         self._chassis_publisher.publish(msg)
+
+    def _publish_battery_state(self) -> None:
+        """Publish a fresh real battery percentage or stay silent.
+        发布新鲜的真实电池百分比，否则保持静默。
+        """
+        publisher = getattr(self, '_battery_publisher', None)
+        if publisher is None or BatteryState is None:
+            return
+        sample = self._battery_sampler.sample()
+        if sample is None:
+            return
+        msg = BatteryState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'battery'
+        msg.voltage = float(sample['voltage_v'])
+        msg.percentage = float(sample['percent']) / 100.0
+        msg.present = True
+        msg.power_supply_status = BatteryState.POWER_SUPPLY_STATUS_UNKNOWN
+        msg.power_supply_health = BatteryState.POWER_SUPPLY_HEALTH_UNKNOWN
+        msg.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
+        msg.charge = float('nan')
+        msg.capacity = float('nan')
+        msg.design_capacity = float('nan')
+        msg.current = float('nan')
+        publisher.publish(msg)
+        voltage_publisher = getattr(self, '_battery_voltage_publisher', None)
+        if voltage_publisher is not None and Float32 is not None:
+            voltage_publisher.publish(Float32(data=msg.voltage))
 
     def _notify_drive_status_frame(self) -> None:
         """把一帧已由解析器校验通过的 48 字节状态帧告知命令桥。
@@ -569,14 +723,212 @@ class C50CUart3Node(Node):
         msg.header.stamp = stamp
         msg.header.frame_id = self._ultrasonic_frame_id
         msg.radiation_type = Range.ULTRASOUND
-        msg.field_of_view = 0.26          # 模块规格 ~15°
+        msg.field_of_view = 0.2618        # 模块规格 ~15° (rad)
         msg.min_range = 0.02
         msg.max_range = self._ultrasonic_max_range_m
-        if frame.ultrasonic_front_mm == 0xFFFF:
-            msg.range = msg.max_range
-        else:
-            msg.range = frame.ultrasonic_front_mm / 1000.0
+        msg.range = ultrasonic_range_m(frame, msg.max_range)
         self._ultrasonic_publisher.publish(msg)
+        std_pub = getattr(self, '_ultrasonic_std_publisher', None)
+        if std_pub is not None:
+            std_pub.publish(msg)
+
+    def _publish_safety_from_status(self, frame: StatusFrame) -> None:
+        """Publish immediate stop/safety summary on /chassis/safety_status from 50-byte frame.
+        基于 50 字节主状态帧发布 /chassis/safety_status 安全状态摘要。
+        """
+        pub = getattr(self, '_safety_status_publisher', None)
+        if pub is None:
+            return
+        level, message, values = build_safety_status(frame)
+        st = DiagnosticStatus()
+        st.name = 'chassis_safety'
+        st.hardware_id = 'c50c_uart3'
+        st.level = level
+        st.message = message
+        st.values = [KeyValue(key=key, value=value) for key, value in values]
+        pub.publish(st)
+
+    def _handle_version(self, frame: bytes) -> None:
+        """Publish decoded STM32 firmware version for OTA verification.
+        发布解码后的 STM32 固件版本，用于 OTA 校验。
+        """
+        try:
+            version = decode_version_frame(frame)
+        except ValueError:
+            return
+        self._version_publisher.publish(String(data=json.dumps({
+            'version': version.version,
+            'timestamp': time.time(),
+            'major': version.major,
+            'minor': version.minor,
+            'patch': version.patch,
+            'chassis_type': version.chassis_type,
+            'git_sha_u32': version.git_sha_u32,
+        }, separators=(',', ':'))))
+
+    def _handle_dock_target(self, frame: bytes) -> None:
+        from .protocol_v3_ext import decode_dock_target
+        with self._drive_lock:
+            if self._drive_bridge is None:
+                return
+            arbiter = self._drive_bridge.chain._arbiter
+            now = time.monotonic()
+            if arbiter.session_id is None or not arbiter.session_window_open(now):
+                return
+            target = decode_dock_target(frame)
+            self._dock_safety.on_target(target, now, arbiter.session_id)
+            self._dock_target_publisher.publish(String(data=json.dumps({
+                'active': target.active, 'generation': target.generation,
+                'session': arbiter.session_id, 'vx': target.vx_m_s,
+                'wz': target.wz_rad_s}, separators=(',', ':'))))
+
+    def _on_dock_safety(self, msg: String) -> None:
+        with self._drive_lock:
+            self._dock_safety.on_permission(msg.data, time.monotonic())
+
+    def _handle_ext_frame(self, ext: ExtTelemetryFrame) -> None:
+        """Publish decoded 11-byte 0x7C..0x7E safety and auto-dock telemetry topics.
+        发布解码后的 11 字节扩展安全状态（/chassis/safety_status）与自动回充状态（/chassis/dock_status）。
+        """
+        safety_pub = getattr(self, '_safety_status_publisher', None)
+        if safety_pub is not None:
+            st = DiagnosticStatus()
+            st.name = 'chassis_safety'
+            st.hardware_id = 'c50c_uart3'
+            st.level = DiagnosticStatus.ERROR if ext.sos_active else (
+                DiagnosticStatus.WARN if ext.safety_flags != 0 else DiagnosticStatus.OK
+            )
+            st.message = 'SOS active' if ext.sos_active else (
+                'Safety lockout active' if ext.safety_flags != 0 else 'OK'
+            )
+            st.values = [
+                KeyValue(key='safety_flags', value=str(ext.safety_flags)),
+                KeyValue(key='sos_active', value=str(ext.sos_active).lower()),
+                KeyValue(key='pe4_estop', value=str(ext.pe4_estop).lower()),
+                KeyValue(key='uart_timeout', value=str(ext.uart_timeout).lower()),
+                KeyValue(key='undervoltage', value=str(ext.undervoltage).lower()),
+                KeyValue(key='d50a_fault', value=str(ext.d50a_fault).lower()),
+                KeyValue(key='host_stopped', value=str(ext.host_stopped).lower()),
+                KeyValue(key='d50a_alarm_mask', value=str(ext.d50a_alarm_mask)),
+            ]
+            safety_pub.publish(st)
+
+        dock_pub = getattr(self, '_dock_status_publisher', None)
+        if dock_pub is not None:
+            dst = DiagnosticStatus()
+            dst.name = 'chassis_dock'
+            dst.hardware_id = 'c50c_uart3'
+            dst.level = DiagnosticStatus.OK if ext.dock_hw_present else DiagnosticStatus.WARN
+            dst.message = 'Charging' if ext.charging else (
+                'Auto-docking' if ext.allow_recharge else 'Idle'
+            )
+            dst.values = [
+                KeyValue(key='timestamp', value=str(time.time())),
+                KeyValue(key='charging', value=str(ext.charging).lower()),
+                KeyValue(key='allow_recharge', value=str(ext.allow_recharge).lower()),
+                KeyValue(key='dock_hw_present', value=str(ext.dock_hw_present).lower()),
+                KeyValue(key='nav_walk', value=str(ext.nav_walk).lower()),
+                KeyValue(key='charging_current_ma', value=str(ext.charging_current_ma)),
+                KeyValue(key='ir_mask', value=str(ext.ir_mask)),
+                KeyValue(key='red_state', value=str(ext.red_state)),
+            ]
+            dock_pub.publish(dst)
+
+    def _next_ext_cmd_seq(self) -> int | None:
+        """Reserve next v3 frame sequence number from active arbiter when available.
+        若当前 v3 会话已建立，从唯一仲裁器取出下一帧序号以保持序号单调连续。
+        """
+        arbiter = getattr(getattr(getattr(self, '_drive_bridge', None), 'chain', None), '_arbiter', None)
+        if arbiter is None or not getattr(arbiter, 'session_acknowledged', False):
+            return None
+        frame_seq = getattr(arbiter, 'frame_seq', None)
+        return frame_seq.take() if frame_seq is not None else None
+
+    def _send_ext_command(self, frame: bytes) -> bool:
+        """Write an extended command frame through the owner's single serial FdPort.
+        通过串口唯一所有者的既有 FdPort 下发扩展服务指令（绝不新增打开者）。
+        """
+        port = getattr(self, '_drive_port', None)
+        if (port is None or self._fd is None or
+                not getattr(self, '_drive_enabled', False) or
+                endpoint_is_tainted(port) is True):
+            return False
+        try:
+            written = port.write_bytes(frame)
+        except OSError as exc:
+            self._latch_serial_write_failure(f'扩展命令写入异常: {exc}')
+            return False
+        if not isinstance(written, int) or written != len(frame):
+            self._latch_serial_write_failure(f'扩展命令短写: {written}/{len(frame)}')
+            return False
+        return isinstance(written, int) and written == len(frame)
+
+    def _latch_serial_write_failure(self, reason: str) -> None:
+        mark_endpoint_tainted(self._drive_port, reason)
+        self._drive_bridge.chain._arbiter.on_write_result(  # noqa: SLF001
+            False, stream_poisoned=True)
+        self.get_logger().error(f'{reason}；串口流已锁停')
+
+    def send_auto_dock_command(self,
+                               enable: bool,
+                               dock_vx_m_s: float = -0.10,
+                               dock_vz_rad_s: float = 0.20) -> bool:
+        """Send SET_AUTO_DOCK command frame to C50C chassis firmware.
+        向下位机固件发送 SET_AUTO_DOCK 自动回充启停与速度配置帧。
+        """
+        with self._drive_lock:
+            if self._fd is None:
+                return False
+            arbiter = getattr(getattr(self._drive_bridge, 'chain', None), '_arbiter', None)
+            if enable and (arbiter is None or self._guard_wiring is None or
+                           self._drive_wiring is None or
+                           self._guard_wiring.bridge is None or
+                           self._guard_wiring.bridge.guard.stopped or
+                           not arbiter.dock_enable_allowed(time.monotonic())):
+                return False
+            seq = self._next_ext_cmd_seq()
+            return self._send_ext_command(
+                encode_auto_dock_frame(enable, dock_vx_m_s, dock_vz_rad_s, seq=seq)
+            )
+
+    def send_sos_command(self, active: bool) -> bool:
+        """Send SET_SOS remote trigger/reset command frame to C50C chassis firmware.
+        向下位机固件发送 SET_SOS 远程紧急报警触发或复位帧。
+        """
+        with self._drive_lock:
+            if self._fd is None:
+                return False
+            seq = self._next_ext_cmd_seq()
+            return self._send_ext_command(encode_sos_frame(active, seq=seq))
+
+    def send_led_beep_command(self, mode: int, beep_enable: bool = False) -> bool:
+        """Send SET_LED_BEEP audio/visual indicator command frame to C50C firmware.
+        向下位机固件发送 SET_LED_BEEP 声光指示控制指令帧。
+        """
+        with self._drive_lock:
+            if self._fd is None:
+                return False
+            seq = self._next_ext_cmd_seq()
+            return self._send_ext_command(encode_led_beep_frame(mode, beep_enable, seq=seq))
+
+    def _on_set_auto_dock_srv(self, request, response):
+        """ROS 2 SetBool service handler for /chassis/set_auto_dock.
+        /chassis/set_auto_dock ROS 2 服务回调处理函数。
+        """
+        ok = self.send_auto_dock_command(bool(request.data))
+        response.success = ok
+        response.message = ('SET_AUTO_DOCK written; firmware acceptance unconfirmed' if ok
+                            else 'SET_AUTO_DOCK refused or serial write failed')
+        return response
+
+    def _on_set_sos_srv(self, request, response):
+        """ROS 2 SetBool service handler for /chassis/set_sos.
+        /chassis/set_sos ROS 2 服务回调处理函数。
+        """
+        ok = self.send_sos_command(bool(request.data))
+        response.success = ok
+        response.message = 'sent SET_SOS' if ok else 'drive port disabled or unavailable'
+        return response
 
     def _update_odom(self, frame: StatusFrame,
                      now_monotonic: float, stamp) -> None:
@@ -649,7 +1001,8 @@ class C50CUart3Node(Node):
                 device=self._device,
                 enabled=self._drive_input_enable,
                 tick_period_s=self._drive_tick_period_s,
-                firmware_protocol=self._drive_firmware_protocol)
+                firmware_protocol=self._drive_firmware_protocol,
+                max_linear_mps=getattr(self, '_drive_max_linear_mps', None))
         except ValueError as exc:
             self.get_logger().error(f'直行命令桥参数不合法：{exc}')
             self._drive_enabled = False
@@ -698,16 +1051,30 @@ class C50CUart3Node(Node):
 
     def _feed_drive_bridge(self, chunk: bytes) -> None:
         """把读到的字节交给会话握手；握手用同一 fd 回填确认帧。"""
-        if self._drive_handshake is None or self._drive_port is None:
-            return
-        self._drive_handshake.feed(
-            chunk, write=self._write_session_ack)
+        with self._drive_lock:
+            if (self._drive_handshake is None or self._drive_port is None or
+                    self._fd is None):
+                return
+            arbiter = self._drive_bridge.chain._arbiter
+            previous = arbiter.session_id
+            self._drive_handshake.feed(chunk, write=self._write_session_ack)
+            if previous is not None and arbiter.session_id != previous:
+                self._dock_safety.reset()
 
     def _write_session_ack(self, frame: bytes) -> int:
         """用所有者自己的 fd 写会话确认帧（不新增打开者、不新增锁）。"""
-        if self._drive_port is None:
+        if (self._drive_port is None or self._fd is None or
+                endpoint_is_tainted(self._drive_port) is True):
             return 0
-        return self._drive_port.write_bytes(frame)
+        try:
+            written = self._drive_port.write_bytes(frame)
+        except OSError as exc:
+            self._latch_serial_write_failure(f'会话确认写入异常: {exc}')
+            return 0
+        if not isinstance(written, int) or written != len(frame):
+            self._latch_serial_write_failure(f'会话确认短写: {written}/{len(frame)}')
+            return 0
+        return written
 
     def _drive_cycle(self) -> None:
         """唯一驱动路径：复核来源 → 会话门 → 仲裁 → 写入（每拍一次）。
@@ -716,14 +1083,25 @@ class C50CUart3Node(Node):
         guard 区已挂载且可写时本拍由 guard 写入；否则走既有直行命令桥。
         两者共用同一 fd，不会同拍写两帧。
         """
-        if self._drive_bridge is None:
-            return
-        guard_record = self._guard_cycle(
-            record_only=self._drive_wiring is not None)
-        if guard_record is not None:
-            self._drive_last = (guard_record.frame_kind == 'speed', guard_record)
-            return
-        self._run_straight_bridge()
+        with self._drive_lock:
+            if self._drive_bridge is None or self._fd is None:
+                return
+            guard_record = self._guard_cycle(
+                record_only=self._drive_wiring is not None)
+            if guard_record is not None:
+                self._drive_last = (guard_record.frame_kind == 'speed', guard_record)
+                return
+            if (self._drive_wiring is None or self._guard_wiring is None or
+                    self._guard_wiring.bridge is None):
+                return
+            self._run_straight_bridge()
+            now = time.monotonic()
+            generation = self._dock_safety.permitted_generation(now)
+            if generation is not None and self._drive_wiring is not None and \
+                    self._guard_wiring is not None and \
+                    self._guard_wiring.bridge is not None and \
+                    not self._guard_wiring.bridge.guard.stopped:
+                self._drive_bridge.chain.send_dock_permission(generation, now)
 
     def _run_straight_bridge(self) -> None:
         """既有直行命令桥一拍（guard 未挂载/不可写时的唯一写入路径）。"""

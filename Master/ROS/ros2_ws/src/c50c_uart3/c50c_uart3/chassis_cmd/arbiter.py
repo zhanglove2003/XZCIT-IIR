@@ -1,8 +1,7 @@
 """受控直行的命令仲裁（纯逻辑，无 ROS、无串口、无 I/O）。
 
-设计依据（只读核对）：已审核方案
-``/home/snow/robot-task-worktrees/c50c-nav-wiring.3hd8/worktree/task-results/
-c50c-nav-wiring-plan.md`` §3.2.1/§3.2.2 与任务书 B 第 3 条。本模块只实现
+设计依据（只读核对）：已审核方案 ``c50c-nav-wiring-plan.md``
+§3.2.1/§3.2.2 与任务书 B 第 3 条。本模块只实现
 **第一阶段直行所需的最小子集**，不实现导航、避障、建图。
 
 核心规则（每条都有对应测试）：
@@ -166,9 +165,15 @@ class Arbiter:
         self._safety_deny = False
         self._safety_reason: str | None = None
         self._safety_until: float | None = None
+        self._manual_evidence: dict | None = None
+        self._manual_evidence_until: float | None = None
         self._last_safety_ok = False
+        self._reverse_permission: dict | None = None
+        self._reverse_until: float | None = None
+        self._reverse_manual_until: float | None = None
         self._external_stop_active = False
         self._guard_stop_active = False
+        self._session_restart_pending = False
         self._stop_active = False
         self._write_failed = False
         self._stream_poisoned = False
@@ -182,6 +187,8 @@ class Arbiter:
         # 会话握手（A 候选协议）。``_session_id`` 只在线上真的读到会话帧
         # 时被赋值；``_session_ack`` 表示本进程已回填过该会话 ID 的确认帧。
         self._session_id: int | None = None
+        # 只用于比较固件会话和保留序号，不能作为当前连接的放行证据。
+        self._last_session_id: int | None = None
         self._session_ack = False
         self._session_observed_at: float | None = None
         self._session_stale_events = 0
@@ -190,7 +197,7 @@ class Arbiter:
         self._baseline_observed_at: float | None = None
         self._baseline_frames_seen = 0
         # v3 逐帧序号：唯一状态归属对象，与上面的会话/授权状态并列，
-        # 随会话重置、重连、操作者复位一起清零（固件新会话首帧接受任意
+        # 随会话变化、操作者复位一起清零（固件新会话首帧接受任意
         # 序号，所以从 0 重新开始与契约一致）。
         self._seq = FrameSeq()
         self._counts = {
@@ -207,20 +214,27 @@ class Arbiter:
         }
 
     # ------------------------------------------------------------ 输入事件
-    def _arrival_kept(self, cmd: Command, now: float) -> Command | None:
+    def _arrival_kept(self, cmd: Command, now: float, *, nav: bool = False) -> Command | None:
         """命令到达时的缓存决策。
 
         运动门关闭（监督停车激活，或安全许可拒绝/过期/未建立）时到达的
         非零命令不入缓存——否则解除后旧命令会复活（任务书 §4.3：旧缓存
         保持失效，只有恢复后的新命令可被考虑）。零速命令仍保留用于判零。
         """
-        if self._stop_active or not self._safety_ok(float(now)):
+        if self._stop_active:
+            return self._drop_for_arrival_gate(cmd)
+        if not self._safety_ok(float(now)):
+            if (getattr(self, '_manual_arrival', False) and
+                    self._manual_may_bypass_safety_deny(float(now))):
+                return cmd
+            if nav and self._reverse_permits(cmd, float(now)):
+                return cmd
             return self._drop_for_arrival_gate(cmd)
         return cmd
 
     def on_nav_cmd(self, vx: float, vy: float, vz: float, now: float) -> None:
         cmd = Command(float(vx), float(vy), float(vz), float(now))
-        self._nav = self._arrival_kept(cmd, now)
+        self._nav = self._arrival_kept(cmd, now, nav=True)
         # nav 是手动遥控语义（外部程序）：与网页手动一样刷新占用窗
         self._manual_until = float(now) + self._manual_hold_s
 
@@ -231,7 +245,14 @@ class Arbiter:
     def on_manual_cmd(self, vx: float, vy: float, vz: float, now: float) -> None:
         """网页手动命令（/manual_cmd_vel）。零速也刷新占用窗。"""
         cmd = Command(float(vx), float(vy), float(vz), float(now))
-        self._manual = self._arrival_kept(cmd, now)
+        if self._reverse_live(float(now)):
+            self._reverse_manual_until = float(now) + self._manual_hold_s
+            self._nav = self._drop_for_arrival_gate(self._nav)
+        self._manual_arrival = True
+        try:
+            self._manual = self._arrival_kept(cmd, now)
+        finally:
+            self._manual_arrival = False
         self._manual_until = float(now) + self._manual_hold_s
 
     def on_auto_cmd(self, vx: float, vy: float, vz: float, now: float) -> None:
@@ -251,7 +272,8 @@ class Arbiter:
 
     # -------------------------------------------------------- 安全许可（T2）
     def on_safety_permission(self, allowed: bool, reason: str, ttl_s: float,
-                             now: float) -> None:
+                             now: float, *, reverse: dict | None = None,
+                             manual_evidence: dict | None = None) -> None:
         """安全许可输入（来自 fusion_node 的 /drive_safety）。
 
         - ``allowed=False``：立即拒绝。边沿（此前允许）丢弃全部缓存非零
@@ -263,8 +285,27 @@ class Arbiter:
           SAFETY_UNKNOWN）。普通零速命令消息不能替代这个有有效期的许可。
         """
         allowed = bool(allowed)
+        ev_ok = self._valid_manual_evidence(manual_evidence)
+        self._manual_evidence = manual_evidence if ev_ok else None
+        self._manual_evidence_until = (
+            float(now) + min(float(ttl_s), self._safety_max_age_s)
+            if ev_ok and math.isfinite(float(ttl_s)) and float(ttl_s) > 0
+            else None)
         if not allowed:
             was_ok = self._safety_ok(float(now))
+            had_reverse = self._reverse_until is not None
+            reverse_expired = had_reverse and not self._reverse_live(float(now))
+            eff = float(ttl_s)
+            if (reason == 'obstacle_stop' and isinstance(reverse, dict)
+                    and all(isinstance(reverse.get(key), bool)
+                            for key in ('allowed', 'left', 'right'))
+                    and reverse['allowed']
+                    and math.isfinite(eff) and eff > 0):
+                self._reverse_permission = reverse
+                self._reverse_until = float(now) + min(eff, self._safety_max_age_s)
+            else:
+                self._reverse_permission = None
+                self._reverse_until = None
             self._safety_deny = True
             self._safety_reason = str(reason or 'safety_denied')
             self._safety_until = None
@@ -277,6 +318,10 @@ class Arbiter:
                 # 由 _drop_nonzero 在缓存处丢弃，解除后没有旧命令可复活。
                 self._drop_cached_nonzero()
                 self._counts['dropped_safety'] += 1
+            elif had_reverse and (reverse_expired or
+                                  (self._nav is not None and not
+                                   self._reverse_permits(self._nav, float(now)))):
+                self._drop_cached_nonzero()
             return
         eff = float(ttl_s)
         if not (eff == eff) or eff <= 0:
@@ -284,10 +329,87 @@ class Arbiter:
             # 有效期，此前状态保持（等效于发布端静默，由既有时限兜底）。
             self._counts['safety_invalid'] += 1
             return
+        if self._reverse_until is not None:
+            self._drop_cached_nonzero()
+        self._reverse_permission = None
+        self._reverse_until = None
+        self._reverse_manual_until = None
         self._safety_deny = False
         self._safety_reason = str(reason or 'ok')
         self._safety_until = float(now) + min(eff, self._safety_max_age_s)
         self._counts['safety_grants'] += 1
+
+    @staticmethod
+    def _valid_manual_evidence(value: dict | None) -> bool:
+        if not isinstance(value, dict):
+            return False
+        lidar = value.get('lidar')
+        ultra = value.get('ultrasonic')
+        if not isinstance(lidar, dict) or not isinstance(ultra, dict):
+            return False
+        if type(lidar.get('valid')) is not bool or type(ultra.get('valid')) is not bool:
+            return False
+        blocked = lidar.get('blocked')
+        if not isinstance(blocked, dict) or any(
+                type(blocked.get(d)) is not bool
+                for d in ('front', 'rear', 'left', 'right')):
+            return False
+        if type(ultra.get('blocked')) is not bool:
+            return False
+        if type(lidar.get('side_blocked')) is not bool:
+            return False
+        gaps = lidar.get('gaps_blocked')
+        if not isinstance(gaps, dict) or any(
+                type(gaps.get(d)) is not bool
+                for d in ('front', 'rear', 'left', 'right')):
+            return False
+        return True
+
+    def _manual_sensors_allow(self, cmd: Command, now: float) -> bool:
+        evidence = self._manual_evidence
+        if (evidence is None or self._manual_evidence_until is None or
+                float(now) > self._manual_evidence_until):
+            return False
+        lidar = evidence['lidar']
+        if lidar['valid']:
+            directions = []
+            if cmd.vx > 0.0:
+                directions.append('front')
+            elif cmd.vx < 0.0:
+                directions.append('rear')
+            if cmd.vz > 0.0:
+                directions.append('left')
+            elif cmd.vz < 0.0:
+                directions.append('right')
+            if (any(lidar['blocked'][d] for d in directions) or
+                    any(lidar['gaps_blocked'][d] for d in directions) or
+                    (cmd.vx > 0.0 and lidar['side_blocked'])):
+                return False
+        ultra = evidence['ultrasonic']
+        if ultra['valid'] and ultra['blocked'] and cmd.vx > 0.0:
+            return False
+        return True
+
+    def _manual_may_bypass_safety_deny(self, now: float) -> bool:
+        """只豁免已分类的传感器未知或障碍拒绝，且要求本拍证据仍新鲜。"""
+        reason = self._safety_reason or ''
+        sensor_unknown = (
+            reason in {'no_evidence', 'evidence_stale', 'evidence_no_increase',
+                       'raw_frames_stalled', 'evidence_rebuilding',
+                       'no_diagnostics', 'diagnostics_stale',
+                       'diagnostics_unreadable', 'scan_stale',
+                       'recovery_no_new_scan', 'ultrasonic_invalid'} or
+            reason.startswith(('lidar_', 'state_', 'ultrasonic_',
+                               'scan_unknown', 'scan_no_frame', 'scan_stale')))
+        obstacle = (reason == 'obstacle_stop' or
+                    reason.endswith('_blocked') or '_gap_blocked' in reason or
+                    reason == 'side_blocked')
+        return (sensor_unknown or obstacle) and self._manual_sensors_fresh(now)
+
+    def _manual_sensors_fresh(self, now: float) -> bool:
+        return (self._valid_manual_evidence(self._manual_evidence) and
+                self._manual_evidence_until is not None and
+                float(now) <= self._manual_evidence_until)
 
     def _safety_ok(self, now: float) -> bool:
         """当前安全许可是否有效（拒绝/过期/从未收到都算无效）。"""
@@ -296,6 +418,32 @@ class Arbiter:
         if self._safety_until is None:
             return False
         return float(now) <= self._safety_until
+
+    def _reverse_live(self, now: float) -> bool:
+        return (self._reverse_permission is not None and
+                self._reverse_until is not None and now <= self._reverse_until)
+
+    def _reverse_permits(self, cmd: Command, now: float) -> bool:
+        if (not self._safety_deny or self._safety_reason != 'obstacle_stop' or
+                not self._reverse_live(now) or cmd.vx >= 0.0 or cmd.vy != 0.0 or
+                not math.isfinite(cmd.vx) or not math.isfinite(cmd.vz) or
+                (self._reverse_manual_until is not None and now <= self._reverse_manual_until)):
+            return False
+        if cmd.vz > 0.0:
+            return self._reverse_permission.get('left') is True
+        if cmd.vz < 0.0:
+            return self._reverse_permission.get('right') is True
+        return True
+
+    def dock_enable_allowed(self, now: float) -> bool:
+        """Require the active v3 session and the same stop/safety gates for docking.
+        回充启用要求有效 v3 会话，并服从相同的停车与安全许可门。
+        """
+        return (self._firmware_protocol == PROTOCOL_V3 and self._receiver_clean and
+                not self._stream_poisoned and not self._write_failed and
+                not self._stop_active and self._safety_ok(now) and
+                self._session_id is not None and self._session_ack and
+                self.session_window_open(now))
 
     @property
     def safety_reason(self) -> str | None:
@@ -393,9 +541,11 @@ class Arbiter:
         self._manual_until = None
         self._rearmed = False
         self._sent_zero_since_arm = False
+        self._receiver_clean = False
         self._session_id = None
         self._session_ack = False
         self._session_observed_at = None
+        self._baseline_observed_at = None
         self._counts['reconnect_events'] += 1
 
     def on_session_observed(self, session_id: int, now: float, *,
@@ -412,8 +562,10 @@ class Arbiter:
         """
         if not isinstance(session_id, int):
             raise TypeError('会话 ID 必须是整数')
-        changed = session_id != self._session_id
+        previous_session = self._last_session_id
+        changed = session_id != previous_session
         self._session_id = session_id
+        self._last_session_id = session_id
         self._session_observed_at = float(now)
         if changed:
             # 会话 ID 变了：固件已重启或换了会话。旧授权不能沿用，
@@ -421,11 +573,26 @@ class Arbiter:
             self._session_ack = False
             self._rearmed = False
             self._seq.reset()
+            if previous_session is not None:
+                self._nav = None
+                self._demo = None
+                self._manual = None
+                self._auto = None
+                self._manual_until = None
+                self._sent_zero_since_arm = False
+                self._session_restart_pending = True
+                self.on_guard_stop(True)
         if accepted:
             self._session_ack = True
             self._rearmed = True
             return True
         return False
+
+    def take_session_restart(self) -> bool:
+        """Consume a firmware restart event for the guard on the drive cycle."""
+        pending = self._session_restart_pending
+        self._session_restart_pending = False
+        return pending
 
     def on_session_ack_failed(self) -> None:
         """确认帧没写出去：保持禁非零（不因为"尝试过"而放行）。"""
@@ -625,7 +792,20 @@ class Arbiter:
             self._drop_cached_nonzero()
             self._counts['dropped_safety'] += 1
         self._last_safety_ok = safety_ok
-        if not safety_ok:
+        manual_sensor_exception = False
+        if not safety_ok and self._safety_deny:
+            manual = self._manual
+            manual_sensor_exception = (
+                manual is not None and not is_zero_command(
+                    manual.vx, manual.vy, manual.vz) and
+                now - manual.received_monotonic <= self._nav_timeout_s and
+                self._manual_may_bypass_safety_deny(now) and
+                self._manual_sensors_allow(manual, now))
+        if not safety_ok and not self._reverse_live(now) and not manual_sensor_exception:
+            if self._reverse_until is not None:
+                self._drop_cached_nonzero()
+                self._reverse_permission = None
+                self._reverse_until = None
             if self._safety_deny:
                 return self._zero(ZeroReason.SAFETY_DENIED, now)
             if self._safety_until is not None:
@@ -680,6 +860,12 @@ class Arbiter:
                               else ZeroReason.ALL_SOURCES_ZERO, now)
 
         name, cmd = candidate
+        if not safety_ok:
+            if manual_sensor_exception:
+                if name != 'manual':
+                    return self._zero(ZeroReason.SAFETY_DENIED, now)
+            elif name != 'nav' or not self._reverse_permits(cmd, now):
+                return self._zero(ZeroReason.SAFETY_DENIED, now)
         if ambiguous:
             self._counts['dropped_ambiguous'] += 1
             return self._zero(ZeroReason.AMBIGUOUS_SOURCES, now)
@@ -774,12 +960,18 @@ class Arbiter:
         # 已保证重新写满一帧零速之前不会放出非零。
         return None
 
-    def _encode_zero(self) -> bytes:
-        from . import encode_speed_frame
+    def _encode_zero(self, reason: ZeroReason) -> bytes:
+        from . import check_bcc, encode_speed_frame
         from .baseline import encode_baseline_zero_frame
         if self._firmware_protocol == PROTOCOL_BASELINE:
             return encode_baseline_zero_frame()
-        return encode_speed_frame(0.0, 0.0, 0.0, seq=self._seq.take())
+        frame = bytearray(encode_speed_frame(0.0, 0.0, 0.0, seq=self._seq.take()))
+        if reason in (ZeroReason.STOP_REQUESTED, ZeroReason.WRITE_FAILED,
+                      ZeroReason.SAFETY_DENIED, ZeroReason.SAFETY_EXPIRED,
+                      ZeroReason.SAFETY_UNKNOWN):
+            frame[1] = 0x02
+            frame[9] = check_bcc(frame[:9])
+        return bytes(frame)
 
     def _limits(self) -> tuple[float, float]:
         from . import PLACEHOLDER_MAX_ANGULAR_RAD_S, PLACEHOLDER_MAX_LINEAR_MPS
@@ -793,7 +985,7 @@ class Arbiter:
         # 就视为"本授权周期已发过零速"；写入失败会在 on_write_result 里清掉。
         self._sent_zero_since_arm = True
         self._counts['sent_zero'] += 1
-        d = Decision(frame=self._encode_zero(),
+        d = Decision(frame=self._encode_zero(reason),
                      is_zero=True,
                      zero_reason=reason, counts=dict(self._counts))
         # 零速帧是否刷新固件监督计时取决于固件是否**接受**该帧；

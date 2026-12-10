@@ -39,6 +39,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .checksum import check_bcc as _check_bcc
+
 FRAME_LEN = 50
 FRAME_HEADER = 0x7B
 FRAME_TAIL = 0x7D
@@ -131,7 +133,8 @@ class StatusFrameParser:
             if len(self._buffer) < FRAME_LEN:
                 break  # 帧未收全，等待后续数据（分段接收）
             frame = bytes(self._buffer[:FRAME_LEN])
-            if frame[OFF_BCC] != _bcc(frame) or frame[FRAME_LEN - 1] != FRAME_TAIL:
+            if (frame[OFF_BCC] != _check_bcc(frame[:BCC_COVER_LEN])
+                    or frame[FRAME_LEN - 1] != FRAME_TAIL):
                 # 校验失败：滑过这个帧头候选，从下一字节重新同步
                 self.candidates_rejected += 1
                 del self._buffer[0]
@@ -140,14 +143,6 @@ class StatusFrameParser:
             del self._buffer[:FRAME_LEN]
             self.frames_accepted += 1
         return frames
-
-
-def _bcc(frame: bytes) -> int:
-    """前 48 字节 XOR，与固件 ``Check_BCC(buffer, 48)`` 一致。"""
-    checksum = 0
-    for b in frame[:BCC_COVER_LEN]:
-        checksum ^= b
-    return checksum
 
 
 def _decode(frame: bytes) -> StatusFrame:

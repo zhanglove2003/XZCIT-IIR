@@ -56,15 +56,17 @@ class StraightDriveBridge:
                  enabled: bool = False,
                  tick_period_s: float = DEFAULT_TICK_PERIOD_S,
                  clock=time.monotonic,
-                 firmware_protocol: str = DEFAULT_FIRMWARE_PROTOCOL) -> None:
+                 firmware_protocol: str = DEFAULT_FIRMWARE_PROTOCOL,
+                 max_linear_mps: float | None = None) -> None:
         if tick_period_s <= 0:
             raise ValueError('周期必须为正')
         if tick_period_s > 0.1:
             raise ValueError('周期必须小于固件监督超时（约 1 s）的安全上界')
         self.firmware_protocol = firmware_protocol
         self.transport = OwnerSerialTransport(port, device)
-        self.chain = StraightCommandChain(_new_arbiter(firmware_protocol),
-                                          self.transport)
+        self.chain = StraightCommandChain(
+            _new_arbiter(firmware_protocol, max_linear_mps=max_linear_mps),
+            self.transport)
         self.input = RosStraightInput(self.chain, enabled=enabled, clock=clock,
                                       nonzero_gate=self._allow_nonzero)
         # 会话放行门。两个条件同时成立才允许写非零：
@@ -226,6 +228,10 @@ class StraightDriveBridge:
     # ------------------------------------------------------------ 生命周期
     def on_serial_reconnected(self) -> None:
         """所有者重新打开串口后调用：清缓存并禁非零，**不带确认**。"""
+        self._session_open = False
+        self._session_zero_written = False
+        if hasattr(self.transport._port, SESSION_RECEIPT_ATTR):  # noqa: SLF001
+            delattr(self.transport._port, SESSION_RECEIPT_ATTR)  # noqa: SLF001
         self.input.on_serial_reconnect()
 
     def snapshot(self) -> dict:
@@ -263,16 +269,19 @@ def _find_session_receipt(transport):
     return None
 
 
-def _new_arbiter(firmware_protocol: str = DEFAULT_FIRMWARE_PROTOCOL):
+def _new_arbiter(firmware_protocol: str = DEFAULT_FIRMWARE_PROTOCOL,
+                 *,
+                 max_linear_mps: float | None = None):
     from .arbiter import Arbiter
     if firmware_protocol == PROTOCOL_BASELINE:
         # 2026-11-14 用户确认：速度策略由网页挡位定义——空档 0 / 巡航挡
         # 0.4 / 运动挡 0.8。上限钉在**最高挡**：挡位之外的速度一律拒绝
         # （转向同样取挡位值，故角速度上限一致）。旧的 1.0/1.3 直行测试
         # 上限撤销——它会放行超过运动挡的速度。
-        return Arbiter(firmware_protocol=firmware_protocol, max_linear_mps=0.8,
-                       max_forward_mps=0.8, max_angular_rad_s=0.8)
-    return Arbiter(firmware_protocol=firmware_protocol)
+        baseline_limit = 0.8 if max_linear_mps is None else float(max_linear_mps)
+        return Arbiter(firmware_protocol=firmware_protocol, max_linear_mps=baseline_limit,
+                       max_forward_mps=baseline_limit, max_angular_rad_s=0.8)
+    return Arbiter(firmware_protocol=firmware_protocol, max_linear_mps=max_linear_mps)
 
 
 __all__ = ['StraightDriveBridge', 'DEFAULT_FIRMWARE_PROTOCOL',

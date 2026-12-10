@@ -6,6 +6,8 @@ buffer 赋值顺序与 data_task.h 常量反向生成，作为已知输入。
 """
 import pytest
 
+from c50c_uart3.chassis_cmd import check_bcc as command_check_bcc
+from c50c_uart3.checksum import check_bcc
 from c50c_uart3.frame_parser import (
     FRAME_HEADER,
     FRAME_LEN,
@@ -13,6 +15,13 @@ from c50c_uart3.frame_parser import (
     StatusFrame,
     StatusFrameParser,
 )
+
+
+@pytest.mark.parametrize('as_buffer', [bytes, bytearray, memoryview])
+def test_byte_checksum_preserves_command_api(as_buffer):
+    data = as_buffer(b'\x7b\xff\x07')
+    assert check_bcc(data) == 0x83
+    assert command_check_bcc(data) == 0x83
 
 
 def bcc(payload: bytes) -> int:
@@ -129,10 +138,11 @@ def test_leading_garbage_then_resync():
     assert parser.frames_accepted == 1
 
 
-def test_bad_checksum_rejects_and_resyncs():
+@pytest.mark.parametrize('payload_offset', [10, 47])
+def test_bad_checksum_rejects_and_resyncs(payload_offset):
     good = build_frame(vx=888)
     corrupted = bytearray(good)
-    corrupted[10] ^= 0x40  # 破坏加速度 Y 低字节 → BCC 失败
+    corrupted[payload_offset] ^= 0x40  # 加速度或末尾超声波字节都参与 BCC
     parser = StatusFrameParser()
     out = parser.feed(bytes(corrupted) + good)
     assert len(out) == 1

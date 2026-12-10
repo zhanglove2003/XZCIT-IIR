@@ -1,0 +1,3 @@
+# BLE provisioning daemon runtime dependencies.
+# BLE 配网守护进程运行时依赖。
+dbus-next>=0.2

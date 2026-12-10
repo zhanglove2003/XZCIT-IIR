@@ -59,12 +59,11 @@ class TestFusionSubscriptions:
     def _nodes(self):
         from opi_robot.fusion_node.fusion_node import FusionNode
         from opi_robot.lidar_node.lidar_node import LidarNode
-        from opi_robot.web_node.web_debug import Bridge
-        return FakeNode('probe'), LidarNode(), FusionNode(), Bridge()
+        return FakeNode('probe'), LidarNode(), FusionNode()
 
     def test_fusion_scan_reliability_matches_lidar_publisher(self):
         """融合节点订阅 /scan 的可靠性必须与雷达发布端一致。"""
-        _, lidar, fusion, _ = self._nodes()
+        _, lidar, fusion = self._nodes()
         pub_rel = _rel(lidar.publishers['scan'].qos)
         sub_rel = _rel(fusion.subscriptions['scan'].qos)
         assert pub_rel == sub_rel
@@ -73,40 +72,31 @@ class TestFusionSubscriptions:
         assert ok, reason
 
     def test_lidar_publisher_uses_sensor_spec(self):
-        _, lidar, _, _ = self._nodes()
+        _, lidar, _ = self._nodes()
         assert _rel(lidar.publishers['scan'].qos) == 'BEST_EFFORT'
         assert _depth(lidar.publishers['scan'].qos) == 10
 
     def test_fusion_image_subscription_uses_sensor_spec(self):
-        _, _, fusion, _ = self._nodes()
+        _, _, fusion = self._nodes()
         assert _rel(fusion.subscriptions['image_raw/compressed'].qos) \
             == 'BEST_EFFORT'
 
-    def test_web_bridge_uses_sensor_spec(self):
-        _, _, _, bridge = self._nodes()
-        assert _rel(bridge.subscriptions['scan'].qos) == 'BEST_EFFORT'
-        assert _rel(bridge.subscriptions['image_raw/compressed'].qos) \
-            == 'BEST_EFFORT'
-
     def test_diagnostics_reliable_on_both_ends(self):
-        _, lidar, fusion, bridge = self._nodes()
+        _, lidar, fusion = self._nodes()
         pub = lidar.publishers['diagnostics'].qos
         assert _rel(pub) == 'RELIABLE'
-        for sub in (fusion.subscriptions['diagnostics'].qos,
-                    bridge.subscriptions['diagnostics'].qos):
-            assert _rel(sub) == 'RELIABLE'
-            ok, reason = qos_compatible(pub, sub)
-            assert ok, reason
+        sub = fusion.subscriptions['diagnostics'].qos
+        assert _rel(sub) == 'RELIABLE'
+        ok, reason = qos_compatible(pub, sub)
+        assert ok, reason
 
-    def test_no_conflicts_across_full_node_set(self):
-        """四个节点同时在场时，任何话题都不得记录 QoS 冲突。"""
+    def test_no_conflicts_across_active_nodes(self):
+        """现役雷达/融合节点同时在场时，任何话题都不得记录 QoS 冲突。"""
         from opi_robot.fusion_node.fusion_node import FusionNode
         from opi_robot.lidar_node.lidar_node import LidarNode
-        from opi_robot.web_node.web_debug import Bridge
         lidar = LidarNode()
         fusion = FusionNode()
-        bridge = Bridge()
-        for node in (lidar, fusion, bridge):
+        for node in (lidar, fusion):
             assert node.qos_conflicts == [], node.qos_conflicts
 
     def test_old_default_reliable_subscription_is_flagged(self):

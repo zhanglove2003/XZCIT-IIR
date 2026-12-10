@@ -1,0 +1,258 @@
+<svg width="1160" height="1024" viewBox="0 0 1160 1024" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','PingFang SC','Noto Sans SC','Helvetica Neue',sans-serif">
+        <defs>
+          <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#a1a1a6" />
+          </marker>
+          <marker id="arrow-teal" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#0e7c8c" />
+          </marker>
+          <marker id="arrow-red" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#d70015" />
+          </marker>
+          <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#c77700" />
+          </marker>
+        </defs>
+
+        <!-- Background -->
+        <rect width="100%" height="100%" fill="#f5f5f7"/>
+
+        <!-- ============ ARROWS (behind boxes) ============ -->
+
+        <!-- 用户 -> Caddy -->
+        <line x1="160" y1="100" x2="248" y2="100" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="204" y="92" fill="#6e6e73" font-size="8" text-anchor="middle">HTTPS / WSS</text>
+
+        <!-- Caddy -> Web-Next -->
+        <line x1="295" y1="130" x2="295" y2="198" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="302" y="168" fill="#6e6e73" font-size="7">:8088</text>
+
+        <!-- Caddy -> Gateway -->
+        <path d="M 360 130 L 360 164 L 495 164 L 495 198" fill="none" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="502" y="186" fill="#6e6e73" font-size="7">:8089</text>
+
+        <!-- Gateway -> OTA Agent (ota_state) -->
+        <path d="M 560 270 L 560 290 Q 560 296 566 296 L 709 296 Q 715 296 715 302 L 715 308" fill="none" stroke="#a1a1a6" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrowhead)"/>
+        <text x="630" y="291" fill="#6e6e73" font-size="7" text-anchor="middle">ota_state</text>
+
+        <!-- Web-Next ros.rs -> DDS bus -->
+        <path d="M 210 240 L 196 240 Q 190 240 190 246 L 190 470 Q 190 476 196 476 L 293 476" fill="none" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="198" y="410" fill="#0071e3" font-size="8">ros.rs</text>
+
+        <!-- Web Bridge -> DDS bus -->
+        <path d="M 780 235 L 854 235 Q 860 235 860 241 L 860 476" fill="none" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="868" y="400" fill="#0071e3" font-size="8">WebSocket</text>
+
+        <!-- c50c_uart3 -> protocol_v3 (UART, key link) -->
+        <line x1="275" y1="612" x2="275" y2="798" stroke="#0e7c8c" stroke-width="2" marker-end="url(#arrow-teal)"/>
+        <text x="283" y="655" fill="#0e7c8c" font-size="9">UART3</text>
+        <text x="283" y="668" fill="#6e6e73" font-size="7">/dev/iir_chassis</text>
+        <text x="283" y="680" fill="#6e6e73" font-size="7">protocol_v3 帧</text>
+
+        <!-- OTA Agent -> protocol_v3 (ISP 刷写) -->
+        <path d="M 810 340 L 982 340 Q 988 340 988 346 L 988 754 Q 988 760 982 760 L 326 760 Q 320 760 320 766 L 320 798" fill="none" stroke="#d70015" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#arrow-red)"/>
+        <text x="560" y="752" fill="#d70015" font-size="8" text-anchor="middle">ISP 刷写 · CMD_ENTER_ISP + stm32flash</text>
+        <text x="560" y="772" fill="#d70015" font-size="7" text-anchor="middle">停 iir-chassis 释放串口 → 刷写 → 校验</text>
+
+        <!-- ROS nodes -> DDS bus -->
+        <line x1="275" y1="540" x2="275" y2="502" stroke="#a1a1a6" stroke-width="1" marker-end="url(#arrowhead)"/>
+        <line x1="420" y1="540" x2="420" y2="502" stroke="#a1a1a6" stroke-width="1" marker-end="url(#arrowhead)"/>
+        <line x1="565" y1="540" x2="565" y2="502" stroke="#a1a1a6" stroke-width="1" marker-end="url(#arrowhead)"/>
+        <line x1="715" y1="540" x2="715" y2="502" stroke="#a1a1a6" stroke-width="1" marker-end="url(#arrowhead)"/>
+        <line x1="865" y1="540" x2="865" y2="502" stroke="#a1a1a6" stroke-width="1" marker-end="url(#arrowhead)"/>
+
+        <!-- 音频栈 -> iir_interaction -->
+        <line x1="1000" y1="575" x2="934" y2="575" stroke="#c77700" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+        <text x="966" y="567" fill="#6e6e73" font-size="7" text-anchor="middle">音频流</text>
+
+        <!-- motor_control -> 电机驱动板 -->
+        <line x1="952" y1="838" x2="998" y2="838" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="975" y="830" fill="#6e6e73" font-size="7" text-anchor="middle">PWM</text>
+
+        <!-- ============ REGIONS ============ -->
+
+        <!-- Region A: Master 应用服务 -->
+        <rect x="180" y="160" width="800" height="230" rx="16" fill="rgba(255, 255, 255, 0.55)" stroke="#c7c7cc" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="178" fill="#c77700" font-size="10" font-weight="600">OrangePi 5 Pro · Master 应用服务（systemd · deploy/）</text>
+
+        <!-- Region B: ROS 2 -->
+        <rect x="180" y="430" width="800" height="270" rx="16" fill="rgba(255, 255, 255, 0.55)" stroke="#c7c7cc" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="448" fill="#188038" font-size="10" font-weight="600">ROS 2 · Master/ROS/ros2_ws（DDS 话题总线）</text>
+
+        <!-- Region C: STM32 固件 -->
+        <rect x="180" y="740" width="800" height="220" rx="16" fill="rgba(255, 255, 255, 0.55)" stroke="#c7c7cc" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="758" fill="#5856d6" font-size="10" font-weight="600">STM32F407 · App/ + Core/（FreeRTOS）</text>
+
+        <!-- ============ 外部 / 基础设施 ============ -->
+
+        <!-- 用户 -->
+        <rect x="30" y="70" width="130" height="60" rx="12" fill="#f4f4f6" stroke="#dcdce1" stroke-width="1"/>
+        <text x="95" y="92" fill="#1d1d1f" font-size="11" font-weight="600" text-anchor="middle">用户 / 浏览器</text>
+        <text x="95" y="110" fill="#6e6e73" font-size="9" text-anchor="middle">Web 客户端</text>
+
+        <!-- Caddy -->
+        <rect x="250" y="70" width="150" height="60" rx="12" fill="#fff4e3" stroke="#f2d7a9" stroke-width="1"/>
+        <text x="325" y="90" fill="#1d1d1f" font-size="11" font-weight="600" text-anchor="middle">Caddy</text>
+        <text x="325" y="106" fill="#6e6e73" font-size="9" text-anchor="middle">HTTPS :443 · Caddyfile</text>
+
+        <!-- ============ Region A 组件 ============ -->
+
+        <!-- Web-Next -->
+        <rect x="210" y="200" width="170" height="70" rx="12" fill="#eef5ff" stroke="#b8d4f2" stroke-width="1"/>
+        <text x="295" y="222" fill="#1d1d1f" font-size="11" font-weight="600" text-anchor="middle">Web-Next</text>
+        <text x="295" y="238" fill="#6e6e73" font-size="9" text-anchor="middle">Rust · axum :8088</text>
+        <text x="295" y="252" fill="#6e6e73" font-size="8" text-anchor="middle">ros.rs · audio · mic · speaker</text>
+        <text x="295" y="264" fill="#0071e3" font-size="7" text-anchor="middle">iir-web.service</text>
+
+        <!-- Gateway -->
+        <rect x="410" y="200" width="170" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="495" y="222" fill="#1d1d1f" font-size="11" font-weight="600" text-anchor="middle">Gateway</text>
+        <text x="495" y="238" fill="#6e6e73" font-size="9" text-anchor="middle">Python · :8089</text>
+        <text x="495" y="252" fill="#6e6e73" font-size="8" text-anchor="middle">巡检数据 · ota_state</text>
+        <text x="495" y="264" fill="#188038" font-size="7" text-anchor="middle">iir-gateway.service</text>
+
+        <!-- ROS Web Bridge -->
+        <rect x="610" y="200" width="170" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="695" y="222" fill="#1d1d1f" font-size="11" font-weight="600" text-anchor="middle">ROS Web Bridge</text>
+        <text x="695" y="238" fill="#6e6e73" font-size="9" text-anchor="middle">WebSocket 桥</text>
+        <text x="695" y="252" fill="#6e6e73" font-size="8" text-anchor="middle">ROS ↔ Web-Next :8088</text>
+        <text x="695" y="264" fill="#188038" font-size="7" text-anchor="middle">iir-web-bridge.service</text>
+
+        <!-- systemd iir.target -->
+        <rect x="210" y="310" width="370" height="60" rx="12" fill="#f4f4f6" stroke="#dcdce1" stroke-width="1"/>
+        <text x="395" y="330" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">systemd · iir.target</text>
+        <text x="395" y="345" fill="#6e6e73" font-size="7" text-anchor="middle">Requires: nav · gateway · web · web-bridge · https</text>
+        <text x="395" y="358" fill="#6e6e73" font-size="7" text-anchor="middle">Wants: chassis · pulse · audio · mic · asr · aec · vision · mediamtx</text>
+
+        <!-- OTA Agent -->
+        <rect x="620" y="310" width="190" height="60" rx="12" fill="#feeff0" stroke="#f4c4c8" stroke-width="1"/>
+        <text x="715" y="330" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">OTA Agent</text>
+        <text x="715" y="345" fill="#6e6e73" font-size="8" text-anchor="middle">Python · iir-ota-agent</text>
+        <text x="715" y="358" fill="#d70015" font-size="7" text-anchor="middle">stm32flash · interlocks · host/model updater</text>
+
+        <!-- ============ Region B 组件 ============ -->
+
+        <!-- DDS 总线 -->
+        <rect x="210" y="478" width="740" height="22" rx="11" fill="#e8f6f8" stroke="#0e7c8c" stroke-width="1"/>
+        <text x="580" y="493" fill="#0e7c8c" font-size="8" text-anchor="middle">DDS 话题总线：/manual_cmd_vel · /auto_cmd_vel · /odom · /scan · /tf · /image_raw/compressed</text>
+
+        <!-- c50c_uart3 -->
+        <rect x="210" y="540" width="130" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="275" y="562" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">c50c_uart3</text>
+        <text x="275" y="578" fill="#6e6e73" font-size="8" text-anchor="middle">底盘串口桥</text>
+        <text x="275" y="592" fill="#0e7c8c" font-size="7" text-anchor="middle">/dev/iir_chassis</text>
+        <text x="275" y="604" fill="#188038" font-size="7" text-anchor="middle">iir-chassis.service</text>
+
+        <!-- c50c_odom -->
+        <rect x="360" y="540" width="120" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="420" y="562" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">c50c_odom</text>
+        <text x="420" y="578" fill="#6e6e73" font-size="8" text-anchor="middle">里程计</text>
+        <text x="420" y="592" fill="#6e6e73" font-size="7" text-anchor="middle">轮式 odometry</text>
+
+        <!-- Nav2 + EKF -->
+        <rect x="500" y="540" width="130" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="565" y="562" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">Nav2 + EKF</text>
+        <text x="565" y="578" fill="#6e6e73" font-size="8" text-anchor="middle">导航 · 定位</text>
+        <text x="565" y="592" fill="#188038" font-size="7" text-anchor="middle">iir-nav.service</text>
+
+        <!-- iir_vision_rknn -->
+        <rect x="650" y="540" width="130" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="715" y="562" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">iir_vision_rknn</text>
+        <text x="715" y="578" fill="#6e6e73" font-size="8" text-anchor="middle">RKNN 视觉</text>
+        <text x="715" y="592" fill="#6e6e73" font-size="7" text-anchor="middle">NPU 目标检测</text>
+
+        <!-- iir_interaction -->
+        <rect x="800" y="540" width="130" height="70" rx="12" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="865" y="562" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">iir_interaction</text>
+        <text x="865" y="578" fill="#6e6e73" font-size="8" text-anchor="middle">语音交互 ASR/TTS</text>
+        <text x="865" y="592" fill="#6e6e73" font-size="7" text-anchor="middle">iir-interaction-ros</text>
+
+        <!-- opi_robot bar -->
+        <rect x="570" y="650" width="200" height="36" rx="10" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="670" y="664" fill="#1d1d1f" font-size="9" font-weight="600" text-anchor="middle">opi_robot</text>
+        <text x="670" y="678" fill="#6e6e73" font-size="7" text-anchor="middle">web_node(旧) · qos · chassis_status</text>
+
+        <!-- iir_interfaces bar -->
+        <rect x="790" y="650" width="160" height="36" rx="10" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="870" y="664" fill="#1d1d1f" font-size="9" font-weight="600" text-anchor="middle">iir_interfaces</text>
+        <text x="870" y="678" fill="#6e6e73" font-size="7" text-anchor="middle">消息 / 服务定义</text>
+
+        <!-- ============ Region C 组件 ============ -->
+
+        <!-- protocol_v3 -->
+        <rect x="210" y="800" width="150" height="76" rx="12" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="285" y="822" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">protocol_v3</text>
+        <text x="285" y="838" fill="#6e6e73" font-size="8" text-anchor="middle">UART3 DMA 帧状态机</text>
+        <text x="285" y="852" fill="#6e6e73" font-size="7" text-anchor="middle">App/protocol</text>
+        <text x="285" y="864" fill="#5856d6" font-size="7" text-anchor="middle">CMD_ENTER_ISP</text>
+
+        <!-- app_tasks -->
+        <rect x="390" y="800" width="180" height="76" rx="12" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="480" y="822" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">app_tasks (FreeRTOS)</text>
+        <text x="480" y="838" fill="#6e6e73" font-size="8" text-anchor="middle">control · imu · telemetry</text>
+        <text x="480" y="852" fill="#6e6e73" font-size="7" text-anchor="middle">App/tasks</text>
+
+        <!-- safety_manager -->
+        <rect x="600" y="800" width="150" height="76" rx="12" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="675" y="822" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">safety_manager</text>
+        <text x="675" y="838" fill="#6e6e73" font-size="8" text-anchor="middle">SOS/PE4/UART_TO/UV 门控</text>
+        <text x="675" y="852" fill="#6e6e73" font-size="7" text-anchor="middle">App/safety</text>
+
+        <!-- motor_control -->
+        <rect x="780" y="800" width="170" height="76" rx="12" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="865" y="822" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">motor_control</text>
+        <text x="865" y="838" fill="#6e6e73" font-size="8" text-anchor="middle">PID · diff_kinematics</text>
+        <text x="865" y="852" fill="#6e6e73" font-size="7" text-anchor="middle">App/control · App/kinematics</text>
+
+        <!-- D50A 预留说明（源码事实：app_tasks.c 实车 PWM + INA/INB，D50A RS485 轮询停用） -->
+        <text x="580" y="898" fill="#8e8e93" font-size="7" text-anchor="middle">huart2 → SP485EEN RS485：D50A 驱动监控为预留通路，实车已停用（d50a_alarm_mask 固定 0 · App/tasks/app_tasks.c）</text>
+
+        <!-- HAL bar -->
+        <rect x="210" y="916" width="740" height="24" rx="8" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="580" y="932" fill="#5856d6" font-size="8" text-anchor="middle">Core/Src (main.c · stm32f4xx_it.c) · Drivers/STM32 HAL + BSP（motor · encoder · icm20948 · hc_sr04 等 12 个） · Middlewares/FreeRTOS · tests/firmware_unit</text>
+
+        <!-- ============ 右列 ============ -->
+
+        <!-- mediamtx -->
+        <rect x="1000" y="440" width="150" height="60" rx="12" fill="#fff4e3" stroke="#f2d7a9" stroke-width="1"/>
+        <text x="1075" y="462" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">mediamtx</text>
+        <text x="1075" y="478" fill="#6e6e73" font-size="8" text-anchor="middle">视频流 RTSP/HLS</text>
+        <text x="1075" y="492" fill="#c77700" font-size="7" text-anchor="middle">iir-mediamtx.service</text>
+
+        <!-- 音频栈 -->
+        <rect x="1000" y="560" width="150" height="76" rx="12" fill="#fff4e3" stroke="#f2d7a9" stroke-width="1"/>
+        <text x="1075" y="582" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">音频栈 (systemd)</text>
+        <text x="1075" y="598" fill="#6e6e73" font-size="8" text-anchor="middle">pulse · audio · mic</text>
+        <text x="1075" y="612" fill="#6e6e73" font-size="8" text-anchor="middle">aec · asr · aec-watch</text>
+        <text x="1075" y="626" fill="#c77700" font-size="7" text-anchor="middle">6 个 systemd 单元</text>
+
+        <!-- D50A -->
+        <rect x="1000" y="800" width="150" height="60" rx="12" fill="#f4f4f6" stroke="#dcdce1" stroke-width="1"/>
+        <text x="1075" y="822" fill="#1d1d1f" font-size="10" font-weight="600" text-anchor="middle">电机驱动板</text>
+        <text x="1075" y="838" fill="#6e6e73" font-size="8" text-anchor="middle">PWM + INA/INB</text>
+        <text x="1075" y="852" fill="#6e6e73" font-size="7" text-anchor="middle">Drivers/BSP/motor</text>
+
+        <!-- ============ LEGEND ============ -->
+        <text x="180" y="978" fill="#1d1d1f" font-size="10" font-weight="600">图例</text>
+
+        <rect x="180" y="988" width="14" height="10" rx="3" fill="#eef5ff" stroke="#b8d4f2" stroke-width="1"/>
+        <text x="200" y="996" fill="#6e6e73" font-size="8">Web / 前端</text>
+        <rect x="320" y="988" width="14" height="10" rx="3" fill="#ecf8ee" stroke="#bce4c3" stroke-width="1"/>
+        <text x="340" y="996" fill="#6e6e73" font-size="8">服务 / ROS 节点</text>
+        <rect x="460" y="988" width="14" height="10" rx="3" fill="#eeeefb" stroke="#cbcbef" stroke-width="1"/>
+        <text x="480" y="996" fill="#6e6e73" font-size="8">固件</text>
+        <rect x="590" y="988" width="14" height="10" rx="3" fill="#fff4e3" stroke="#f2d7a9" stroke-width="1"/>
+        <text x="610" y="996" fill="#6e6e73" font-size="8">部署 / 基础设施</text>
+        <rect x="740" y="988" width="14" height="10" rx="3" fill="#feeff0" stroke="#f4c4c8" stroke-width="1"/>
+        <text x="760" y="996" fill="#6e6e73" font-size="8">OTA / 安全</text>
+        <rect x="860" y="988" width="14" height="10" rx="3" fill="#e8f6f8" stroke="#0e7c8c" stroke-width="1"/>
+        <text x="880" y="996" fill="#6e6e73" font-size="8">消息总线</text>
+        <rect x="980" y="988" width="14" height="10" rx="3" fill="#f4f4f6" stroke="#dcdce1" stroke-width="1"/>
+        <text x="1000" y="996" fill="#6e6e73" font-size="8">外设</text>
+
+        <line x1="180" y1="1014" x2="194" y2="1014" stroke="#a1a1a6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <text x="200" y="1017" fill="#6e6e73" font-size="8">数据流</text>
+        <line x1="320" y1="1014" x2="334" y2="1014" stroke="#d70015" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#arrow-red)"/>
+        <text x="340" y="1017" fill="#6e6e73" font-size="8">OTA / 控制流</text>
+        <text x="460" y="1017" fill="#a1a1a6" font-size="8">generated 2026-11-28 · github.com/zhanglove2003/dev-xzcit-iir</text>
+      </svg>

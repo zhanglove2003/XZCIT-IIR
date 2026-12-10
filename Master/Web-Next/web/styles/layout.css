@@ -215,12 +215,87 @@ body.side-collapsed .theme-toggle { align-self: center; }
   &.mono { font-family: var(--mono); }
 }
 
-/* 延迟芯片定宽：RTT 位数变化（7 → 14 → 1234 ms）时顶栏不再跟着挪位。
- * 74px 按 4 位数 + " ms" 估，等宽数字居中；换字体时按最长串复测。 */
-#chip-rtt {
-  width: 74px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
+/* 顶栏状态件统一规格：状态 chips、免登录全局停止、登录三件同高（28px）
+ * 同胶囊圆角，急停仅以配色/字重区分。选择器一律带 .topbar-status 前缀抬高
+ * 优先级——.btn 与 .btn.estop 在后加载的 micro.css 里（≤0,2,0），旧版同权重
+ * 的 .topbar-stop { padding: 4px 11px } 实际从未生效过，急停一直按 .btn 的
+ * 8px 14px 渲染，才与 chips 高度/圆角不齐。 */
+.topbar-status {
+  --ctl-h: 28px;
+}
+
+.topbar-status .chip {
+  height: var(--ctl-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.topbar-status .btn.topbar-stop {
+  height: var(--ctl-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  font-size: var(--fs-s);
+  letter-spacing: 0.05em;
+  border-radius: 999px;
+}
+
+.auth-chip {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease;
+
+  &:hover { background: var(--ghosthover); }
+
+  &.authed {
+    --ring-c: var(--ok);
+    color: var(--ok);
+    background: var(--oksoft);
+  }
+}
+
+/* Modal login dialog (native top-layer <dialog> with scroll containment).
+ * 原生顶层登录模态弹窗（禁止背景页面跟随滚动）。 */
+dialog#auth-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  margin: auto;
+  max-width: min(380px, 92vw);
+  overflow: visible;
+}
+
+dialog#auth-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog#auth-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: color-mix(in oklab, #000 48%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+dialog#auth-dialog .auth-card {
+  width: min(380px, 92vw);
+  margin: 0;
+}
+
+dialog#auth-dialog h1 {
+  margin: 0;
+  font-size: var(--fs-m);
+  font-weight: 650;
+}
+
+.auth-dialog-hint {
+  margin: 0;
+  font-size: var(--fs-s);
+  color: var(--dim);
+  line-height: 1.45;
 }
 
 /* ---------------- 页面容器 ---------------- */
@@ -300,8 +375,20 @@ body.side-collapsed .theme-toggle { align-self: center; }
   color: var(--bad);
 }
 .verdict-item span { font-size: var(--fs-s); color: var(--dim); }
-.card.alarming { background: color-mix(in oklab, var(--bad) 5%, var(--card)); }
+.card.alarming {
+  background: color-mix(in oklab, var(--bad) 5%, var(--card));
+  /* 异常提示由卡片边缘泛红光承担（卡片呼吸灯已撤）：1px 红环保证 ≥3:1
+   * 非文本对比度，外圈柔光做"泛光"；常亮不动画，无减弱动效顾虑 */
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--bad) 75%, transparent),
+    0 2px 14px color-mix(in oklab, var(--bad) 20%, transparent);
+}
 .card.alarming h3 { color: var(--bad); }
+
+/* Forced Colors 下 box-shadow 会被剥掉，状态线索换 outline 兜底（不占布局） */
+@media (forced-colors: active) {
+  .card.alarming { outline: 2px solid LinkText; outline-offset: -2px; }
+}
 
 .card h3 {
   margin: 0 0 10px;
@@ -321,7 +408,9 @@ body.side-collapsed .theme-toggle { align-self: center; }
   gap: 10px;
   padding: 3px 0;
 
-  > span { color: var(--dim); }
+  /* 标签与值同字号（用户定版：同一行文字大小/字宽统一），层级靠 dim 色区分；
+   * line-height 对齐 b 的 1.2，行高不因标签变大而长高 */
+  > span { color: var(--dim); font-size: var(--fs-m); line-height: 1.2; }
 
   b {
     font-size: var(--fs-m);      /* 键值读数一律中号（三级刻度 14/24/48） */
@@ -340,7 +429,8 @@ body.side-collapsed .theme-toggle { align-self: center; }
     &.big { font-size: var(--fs-m); font-weight: 600; }
   }
 
-  /* 行尾小图标位（如 WiFi 信号格）：固定尺寸，随值颜色 */
+  /* 信号格图标（WiFi 行）：跟在标签后走文档流——值文本右缘与其它行完全齐平
+   * （用户定版：右列文字右边一条线），图标不再占值列右缘 */
   > svg.sig {
     flex: none;
     width: 16px;
@@ -359,22 +449,29 @@ body.side-collapsed .theme-toggle { align-self: center; }
   &.mono { font-family: var(--mono); }
 }
 
-/* 电池 */
+/* 电池：读数与其它卡值同字号（fs-m/500）；48px 大字在 236px 卡里必折行（实测踩坑） */
 .bat-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  justify-content: flex-end; /* 读数右缘与其它卡的值列齐平 */
 
-  .big { font-size: var(--fs-l); font-weight: 600; }
-  .st { margin-left: auto; }
+  .big { font-size: var(--fs-m); font-weight: 500; }
+}
+
+/* 电量条行：条 + 状态词（充电中/无数据）同行，不再挤占读数宽度 */
+.bat-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 10px;
 }
 
 .bat-bar {
+  flex: 1;
   height: 8px;
   border-radius: 999px;
   background: var(--bg2);
   overflow: hidden;
-  margin: 8px 0 10px;
 
   span {
     display: block;
@@ -567,9 +664,29 @@ body.side-collapsed .theme-toggle { align-self: center; }
   }
 }
 
-/* 手动控制内分栏（手动控制 / 传感器设置 / 地图）：标签栏在外，每个 pane
- * 各自是一套网格；切栏只切 hidden，不重排、不改路由 */
-.seg-group.ctl-tabs { margin-bottom: 14px; gap: 12px; }
+/* Control sub-tabs (manual / sensors / map / inspection / ota): single scrollable row,
+ * active tab uses both accent tint and bottom border indicator (WCAG 1.4.1).
+ * 控制页子标签栏（手动控制 / 传感器设置 / 地图 / 巡检 / 系统升级）：单行横向可滚动，
+ * 激活态同时使用主题色与底边线指示（不依赖纯颜色区分）。 */
+.seg-group.ctl-tabs {
+  margin-bottom: 14px;
+  gap: 10px;
+  display: flex;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+}
+.seg-group.ctl-tabs::-webkit-scrollbar { display: none; }
+.seg-group.ctl-tabs .seg {
+  position: relative;
+  flex: 0 0 auto;
+}
+.seg-group.ctl-tabs .seg[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  border-block-end: 2px solid var(--accent);
+}
 .ctl-pane {
   display: grid;
   grid-template-columns: minmax(280px, 380px) minmax(300px, 1fr);
@@ -577,11 +694,20 @@ body.side-collapsed .theme-toggle { align-self: center; }
   gap: 14px;
   align-items: start;
 }
-/* 地图 pane 不吃 pad/cam 两栏网格：内部 .map-grid 自带地图+侧栏布局 */
-#ctl-pane-map {
+/* Map, inspection, OTA, and logs sub-panes own their internal grid/stack layout.
+ * 地图、巡检、系统升级与日志子面板使用各自的内部布局，不套用 pad/cam 两栏网格。 */
+#ctl-pane-map,
+#ctl-pane-inspection,
+#ctl-pane-ota,
+#ctl-pane-logs {
   display: block;
   grid-template-columns: none;
   grid-template-areas: none;
+}
+#ctl-pane-inspection > .card,
+#ctl-pane-ota > .ota-grid,
+#ctl-pane-ota > .ins-grid {
+  margin-top: 14px;
 }
 .sensor-zone {
   grid-column: 1 / -1;
@@ -608,14 +734,17 @@ body.side-collapsed .theme-toggle { align-self: center; }
  * 浮层本身保持透明（无底色/边框/投影）；放开命中以收滚轮缩放与双击
  * 复位（canvas-radar.js 在 canvas 上挂 wheel/dblclick）。 */
 .cam-wrap { position: relative; }
+
 .radar-pip {
   position: absolute;
   right: 10px;
   top: 10px;
-  width: 30%;
-  min-width: 150px;
-  max-width: 220px;
-  aspect-ratio: 16 / 10;
+  /* Enlarged 1:1 square HUD radar overlay for clear 0.5 m obstacle inspection.
+   * 放大为 1:1 正方形半透明雷达浮层，便于 0.5 m 近距障碍与方位辨识。 */
+  width: 38%;
+  min-width: 200px;
+  max-width: 280px;
+  aspect-ratio: 1 / 1;
   z-index: 2;
 
   canvas { display: block; width: 100%; height: 100%; }
@@ -883,7 +1012,7 @@ input[type="number"] {
 
 #cam {
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 4 / 3;
   /* 窄屏下相机栏会被 1fr 拉得很高，画布封顶到视口 58%，
    * 否则整页被撑成两屏、方向键被挤出首屏 */
   max-height: 58vh;

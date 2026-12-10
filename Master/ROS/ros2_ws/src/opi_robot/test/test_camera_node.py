@@ -3,6 +3,7 @@
 用假 V4L2Camera 驱动真实节点代码，不碰 /dev/video*。
 """
 
+from array import array
 import time as _time
 import types
 
@@ -86,6 +87,8 @@ class TestStartup:
         for _ in range(3):
             node.poll()
         assert len(published(node)) == 3
+        for msg in published(node):
+            assert msg.data == array('B', FakeCam.instances[0].payload)
 
     def test_open_failure_does_not_crash(self, monkeypatch, clock):
         FakeCam.instances = []
@@ -101,6 +104,28 @@ class TestStartup:
         assert node.streaming is False
         node.poll()      # 不应抛异常
         assert published(node) == []
+
+
+def test_auto_camera_selects_only_one_connected_capture_path(node, monkeypatch, tmp_path):
+    monkeypatch.setattr(CN.glob, 'glob', lambda _: sorted(str(p) for p in tmp_path.glob('*-video-index0')))
+    node.dev = 'auto'
+    node._close_once()
+    assert not node._open_once()
+    assert '未检测到' in node.last_error
+
+    camera = tmp_path / 'usb-camera-video-index0'
+    camera.touch()
+    (tmp_path / 'usb-camera-video-index1').touch()
+    (tmp_path / 'usb-camera-duplicate-video-index0').symlink_to(camera)
+    assert node._open_once()
+    assert node.cam.device == str(camera)
+    node.poll()
+    assert published(node)
+
+    node._close_once()
+    (tmp_path / 'usb-other-video-index0').touch()
+    assert not node._open_once()
+    assert '多个' in node.last_error
 
 
 class TestStreamLoss:

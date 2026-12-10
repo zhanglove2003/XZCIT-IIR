@@ -1,0 +1,26 @@
+[Unit]
+PartOf=iir.target
+Description=IIR microphone source (hardware echo cancellation)
+Requires=iir-pulse.service
+After=iir-pulse.service
+# Retry forever: the recorders need this source to hear the robot at all, and
+# giving up leaves the deployment silently deaf.
+# 一直重试：录制端依赖这个源才能听到机器人，放弃重试就等于静默失聪。
+StartLimitIntervalSec=0
+
+[Service]
+# One-shot on purpose: iir-audio.service and iir-asr.service wait for this unit,
+# which verifies the configured microphone source and speaker sink exist and makes
+# playback audible (PulseAudio persists a muted sink). Self-healing lives in
+# iir-aec-watch.service, which must not gate the boot order.
+# 有意做成一次性：audio 与 asr 都等这个单元，它校验配置的麦克风源与喇叭 sink 存在，
+# 并把播放恢复成可出声（PulseAudio 会保留静音状态）。自愈交给 iir-aec-watch.service，
+# 它不能卡开机顺序。
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=%h/.config/iir/wp5.env
+ExecStart=/usr/bin/env ${IIR_DEPLOY_DIR}/aec.sh init
+ExecStop=/usr/bin/env ${IIR_DEPLOY_DIR}/aec.sh stop
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,62 @@
+name: Android Build
+
+# On-demand Android build: pure-JVM unit tests plus a debug APK. The required
+# check lives in ci.yml (`android-build-and-test`, part of ci-gate); this workflow
+# stays as a manual re-run and APK helper, so it must not duplicate that gate on
+# every push. No Gradle wrapper jar is used; the hosted Gradle 8.9 distribution is
+# provided by setup-gradle.
+# 按需触发的 Android 构建：纯 JVM 单测 + debug APK。必需检查由 ci.yml 的
+# `android-build-and-test`（并入 ci-gate）承担；本工作流只保留手动重跑与打包 APK
+# 的用途，避免在每次推送时重复同一门禁。不使用 Gradle wrapper jar，由
+# setup-gradle 提供托管 Gradle 8.9。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: JVM tests + debug APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Master/Android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          sdkmanager_bin="${sdk_root}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$(command -v sdkmanager)"
+          fi
+          yes | "$sdkmanager_bin" --licenses >/dev/null || true
+          "$sdkmanager_bin" --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Run JVM unit tests and assemble debug APK
+        run: gradle testDebugUnitTest assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iir-android-debug-apk
+          path: Master/Android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

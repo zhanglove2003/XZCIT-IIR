@@ -66,8 +66,10 @@
     init: function () {
       if (typeof ResizeObserver !== 'undefined') {
         var ro = new ResizeObserver(scheduleCollect);
-        var pages = document.querySelectorAll('.page');
-        for (var i = 0; i < pages.length; i++) ro.observe(pages[i]);
+        // Observe both top-level pages and control sub-panes for tab switches.
+        // 同时监听一级页面与控制子面板尺寸变化，确保子标签切换后立即刷新卡片聚光灯矩形。
+        var targets = document.querySelectorAll('.page, .ctl-pane');
+        for (var i = 0; i < targets.length; i++) ro.observe(targets[i]);
       }
       window.addEventListener('resize', scheduleCollect, { passive: true });
       window.addEventListener('scroll', scheduleCollect, { passive: true });

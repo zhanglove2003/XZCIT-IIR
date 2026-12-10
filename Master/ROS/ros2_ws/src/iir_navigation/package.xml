@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>iir_navigation</name>
+  <version>0.1.0</version>
+  <description>Navigation costmap layers for the inspection robot.</description>
+  <maintainer email="snow@example.com">snow</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>angles</depend>
+  <depend>nav2_core</depend>
+  <depend>nav2_costmap_2d</depend>
+  <depend>nav2_regulated_pure_pursuit_controller</depend>
+  <depend>pluginlib</depend>
+  <depend>tf2</depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>python3-yaml</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>ros2run</test_depend>
+  <test_depend>tf2_ros</test_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

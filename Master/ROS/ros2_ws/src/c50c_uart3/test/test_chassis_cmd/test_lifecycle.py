@@ -219,12 +219,12 @@ def test_reconnect_clears_pending_nav_and_blocks_nonzero():
     port.close()
     port.reopen()                           # 所有者重新打开
     h.on_reconnected()
+    writes_before = len(port.writes)
     for i in range(20):
         chain.submit_nav(0.0, 0.0, 0.0, 100.02 + i * 0.01)   # 只发零速
         rec = chain.tick(100.02 + i * 0.01)
         assert rec.is_zero, '重连后不得写出非零'
-    # 重连后序号从 0 重新开始；只断言帧语义（零速）而不写死序号。
-    assert port.writes[-1][1:2] == b'\x00' and port.writes[-1][3:9] == b'\x00' * 6
+    assert len(port.writes) == writes_before, '未重建接收证据时不得写入'
     assert h.events[-1][0] == 'reconnected'
 
 
@@ -260,6 +260,8 @@ def test_second_line_guard_still_counts_after_reconnect():
     inner = OwnerSerialTransport(port)
     guard = BlockedNonzeroGuard(inner, blocked=True)
     guard.reconnect()
+    assert guard.write(ZERO) is False
+    mark_endpoint_clean(port, receipt=_SIM)
     assert guard.write(ZERO) is True
     assert guard.write(encode_speed_frame(0.05, 0.0, 0.0)) is False
     assert guard.stats.rejected_nonzero_while_blocked == 1
