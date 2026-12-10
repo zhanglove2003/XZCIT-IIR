@@ -67,7 +67,6 @@ flowchart TB
 | `tests/` | 仓库级门禁测试、固件宿主 CTest 单测（`tests/firmware_unit/`）与 C/Python 协议互操作测试 |
 | `docs/` | 架构文档、代码图谱、新队员教程与模块参考手册（总索引见 [`docs/README.md`](docs/README.md)） |
 
-> 遗留 `Master/Web`、`Master/ROS/ros2_ws/src/iir_navigation_vision` 及 D50A RS485 监控已退役（详见 `docs/00_Global/ADR-001_SIMPLIFICATION_AND_RETIREMENT.md`）。
 
 ## 5 分钟快速上手
 
@@ -94,7 +93,7 @@ python3 -m pytest tests --ignore=tests/firmware_unit -q
 
 | 文档 | 适合场景 |
 |---|---|
-| **[docs/README.md](docs/README.md)** | 全仓库文档总导航（区分现役手册与历史归档） |
+| **[docs/README.md](docs/README.md)** | 全仓库文档总导航（上手教程、架构契约与分模块手册） |
 | **[docs/guides/CODE_TOUR.md](docs/guides/CODE_TOUR.md)** | **新人首读**：按 4 条端到端业务主线串读核心源码 |
 | **[docs/guides/DEVELOPMENT.md](docs/guides/DEVELOPMENT.md)** | 本地开发、6 大子系统编译/测试命令与 R1–R6 门禁避坑 |
 | **[docs/guides/DEPLOYMENT.md](docs/guides/DEPLOYMENT.md)** | OrangePi 5 Pro 实车部署、`iir.target` 编排、现场配置与排障 |
