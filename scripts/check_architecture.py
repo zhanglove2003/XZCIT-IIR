@@ -63,10 +63,14 @@ RETIRED_PATHS: tuple[tuple[str, str], ...] = (
     ("dir", "Master/Web"),
     ("dir", "Master/ROS/systemd"),
     ("dir", "Master/ROS/ros2_ws/src/iir_navigation_vision"),
+    ("glob", "Master/ROS/ros2_ws/src/iir_navigation/include/iir_navigation/vision_obstacle_layer.hpp"),
+    ("glob", "Master/ROS/ros2_ws/src/iir_navigation/src/vision_obstacle_layer.cpp"),
+    ("glob", "Master/ROS/ros2_ws/src/iir_navigation/test/vision_layer_probe.cpp"),
     ("dir", "Master/ROS/ros2_ws/src/opi_robot/opi_robot/web_node"),
     ("glob", "Master/Web-Next/deploy/c50c-*.service"),
     ("glob", "output/wp4-depth-static-*"),
     ("dir", "Drivers/BSP/d50a_rs485"),
+    ("dir", "Drivers/BSP/sos_button"),
 )
 
 # Directories skipped by the filesystem fallback and by per-rule scans.

@@ -30,13 +30,12 @@ add_executable(test_protocol_v3 test_protocol_v3.c)
 target_link_libraries(test_protocol_v3 PRIVATE iir_protocol iir_app_warnings)
 add_test(NAME test_protocol_v3 COMMAND test_protocol_v3)
 
-# Test 4: WP2 safety state machine, HC-SR04, ICM-20948 axis map, D50A RS485, CAN dock, and protocol ext tests.
-# 测试 4：WP2 安全状态机、超声波、IMU 轴映射、D50A 协议、CAN 回充与扩展协议单元测试。
+# Test 4: WP2 safety state machine, HC-SR04, ICM-20948 axis map, CAN dock, and protocol ext tests.
+# 测试 4：WP2 安全状态机、超声波、IMU 轴映射、CAN 回充与扩展协议单元测试。
 add_executable(test_safety_and_wp2
   test_safety_and_wp2.c
   ${CMAKE_SOURCE_DIR}/Drivers/BSP/hc_sr04/bsp_hc_sr04.c
   ${CMAKE_SOURCE_DIR}/Drivers/BSP/icm20948/bsp_icm20948.c
-
   ${CMAKE_SOURCE_DIR}/Drivers/BSP/can_auto_dock/bsp_can_dock.c
 )
 target_include_directories(test_safety_and_wp2 PRIVATE

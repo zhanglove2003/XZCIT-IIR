@@ -123,11 +123,21 @@ def test_r1_retired_dir_resurrected(tmp_path: Path) -> None:
     _assert_hit(run_gate(root), "R1")
 
 
-def test_r1_retired_d50a_dir_resurrected(tmp_path: Path) -> None:
+@pytest.mark.parametrize("retired_path", [
+    "Drivers/BSP/d50a_rs485/bsp_d50a.c",
+    "Drivers/BSP/sos_button/bsp_sos.c",
+    "Master/ROS/ros2_ws/src/iir_navigation/include/iir_navigation/vision_obstacle_layer.hpp",
+    "Master/ROS/ros2_ws/src/iir_navigation/src/vision_obstacle_layer.cpp",
+    "Master/ROS/ros2_ws/src/iir_navigation/test/vision_layer_probe.cpp",
+])
+def test_r1_retired_hardware_and_vision_paths_resurrected(
+    tmp_path: Path, retired_path: str,
+) -> None:
     root = make_repo(tmp_path)
-    # Runtime concatenation avoids the test file being scanned as a retired path itself.
-    inject(root, "Drivers/BSP/" + "d50a_rs485/bsp_d50a.c", "x\n")
-    _assert_hit(run_gate(root), "R1")
+    inject(root, retired_path, "x\n")
+    result = run_gate(root)
+    _assert_hit(result, "R1")
+    assert f"[R1] {retired_path}: retired path resurrected" in result.stdout
 
 
 def test_r1_retired_glob_service(tmp_path: Path) -> None:
