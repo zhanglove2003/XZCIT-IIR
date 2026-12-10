@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from opi_robot.lidar_node import geometry as G
+from iir_lidar_geometry import geometry as G
 from opi_robot.lidar_node import motion_check as M
 
 

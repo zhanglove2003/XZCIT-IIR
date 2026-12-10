@@ -297,7 +297,7 @@ class TestLeftRightAngleConvention:
     def test_constants_match_mirror_convention(self):
         import math as m
         from opi_robot.fusion_node import fusion_node as FN
-        from opi_robot.lidar_node import geometry as G
+        from iir_lidar_geometry import geometry as G
 
         layout = G.ScanLayout(bins=360, origin='mirror')
         # 旧节点观察到的原始角：车左 -90°、车右 +90°（等价 270°/90°）

@@ -154,7 +154,7 @@ BLE 通过仅依赖标准库的 `auth.py` 读取管理员令牌。Gateway 和 OT
 
 ## 039 · 雷达扫描几何由独立 ROS 包提供
 
-`iir_lidar_geometry` 持有角度换算、分箱、扇区和测距有效性规则。底盘守卫与雷达三处调用直接依赖它。装机和 fleet 通过共用命令部署八个 ROS 包，CI 要求几何包生成测试报告。旧 `opi_robot.lidar_node.geometry` 路径仍导出同一批对象，`opi_robot.chassis_status` 通过显式声明的单向依赖访问底盘帧解析器。底盘包可单独构建和导入守卫。
+`iir_lidar_geometry` 持有角度换算、分箱、扇区和测距有效性规则。底盘守卫与雷达三处调用直接依赖它。装机和 fleet 通过共用命令部署八个 ROS 包，CI 要求几何包生成测试报告。旧 `opi_robot.lidar_node.geometry` 路径仍导出同一批对象，作为已安装 `opi_robot` 包的兼容入口。`opi_robot.chassis_status` 通过显式声明的单向依赖访问底盘帧解析器。底盘包可单独构建和导入守卫。
 
 ## 040 · Python 服务部署与测试使用同一个模块身份
 
