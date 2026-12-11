@@ -1,6 +1,6 @@
 [Unit]
 Description=IIR OTA Agent (independent from iir.target)
-Documentation=file:///opt/iir/current/docs/ORANGE_PI_SECTION3_RESULTS.md
+Documentation=file:///opt/iir/current/docs/architecture/overview.md
 # User units have no network-online.target; do not require the system target.
 # 用户级 unit 没有 network-online.target，不依赖系统 target。
 

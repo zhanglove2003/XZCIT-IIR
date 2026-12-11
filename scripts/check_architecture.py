@@ -22,6 +22,8 @@ Rules / 规则:
       registry-approved (deploy/ENV_SCHEMA.md); new names use IIR_*.
   R6  Independent-service boundary: no direct lifecycle coupling between
       iir.target and OTA in [Unit] or [Install]; iir.target pulls in the chassis via Wants=.
+  R7  Doc & plan hygiene: block version-controlled plan/archive/handoff/screenshot
+      directories and verify relative Markdown links in AGENTS.md and docs/README.md.
 
 R1 uses a populated Git index as the inventory, excluding untracked leftovers.
 With an empty index or unavailable Git, the gate walks the filesystem and
@@ -783,6 +785,97 @@ def rule_r6_systemd_boundary(ctx: ScanContext) -> RuleResult:
     return res
 
 
+
+# ---------------------------------------------------------------------------
+# R7 — Documentation & plan anti-bloat gate / 文档与计划防膨胀门禁
+# ---------------------------------------------------------------------------
+_R7_BLOCKED_GLOBS: tuple[str, ...] = (
+    "AI_EXECUTION_PLAN.md",
+    "docs/architecture/progress.md",
+    "docs/00_Global/REFACTOR_PROGRESS.md",
+    "docs/00_Global/SESSION_HANDOFF*.md",
+    "docs/00_Global/STAGE4_*.md",
+    "docs/00_Global/WP*.md",
+    "docs/00_Global/FLEET_OTA_MASTER_BUNDLE_REVIEW.md",
+    "docs/00_Global/交接模板.md",
+    "docs/WP4/*",
+    "docs/WP4/**",
+    "docs/evidence/*",
+    "docs/evidence/**",
+    "Master/Web-Next/docs/*",
+    "Master/Web-Next/docs/**",
+    "docs/Web/HANDOVER.md",
+    "docs/ROS2/FIX-03_BASELINE_REVIEW.md",
+    "docs/ROS2/ORANGE_PI_SECTION3_RESULTS.md",
+    "docs/STM32/CHASSIS_ENCODER_AND_SAFETY_AUDIT_*.md",
+    ".github/skills/.gitkeep",
+    "**/plans/**",
+    "**/archive/**",
+    "**/archives/**",
+    "**/HANDOVER*.md",
+    "**/SESSION_HANDOFF*.md",
+)
+
+_R7_LINK_CHECK_DOCS: tuple[str, ...] = (
+    "AGENTS.md",
+    "docs/README.md",
+)
+
+_R7_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#]+)")
+
+
+def _matches_r7_blocked(rel_path: str) -> str | None:
+    norm = rel_path.replace("\\", "/")
+    parts = norm.split("/")
+    for pat in _R7_BLOCKED_GLOBS:
+        if pat.startswith("**/") and pat.endswith("/**"):
+            seg = pat[3:-3]
+            if seg in parts[:-1]:
+                return pat
+        elif pat.startswith("**/"):
+            if fnmatch.fnmatch(parts[-1], pat[3:]):
+                return pat
+        elif pat.endswith("/**"):
+            prefix = pat[:-3]
+            if norm.startswith(prefix + "/"):
+                return pat
+        elif fnmatch.fnmatch(norm, pat):
+            return pat
+    return None
+
+
+def rule_r7_doc_hygiene(ctx: ScanContext) -> RuleResult:
+    res = RuleResult("R7", "doc & plan hygiene")
+    res.checked = len(ctx.files)
+    for rel in ctx.files:
+        pat = _matches_r7_blocked(rel)
+        if pat is not None:
+            res.violations.append(
+                Violation("R7", rel, None, f"blocked plan/archive/handoff/screenshot path ({pat})")
+            )
+
+    for doc_rel in _R7_LINK_CHECK_DOCS:
+        doc_path = ctx.root / doc_rel
+        if not doc_path.is_file():
+            continue
+        try:
+            text = doc_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            res.errors.append(RuleError("R7", f"cannot read {doc_rel}: {exc}"))
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for match in _R7_MD_LINK_RE.finditer(line):
+                target = match.group(1).strip()
+                if not target or target.startswith(("http://", "https://", "mailto:")):
+                    continue
+                resolved = (doc_path.parent / target).resolve()
+                if not resolved.exists():
+                    res.violations.append(
+                        Violation("R7", doc_rel, lineno, f"broken relative link: {target}")
+                    )
+    return res
+
+
 RULES = (
     rule_r1_retired,
     rule_r2_test_hygiene,
@@ -790,6 +883,7 @@ RULES = (
     rule_r4_boundaries_and_size,
     rule_r5_env_prefix,
     rule_r6_systemd_boundary,
+    rule_r7_doc_hygiene,
 )
 
 
@@ -847,7 +941,7 @@ def build_report(root: Path, source: str, results: list[RuleResult]) -> dict:
 def print_text_report(report: dict) -> None:
     print(f"source={report['source']}")
     parts = []
-    for rule in ("R1", "R2", "R3", "R4", "R5", "R6"):
+    for rule in ("R1", "R2", "R3", "R4", "R5", "R6", "R7"):
         s = report["summary"].get(rule, {})
         parts.append(f"{rule} checked={s.get('checked', 0)} hits={s.get('hits', 0)}")
     print("SUMMARY " + " | ".join(parts))
@@ -857,7 +951,7 @@ def print_text_report(report: dict) -> None:
     for e in report["errors"]:
         print(f"[{e['rule']}] ERROR: {e['message']}")
     if report["exit_code"] == 0:
-        print("ARCH CHECK PASSED (R1-R6)")
+        print("ARCH CHECK PASSED (R1-R7)")
     elif report["exit_code"] == 1:
         print(f"ARCH CHECK FAILED: {len(report['violations'])} violation(s)")
     else:
@@ -865,7 +959,7 @@ def print_text_report(report: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Machine-enforced architecture gate (R1-R6).")
+    parser = argparse.ArgumentParser(description="Machine-enforced architecture gate (R1-R7).")
     parser.add_argument("--root", default=str(Path(__file__).resolve().parent.parent),
                         help="Repository root to scan (default: repo containing scripts/).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")

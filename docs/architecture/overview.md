@@ -1,6 +1,6 @@
 # IIR 架构与所有权
 
-本图以导入快照 `eef6402` 为基线，覆盖 STM32、Orange Pi、Web、Android 和交付链路。仓库只带有这次导入的 Git 历史，历史决策需结合 `AI_EXECUTION_PLAN.md`、现有测试和生产入口核对。
+本图以导入快照 `eef6402` 为基线，覆盖 STM32、Orange Pi、Web、Android 和交付链路。仓库只带有这次导入的 Git 历史，历史决策需结合现有测试与生产入口核对。
 
 ```mermaid
 flowchart LR
@@ -76,4 +76,4 @@ flowchart LR
 
 UART 的 C/Python 帧互操作和 BLE 的 Python/Kotlin 分片共享样例均可离线验证。ROS shim 与 Web-Next 共用地图、雷达、相机和位姿桥接帧样例。DDS、BlueZ 真机配网、安装权限、串口刷写和传感器时序需在对应平台或实车验证。
 
-治理批次与待确认边界见 [进度与任务池](progress.md)，已采纳方案见 [架构决策](decisions.md)。
+已采纳的架构决策见 [架构决策](decisions.md)。
