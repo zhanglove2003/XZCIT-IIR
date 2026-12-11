@@ -1,13 +1,13 @@
 # XZCIT-IIR 文档中心
 
-本页汇总 `XZCIT-IIR` 仓库中的技术文档，按「上手教程 → 架构与接口契约 → 分模块参考手册」分层索引，方便快速查阅。
+本页汇总 `XZCIT-IIR` 仓库中保留的技术文档，按「上手教程 → 架构与核心契约 → 分模块参考」分层索引。
 
 ## 1. 上手教程
 
 | 文档 | 内容摘要 |
 |---|---|
 | [代码导读（CODE_TOUR）](guides/CODE_TOUR.md) | 按角色给出阅读路线，沿遥控/导航、视觉巡检、BLE 配网、OTA 升级 4 条主线直达关键源码文件 |
-| [本地开发与测试（DEVELOPMENT）](guides/DEVELOPMENT.md) | 编码规范、R1–R6 架构门禁说明、STM32/ROS 2/Rust/Python/Android 构建与测试命令 |
+| [本地开发与测试（DEVELOPMENT）](guides/DEVELOPMENT.md) | 编码规范、R1–R7 架构门禁说明、STM32/ROS 2/Rust/Python/Android 构建与测试命令 |
 | [实车部署与运维（DEPLOYMENT）](guides/DEPLOYMENT.md) | OrangePi 5 Pro 装机、`iir.target` 故障域、`wp5.env` 现场配置、车队部署与常见故障排查 |
 
 ## 2. 架构与核心契约
@@ -26,15 +26,13 @@
 ### STM32 底盘固件
 - [固件说明（README_firmware）](STM32/README_firmware.md)：MCU 引脚、编译构建与外设说明
 - [UART3 扩展协议（protocol_v3_ext）](STM32/protocol_v3_ext.md)：50 字节扩展帧定义、CRC 校验与字段约定
-- [编码器与安全审计](STM32/CHASSIS_ENCODER_AND_SAFETY_AUDIT_20261127.md)：编码器采样与安全门控说明
 
 ### ROS 2 感知、导航与语音
-- [ROS 2 栈总览](ROS2/README_ros2_stack.md) · [`Master/ROS/README.md`](../Master/ROS/README.md)
-- [底盘串口桥 `c50c_uart3`](ROS2/README_c50c_uart3.md)：串口仲裁、帧解析与里程计发布
-- [语音交互 `iir_interaction`](ROS2/README_iir_interaction.md)：唤醒、ASR、Piper TTS 与音频控制
+- [ROS 2 栈总览](../Master/ROS/README.md) · [物理设备路径](../Master/ROS/ros2_ws/src/opi_robot/docs/device-paths.md)
+- [底盘串口桥 `c50c_uart3`](../Master/ROS/ros2_ws/src/c50c_uart3/README.md)：串口仲裁、帧解析与里程计发布
+- [语音交互 `iir_interaction`](../Master/ROS/ros2_ws/src/iir_interaction/README.md)：唤醒、ASR、Piper TTS 与音频控制
 
 ### Web、Gateway、OTA、BLE 与 Android
-- [WP5 接口契约](Web/WP5_INTERFACES.md)：Web/Gateway REST 与 WebSocket 接口说明
 - [ROS Bridge 协议](../Master/Web-Next/deploy/BRIDGE_PROTOCOL.md)：`Web-Next` 与 `ros_bridge_shim.py` 之间的 HTTP 帧格式
 - [Gateway OTA 遥测契约](../Master/Gateway/OTA_STATE.md)：`/internal/ota/state` 本机观测数据结构
 - [OTA 安全验收](../Master/OTA/SECURITY_ACCEPTANCE.md)：升级包签名/摘要校验与安全门控说明

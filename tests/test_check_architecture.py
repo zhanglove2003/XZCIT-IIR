@@ -91,7 +91,8 @@ def test_real_repo_passes_zero_violations() -> None:
     data = json.loads(result.stdout)
     assert data["violations"] == []
     assert data["exit_code"] == 0
-    assert data["source"] == "git"
+    expected_source = "git" if (REPO / ".git").exists() else "filesystem"
+    assert data["source"] == expected_source
 
 
 def test_git_timeout_fails_the_gate_without_scanning_untracked_files(tmp_path, monkeypatch, capsys):
@@ -765,3 +766,34 @@ def test_r6_comment_and_continuation_are_clean(tmp_path: Path) -> None:
         "# iir-ota-agent.service stays independent of iir.target\n",
     )
     _assert_clean(run_gate(root))
+
+
+# ---------------------------------------------------------------------------
+# R7 — doc & plan anti-bloat gate / 文档与计划防膨胀门禁
+# ---------------------------------------------------------------------------
+
+def test_r7_blocks_plan_archive_and_handoff_paths(tmp_path):
+    root = make_repo(tmp_path)
+    inject(root, "docs/plans/next_sprint.md", "# Plan\n")
+    inject(root, "docs/00_Global/SESSION_HANDOFF_20261211.md", "# Handoff\n")
+    inject(root, "Master/Web-Next/docs/pr-shot.png", "fake")
+    result = run_gate(root)
+    _assert_hit(result, "R7")
+    assert "docs/plans/next_sprint.md" in result.stdout
+    assert "SESSION_HANDOFF_20261211.md" in result.stdout
+    assert "Master/Web-Next/docs/pr-shot.png" in result.stdout
+
+
+def test_r7_blocks_broken_relative_links_in_agents_md(tmp_path):
+    root = make_repo(tmp_path)
+    inject(root, "AGENTS.md", "# Router\nSee [missing](docs/does_not_exist.md).\n")
+    result = run_gate(root)
+    _assert_hit(result, "R7")
+    assert "broken relative link: docs/does_not_exist.md" in result.stdout
+
+
+def test_r7_passes_with_valid_agents_md_links(tmp_path):
+    root = make_repo(tmp_path)
+    inject(root, "AGENTS.md", "# Router\nSee [env](deploy/ENV_SCHEMA.md).\n")
+    result = run_gate(root)
+    assert result.returncode == 0, result.stdout
