@@ -10,13 +10,23 @@
 - **现场首次配网与独立 OTA**：原生 Android 伴生应用（Kotlin + Jetpack Compose）支持 BLE GATT 分片配网与手机中转 OTA；独立 OTA Agent 支持安全门控、STM32 ISP 刷写与原子回滚。
 - **双车型分支并行**：同一套硬件抽象分别支持四轮差速整机与麦克纳姆轮底盘，分支独立维护、互不干扰。
 
-## 二、V2 实车（四电机差速轮）
+## 二、实车照片（V1 / V2 · 四电机差速轮）
+
+### V2 实车（四电机差速轮）
 
 V2 整机（车身丝印 `IIR-1`）为**四电机差速轮**底盘：4 路独立电机差速转向、顶部单线激光雷达、白色罩体。出厂铭牌已做马赛克打码处理。
 
 | 前（车头方向） | 顶视 | 后（车尾方向） |
 |---|---|---|
 | <img src="docs/images/iir-v2-diff-front.jpg" width="300" alt="V2 四电机差速巡检整机 正面俯拍"> | <img src="docs/images/iir-v2-diff-top.jpg" width="300" alt="V2 四电机差速巡检整机 正顶视图"> | <img src="docs/images/iir-v2-diff-rear.jpg" width="300" alt="V2 四电机差速巡检整机 尾部视角"> |
+
+### V1 实车（四电机差速轮样机）
+
+V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达与天线，侧面多孔散热板，电池、驱动板与走线外露（照片水印已打码）。
+
+| 左侧 | 右侧 | 正前 |
+|---|---|---|
+| <img src="docs/images/iir-v1-diff-left.jpg" width="300" alt="V1 四电机差速样机 左侧"> | <img src="docs/images/iir-v1-diff-right.jpg" width="300" alt="V1 四电机差速样机 右侧"> | <img src="docs/images/iir-v1-diff-front.jpg" width="300" alt="V1 四电机差速样机 正前"> |
 
 > 原始分辨率照片与入库规范见 [docs/hardware/README.md](docs/hardware/README.md)。
 
@@ -96,6 +106,7 @@ make -j8
 | [docs/codemap-differential.svg](docs/codemap-differential.svg) | 四电机差速分支（`feat/differential` & `dev/differential`）代码图谱 |
 | [docs/codemap-mecanum.svg](docs/codemap-mecanum.svg) | 麦克纳姆轮分支（`feat/mecanum` & `dev/mecanum`）代码图谱 |
 | `docs/images/iir-v2-diff-front.jpg` · `docs/images/iir-v2-diff-top.jpg` · `docs/images/iir-v2-diff-rear.jpg` | V2 四电机差速实车照片（铭牌已打码） |
+| `docs/images/iir-v1-diff-left.jpg` · `docs/images/iir-v1-diff-right.jpg` · `docs/images/iir-v1-diff-front.jpg` | V1 四电机差速样机照片（水印已打码） |
 | [docs/hardware/README.md](docs/hardware/README.md) | 实车硬件要点与照片入库规范 |
 | [docs/architecture.svg](docs/architecture.svg) · [docs/architecture.html](docs/architecture.html) | 整机 5 层全景代码图谱（静态 SVG 与交互导出页） |
 | [docs/architecture.md](docs/architecture.md) | STM32 固件分层与任务模型 |
