@@ -73,5 +73,14 @@ make -j8
 | [docs/architecture.svg](docs/architecture.svg) · [docs/architecture.html](docs/architecture.html) | 整机 5 层全景代码图谱（静态 SVG 与交互导出页） |
 | [docs/architecture.md](docs/architecture.md) | STM32 固件分层与任务模型 |
 | [docs/workflow.md](docs/workflow.md) | 分支模型与 CI 协作规则 |
+| [docs/hardware/README.md](docs/hardware/README.md) · [docs/hardware/v2/](docs/hardware/v2) | v2 实车照片与硬件要点（四电机差速轮，铭牌已打码） |
 | [knowledge/pinmap.md](knowledge/pinmap.md) | STM32F407 引脚对照表与禁用清单 |
 | [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | MIT 开源许可与第三方组件声明 |
+
+## 七、实车照片（v2 · 四电机差速轮）
+
+v2 实车为**四电机差速轮**底盘（4 路独立电机差速转向）。下图铭牌已做马赛克打码，说明与规范见 [docs/hardware/README.md](docs/hardware/README.md)。
+
+| 整车俯视（铭牌端） | 斜俯视 | 电池仓端 |
+|---|---|---|
+| <img src="docs/hardware/v2/v2-01-top-view.jpg" width="300" alt="v2 整车俯视"> | <img src="docs/hardware/v2/v2-02-top-view-angle.jpg" width="300" alt="v2 整车斜俯视"> | <img src="docs/hardware/v2/v2-03-rear-bay.jpg" width="300" alt="v2 电池仓端俯视"> |
