@@ -10,13 +10,44 @@
 - **现场首次配网与独立 OTA**：原生 Android 伴生应用（Kotlin + Jetpack Compose）支持 BLE GATT 分片配网与手机中转 OTA；独立 OTA Agent 支持安全门控、STM32 ISP 刷写与原子回滚。
 - **双车型分支并行**：同一套硬件抽象分别支持四轮差速整机与麦克纳姆轮底盘，分支独立维护、互不干扰。
 
-## 二、全景代码图谱
+## 二、实车照片（V1 / V2 · 四电机差速轮）
+
+### V2 实车（四电机差速轮）
+
+V2 整机（车身丝印 `IIR-1`）为**四电机差速轮**底盘：4 路独立电机差速转向、顶部单线激光雷达、白色罩体。出厂铭牌已做马赛克打码处理。
+
+| 前（车头方向） | 顶视 | 后（车尾方向） |
+|---|---|---|
+| <img src="docs/images/iir-v2-diff-front.jpg" width="300" alt="V2 四电机差速巡检整机 正面俯拍"> | <img src="docs/images/iir-v2-diff-top.jpg" width="300" alt="V2 四电机差速巡检整机 正顶视图"> | <img src="docs/images/iir-v2-diff-rear.jpg" width="300" alt="V2 四电机差速巡检整机 尾部视角"> |
+
+### V1 实车（四电机差速轮样机）
+
+V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达与天线，侧面多孔散热板，电池、驱动板与走线外露（照片水印已打码）。
+
+| 左侧 | 右侧 | 正前 |
+|---|---|---|
+| <img src="docs/images/iir-v1-diff-left.jpg" width="300" alt="V1 四电机差速样机 左侧"> | <img src="docs/images/iir-v1-diff-right.jpg" width="300" alt="V1 四电机差速样机 右侧"> | <img src="docs/images/iir-v1-diff-front.jpg" width="300" alt="V1 四电机差速样机 正前"> |
+
+
+## 三、项目全景导图与分支代码图谱
+
+![XZCIT-IIR 项目全景导图与 5 分支拓扑](docs/project-mindmap.svg)
+
+### 差速分支代码图谱（`feat/differential` & `dev/differential`）
+
+![四电机差速分支代码图谱](docs/codemap-differential.svg)
+
+### 麦克纳姆轮分支代码图谱（`feat/mecanum` & `dev/mecanum`）
+
+![麦克纳姆轮分支代码图谱](docs/codemap-mecanum.svg)
+
+### 整机分层架构（原图谱）
 
 ![XZCIT-IIR 全景代码图谱](docs/architecture.svg)
 
 > 交互缩放与导出 PNG / PDF：[docs/architecture.html](docs/architecture.html) · 底盘固件分层说明：[docs/architecture.md](docs/architecture.md)
 
-## 三、底盘形态与分支导航
+## 四、底盘形态与分支导航
 
 `main` 分支作为仓库门面，仅保留项目总览、全景图谱、硬件引脚表与许可协议，不含业务源码与构建文件。各车型完整源码与操作教程请切换至对应分支：
 
@@ -27,7 +58,7 @@
 
 > 麦轮与差速的轮序、编码器映射与驱动配置不同，切换车型请直接切换分支，不要混用配置。
 
-## 四、硬件摘要
+## 五、硬件摘要
 
 完整引脚定义与禁用清单见 [knowledge/pinmap.md](knowledge/pinmap.md)。
 
@@ -39,7 +70,7 @@
 | 上位机算力板 | OrangePi 5 Pro（ARM64 Linux · RKNN NPU · ROS 2 Humble · BlueZ BLE · MediaMTX） |
 | 时基分配 | HAL 使用 TIM6，FreeRTOS 使用 SysTick |
 
-## 五、快速获取与构建
+## 六、快速获取与构建
 
 ### 1. 四轮差速整机（`feat/differential`）
 
@@ -65,22 +96,20 @@ make -j8
 # 产物：build/hal_f407_mecanum_4motor_src.{elf,hex,bin}
 ```
 
-## 六、本分支结构与文档索引
+## 七、本分支结构与文档索引
 
 | 路径 | 说明 |
 |---|---|
 | `README.md` | 项目门面介绍与分支入口 |
+| [docs/project-mindmap.svg](docs/project-mindmap.svg) | 项目全景导图与 5 分支拓扑 |
+| [docs/codemap-differential.svg](docs/codemap-differential.svg) | 四电机差速分支（`feat/differential` & `dev/differential`）代码图谱 |
+| [docs/codemap-mecanum.svg](docs/codemap-mecanum.svg) | 麦克纳姆轮分支（`feat/mecanum` & `dev/mecanum`）代码图谱 |
+| `docs/images/iir-v2-diff-front.jpg` · `docs/images/iir-v2-diff-top.jpg` · `docs/images/iir-v2-diff-rear.jpg` | V2 四电机差速实车照片（铭牌已打码） |
+| `docs/images/iir-v1-diff-left.jpg` · `docs/images/iir-v1-diff-right.jpg` · `docs/images/iir-v1-diff-front.jpg` | V1 四电机差速样机照片（水印已打码） |
+| [docs/hardware/README.md](docs/hardware/README.md) | 实车硬件要点与照片入库规范 |
 | [docs/architecture.svg](docs/architecture.svg) · [docs/architecture.html](docs/architecture.html) | 整机 5 层全景代码图谱（静态 SVG 与交互导出页） |
 | [docs/architecture.md](docs/architecture.md) | STM32 固件分层与任务模型 |
 | [docs/workflow.md](docs/workflow.md) | 分支模型与 CI 协作规则 |
-| [docs/hardware/README.md](docs/hardware/README.md) · [docs/hardware/v2/](docs/hardware/v2) | v2 实车照片与硬件要点（四电机差速轮，铭牌已打码） |
+| [docs/roadmap.md](docs/roadmap.md) | 项目路线图 |
 | [knowledge/pinmap.md](knowledge/pinmap.md) | STM32F407 引脚对照表与禁用清单 |
 | [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | MIT 开源许可与第三方组件声明 |
-
-## 七、实车照片（v2 · 四电机差速轮）
-
-v2 实车为**四电机差速轮**底盘（4 路独立电机差速转向）。下图铭牌已做马赛克打码，说明与规范见 [docs/hardware/README.md](docs/hardware/README.md)。
-
-| 前（俯视） | 前 | 后 |
-|---|---|---|
-| <img src="docs/hardware/v2/v2-01-front-top-view.jpg" width="300" alt="v2 前视俯视"> | <img src="docs/hardware/v2/v2-02-front-view.jpg" width="300" alt="v2 前视"> | <img src="docs/hardware/v2/v2-03-rear-view.jpg" width="300" alt="v2 后视（电池仓端）"> |
