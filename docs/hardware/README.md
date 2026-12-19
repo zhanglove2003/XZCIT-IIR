@@ -6,9 +6,9 @@
 
 | 照片 | 说明 |
 |---|---|
-| [v2-01-top-view.jpg](v2/v2-01-top-view.jpg) | 整车俯视（铭牌端朝下），可见四轮与顶部激光雷达，**铭牌已打码** |
-| [v2-02-top-view-angle.jpg](v2/v2-02-top-view-angle.jpg) | 整车斜俯视，细节同 v2-01，**铭牌已打码** |
-| [v2-03-rear-bay.jpg](v2/v2-03-rear-bay.jpg) | 另一端俯视：敞开电池/电源仓，机身侧面丝印 `IIR-1` |
+| [v2-01-front-top-view.jpg](v2/v2-01-front-top-view.jpg) | **前**（车头方向俯视）：可见四轮与顶部激光雷达，**铭牌已打码** |
+| [v2-02-front-view.jpg](v2/v2-02-front-view.jpg) | **前**（车头方向近景，同 v2-01），**铭牌已打码** |
+| [v2-03-rear-view.jpg](v2/v2-03-rear-view.jpg) | **后**（车尾方向俯视）：敞开电池/电源仓，机身侧面丝印 `IIR-1` |
 
 ### v2 硬件要点
 
@@ -25,5 +25,5 @@
 
 ## 新增照片规范
 
-1. 放 `docs/hardware/v<N>/`，文件名 `v<N>-<序号>-<视角>.jpg`。
+1. 放 `docs/hardware/v<N>/`，文件名 `v<N>-<序号>-<视角>.jpg`（视角用 `front` / `rear`）。
 2. 铭牌、二维码、序列号标签必须打码后再入库；未打码原图不入库。

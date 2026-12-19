@@ -81,6 +81,6 @@ make -j8
 
 v2 实车为**四电机差速轮**底盘（4 路独立电机差速转向）。下图铭牌已做马赛克打码，说明与规范见 [docs/hardware/README.md](docs/hardware/README.md)。
 
-| 整车俯视（铭牌端） | 斜俯视 | 电池仓端 |
+| 前（俯视） | 前 | 后 |
 |---|---|---|
-| <img src="docs/hardware/v2/v2-01-top-view.jpg" width="300" alt="v2 整车俯视"> | <img src="docs/hardware/v2/v2-02-top-view-angle.jpg" width="300" alt="v2 整车斜俯视"> | <img src="docs/hardware/v2/v2-03-rear-bay.jpg" width="300" alt="v2 电池仓端俯视"> |
+| <img src="docs/hardware/v2/v2-01-front-top-view.jpg" width="300" alt="v2 前视俯视"> | <img src="docs/hardware/v2/v2-02-front-view.jpg" width="300" alt="v2 前视"> | <img src="docs/hardware/v2/v2-03-rear-view.jpg" width="300" alt="v2 后视（电池仓端）"> |
