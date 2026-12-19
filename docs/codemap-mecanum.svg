@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 820" width="1400" height="820" role="img" aria-label="麦克纳姆轮分支代码图谱">
+  <defs>
+
+    <style>
+      .font { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "Noto Sans Mono CJK SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .badge { font-size: 11px; font-weight: 600; }
+      .layer-title { font-size: 13.5px; font-weight: 700; }
+      .box-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .box-path { font-size: 10.5px; font-weight: 600; fill: #0369a1; }
+      .box-sub { font-size: 11px; fill: #334155; }
+      .edge-label { font-size: 10.5px; font-weight: 600; fill: #334155; }
+      .footer-text { font-size: 11px; fill: #64748b; }
+    </style>
+
+
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e11d48"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#64748b"/>
+    </marker>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+
+  </defs>
+  <rect width="1400" height="820" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <rect width="1400" height="74" rx="16" fill="#f8fafc"/>
+  <rect y="58" width="1400" height="16" fill="#f8fafc"/>
+  <line x1="0" y1="74" x2="1400" y2="74" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="28" y="34" class="font title">麦克纳姆轮分支代码图谱（feat/mecanum · dev/mecanum）</text>
+  <text x="28" y="56" class="font subtitle">XZCIT-MFSC 独立底盘固件 ｜ STM32F407VET6 · Makefile + HAL/FreeRTOS · 331 个仓库文件（已实车验收）</text>
+    <rect x="1172" y="25" width="200" height="24" rx="12" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
+  <text x="1272.0" y="41" text-anchor="middle" class="font badge" fill="#0369a1">Branch: feat/mecanum</text>
+
+  <rect x="24" y="92" width="1352" height="144" rx="12" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.3"/>
+  <text x="40" y="115" class="font layer-title" fill="#0369a1">1. 人机交互与物理输入层（PS2 手柄 · 实体按键 · OLED 9 页中文界面）</text>
+  <g filter="url(#card-shadow)">
+    <rect x="40" y="126" width="316" height="96" rx="10" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.3"/>
+    <rect x="40" y="126" width="5" height="96" rx="2.5" fill="#0284c7"/>
+    <text x="56" y="148" class="font box-title">PS2 无线手柄驱动</text>
+    <text x="56" y="166" class="mono box-path" style="fill:#0369a1;">Core/Src/ps2_gamepad.c (PE0–PE3)</text>
+    <text x="56" y="183" class="font box-sub">模拟模式位带时序 · 摇杆死区 16 / 中心 128</text>
+    <text x="56" y="199" class="font box-sub">R1 菜单/返回 · L1 确认 · SELECT 短按归位</text>
+    <text x="56" y="215" class="font box-sub">坏帧当拍丢弃 · 失联 200ms 强制停机</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="372" y="126" width="260" height="96" rx="10" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.3"/>
+    <rect x="372" y="126" width="5" height="96" rx="2.5" fill="#0284c7"/>
+    <text x="388" y="148" class="font box-title">USER 实体按键与蜂鸣器</text>
+    <text x="388" y="166" class="mono box-path" style="fill:#0369a1;">Core/Src/{gpio.c,buzzer.c}</text>
+    <text x="388" y="183" class="font box-sub">PC5 低有效按键：主页触发 5s 自检</text>
+    <text x="388" y="199" class="font box-sub">倒计时中再按取消 · 标定页退出</text>
+    <text x="388" y="215" class="font box-sub">蜂鸣器提供自检与故障声光提示</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="648" y="126" width="356" height="96" rx="10" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.3"/>
+    <rect x="648" y="126" width="5" height="96" rx="2.5" fill="#0284c7"/>
+    <text x="664" y="148" class="font box-title">UI 渲染任务（20ms · 只读快照）</text>
+    <text x="664" y="166" class="mono box-path" style="fill:#0369a1;">Core/Src/{boot_ui.c,ui_render.c}</text>
+    <text x="664" y="183" class="font box-sub">独立 FreeRTOS 任务，严禁直接写电机寄存器</text>
+    <text x="664" y="199" class="font box-sub">通过 seq-lock 无锁读取 Ctrl 快照</text>
+    <text x="664" y="215" class="font box-sub">绘制品牌主页、驾驶仪表盘与检查标定 9 页菜单</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="1020" y="126" width="340" height="96" rx="10" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.3"/>
+    <rect x="1020" y="126" width="5" height="96" rx="2.5" fill="#0284c7"/>
+    <text x="1036" y="148" class="font box-title">SSD1306 OLED 驱动与中文字库</text>
+    <text x="1036" y="166" class="mono box-path" style="fill:#0369a1;">Core/Src/{oled.c,oled_gfx.c,oled_font.c}</text>
+    <text x="1036" y="183" class="font box-sub">128×64 软件 SPI（PD4–PD7，镜像已校准）</text>
+    <text x="1036" y="199" class="font box-sub">88 字 16×16 定制中文 + 6×12 ASCII 短代码</text>
+    <text x="1036" y="215" class="font box-sub">字库由 tools/font_convert.py 自动生成</text>
+  </g>
+  <line x1="198" y1="222" x2="198" y2="262" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-blue)"/>
+  <text x="208" y="247" class="font edge-label">10ms 采样</text>
+  <line x1="502" y1="222" x2="502" y2="262" stroke="#0284c7" stroke-width="2" marker-end="url(#arr-blue)"/>
+  <text x="512" y="247" class="font edge-label">按键事件</text>
+  <line x1="826" y1="262" x2="826" y2="224" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)"/>
+  <text x="836" y="247" class="font edge-label">seq-lock 只读快照发布</text>
+  <rect x="24" y="264" width="1352" height="136" rx="12" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.3"/>
+  <text x="40" y="287" class="font layer-title" fill="#4338ca">2. FreeRTOS 核心控制仲裁与纯 C 状态机（10ms 周期 · 单一电机写入出口）</text>
+  <g filter="url(#card-shadow)">
+    <rect x="40" y="298" width="650" height="88" rx="10" fill="#fff1f2" stroke="#fda4af" stroke-width="1.3"/>
+    <rect x="40" y="298" width="5" height="88" rx="2.5" fill="#e11d48"/>
+    <text x="56" y="320" class="font box-title">Ctrl 主控任务（唯一电机出口 ctrl_apply()）</text>
+    <text x="56" y="338" class="mono box-path" style="fill:#be123c;">Core/Src/freertos.c</text>
+    <text x="56" y="355" class="font box-sub">统一执行：输入采样 → 页面状态推进 → 驾驶/自检/归位动作仲裁 → 故障与电压门控</text>
+    <text x="56" y="371" class="font box-sub">所有电机 PWM/DIR/SLP 写入收敛于 ctrl_apply()；同步发布 seq-lock 快照供 UI 渲染</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="710" y="298" width="650" height="88" rx="10" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.3"/>
+    <rect x="710" y="298" width="5" height="88" rx="2.5" fill="#4f46e5"/>
+    <text x="726" y="320" class="font box-title">纯 C 页面状态机与流程编排（零 HAL/OLED 依赖）</text>
+    <text x="726" y="338" class="mono box-path" style="fill:#4338ca;">Core/Src/{ui_model.c,manual_ref.c}</text>
+    <text x="726" y="355" class="font box-sub">主菜单【驾驶 / 检查标定】→ 子菜单【自检结果 / 重新自检 / 回到初始位 / 手动标定 / 输出上限】</text>
+    <text x="726" y="371" class="font box-sub">未通过自检禁入驾驶零输出；自检 5s 倒计时在失联/摇杆未回中/欠压时自动冻结</text>
+  </g>
+  <line x1="690" y1="342" x2="708" y2="342" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)" marker-start="url(#arr-indigo)"/>
+  <line x1="210" y1="386" x2="210" y2="426" stroke="#059669" stroke-width="2" marker-end="url(#arr-green)"/>
+  <line x1="540" y1="386" x2="540" y2="426" stroke="#059669" stroke-width="2" marker-end="url(#arr-green)"/>
+  <line x1="880" y1="386" x2="880" y2="426" stroke="#059669" stroke-width="2" marker-end="url(#arr-green)"/>
+  <line x1="1200" y1="386" x2="1200" y2="426" stroke="#059669" stroke-width="2" marker-end="url(#arr-green)"/>
+  <rect x="24" y="428" width="1352" height="144" rx="12" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.3"/>
+  <text x="40" y="451" class="font layer-title" fill="#047857">3. 运动混合、逐轮自检、归位标定与安全监测服务层</text>
+  <g filter="url(#card-shadow)">
+    <rect x="40" y="462" width="316" height="96" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.3"/>
+    <rect x="40" y="462" width="5" height="96" rx="2.5" fill="#059669"/>
+    <text x="56" y="484" class="font box-title">双轴驾驶混合与输出上限</text>
+    <text x="56" y="502" class="mono box-path" style="fill:#047857;">Core/Src/drive_ctrl.c</text>
+    <text x="56" y="519" class="font box-sub">A/C = V+T，B/D = V-T，超限四轮同比例缩放</text>
+    <text x="56" y="535" class="font box-sub">运行时 10%–90% 占空比可调（±5% 步进）</text>
+    <text x="56" y="551" class="font box-sub">默认 50% (=8400)，转向分量恒为上限一半</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="372" y="462" width="316" height="96" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.3"/>
+    <rect x="372" y="462" width="5" height="96" rx="2.5" fill="#059669"/>
+    <text x="388" y="484" class="font box-title">逐轮自检与最短朝向归位</text>
+    <text x="388" y="502" class="mono box-path" style="fill:#047857;">Core/Src/{selfcheck_service.c,wheel_home.c}</text>
+    <text x="388" y="519" class="font box-sub">A→B→C→D 逐轮 500/200ms 时序检测</text>
+    <text x="388" y="535" class="font box-sub">固定占空比：自检 8400 / 归位 3360</text>
+    <text x="388" y="551" class="font box-sub">支持最短路径归位与手动参考点标定</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="704" y="462" width="316" height="96" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.3"/>
+    <rect x="704" y="462" width="5" height="96" rx="2.5" fill="#059669"/>
+    <text x="720" y="484" class="font box-title">编码器反馈与故障锁存</text>
+    <text x="720" y="502" class="mono box-path" style="fill:#047857;">Core/Src/{wheel_feedback.c,motor_health.c}</text>
+    <text x="720" y="519" class="font box-sub">实时监测四轮反馈（NO FB / DIR ERR）</text>
+    <text x="720" y="535" class="font box-sub">故障触发立即清零输出并锁存</text>
+    <text x="720" y="551" class="font box-sub">须完整重跑自检且四轮全过方可清除</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="1036" y="462" width="324" height="96" rx="10" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.3"/>
+    <rect x="1036" y="462" width="5" height="96" rx="2.5" fill="#059669"/>
+    <text x="1052" y="484" class="font box-title">电源监控与轻量日志</text>
+    <text x="1052" y="502" class="mono box-path" style="fill:#047857;">Core/Src/{power_monitor.c,flog.c,motor_test.c}</text>
+    <text x="1052" y="519" class="font box-sub">MCU VDD 经 VREFINT 监测，&lt;3100mV 禁动</text>
+    <text x="1052" y="535" class="font box-sub">电池分压 PB0（ADC1_IN8，支持现场配置）</text>
+    <text x="1052" y="551" class="font box-sub">flog.c 串口调试日志与单轮测试工具</text>
+  </g>
+  <line x1="360" y1="558" x2="360" y2="598" stroke="#d97706" stroke-width="2" marker-end="url(#arr-amber)"/>
+  <text x="370" y="583" class="font edge-label" style="fill:#b45309;">TIM8 PWM (ARR=16799) + SLP/DIR + TIM2–5 编码器</text>
+  <rect x="24" y="600" width="664" height="164" rx="12" fill="#fffbeb" stroke="#fde68a" stroke-width="1.3"/>
+  <text x="40" y="623" class="font layer-title" fill="#b45309">4A. STM32F407 HAL 外设与实车轮序映射</text>
+  <g filter="url(#card-shadow)">
+    <rect x="40" y="634" width="308" height="116" rx="10" fill="#ffffff" stroke="#fcd34d" stroke-width="1.3"/>
+    <rect x="40" y="634" width="5" height="116" rx="2.5" fill="#d97706"/>
+    <text x="56" y="656" class="font box-title">四轮驱动与编码器定标（勿改）</text>
+    <text x="56" y="674" class="mono box-path" style="fill:#b45309;">Core/Src/{tim.c,main.c} · *.ioc</text>
+    <text x="56" y="691" class="font box-sub">A(右前): TIM2/-1 · CH4 · PB12/PB13</text>
+    <text x="56" y="707" class="font box-sub">B(左前): TIM3/+1 · CH3 · PB14/PC0</text>
+    <text x="56" y="723" class="font box-sub">C(右后): TIM5/-1 · CH2 · PD12/PD10</text>
+    <text x="56" y="739" class="font box-sub">D(左后): TIM4/+1 · CH1 · PA8/PC12</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="364" y="634" width="308" height="116" rx="10" fill="#ffffff" stroke="#fcd34d" stroke-width="1.3"/>
+    <rect x="364" y="634" width="5" height="116" rx="2.5" fill="#d97706"/>
+    <text x="380" y="656" class="font box-title">外设 HAL 与 USB / 烧录链</text>
+    <text x="380" y="674" class="mono box-path" style="fill:#b45309;">Core/Src/{adc,i2c,usart}.c · USB_HOST/</text>
+    <text x="380" y="691" class="font box-sub">Makefile + arm-none-eabi-gcc 零告警编译</text>
+    <text x="380" y="707" class="font box-sub">ST-LINK V2 + CubeProgrammer HOTPLUG 烧录</text>
+    <text x="380" y="723" class="font box-sub">支持独立读回逐字节比对与软复位启动</text>
+    <text x="380" y="739" class="font box-sub">STM32F4xx_HAL_Driver + Middlewares</text>
+  </g>
+  <rect x="708" y="600" width="668" height="164" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="724" y="623" class="font layer-title" fill="#334155">4B. 宿主机验证链与开发辅助工具（tools/ · docs/）</text>
+  <g filter="url(#card-shadow)">
+    <rect x="724" y="634" width="312" height="116" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <rect x="724" y="634" width="5" height="116" rx="2.5" fill="#475569"/>
+    <text x="740" y="656" class="font box-title">宿主机无板测试套件（改代码必跑）</text>
+    <text x="740" y="674" class="mono box-path" style="fill:#334155;">tools/test_{motion,boot_ctrl_integration}.sh</text>
+    <text x="740" y="691" class="font box-sub">24 项纯 C 模块单测（ASan / UBSan 加固）</text>
+    <text x="740" y="707" class="font box-sub">7 场景 UI + Ctrl + 服务 ucontext 集成测试</text>
+    <text x="740" y="723" class="font box-sub">禁止空函数桩替代真实协同逻辑</text>
+    <text x="740" y="739" class="font box-sub">GitHub Actions ci.yml 自动门禁</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="1052" y="634" width="308" height="116" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <rect x="1052" y="634" width="5" height="116" rx="2.5" fill="#475569"/>
+    <text x="1068" y="656" class="font box-title">字模、帧缓冲预览与排障手册</text>
+    <text x="1068" y="674" class="mono box-path" style="fill:#334155;">tools/{font_convert,render_preview,serial_log}.py</text>
+    <text x="1068" y="691" class="font box-sub">font_src → oled_font.c 自动化字模管线</text>
+    <text x="1068" y="707" class="font box-sub">OLED 帧缓冲 PNG 预览（上板前目检）</text>
+    <text x="1068" y="723" class="font box-sub">docs/troubleshooting.md 调试排障记录</text>
+    <text x="1068" y="739" class="font box-sub">docs/superpowers/ 设计 Spec 与验收报告</text>
+  </g>
+  <line x1="28" y1="784" x2="1372" y2="784" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="28" y="806" class="font footer-text">架构不变量：Ctrl 任务是唯一电机写入点（ctrl_apply）；UI 仅只读 seq-lock 快照；dev/mecanum 开发并经 PR 合并至 feat/mecanum。</text>
+</svg>

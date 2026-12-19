@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 850" width="1400" height="850" role="img" aria-label="XZCIT-IIR 项目全景导图">
+  <defs>
+
+    <style>
+      .font { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "Noto Sans Mono CJK SC", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .badge { font-size: 11px; font-weight: 600; }
+      .layer-title { font-size: 13.5px; font-weight: 700; }
+      .box-title { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .box-path { font-size: 10.5px; font-weight: 600; fill: #0369a1; }
+      .box-sub { font-size: 11px; fill: #334155; }
+      .edge-label { font-size: 10.5px; font-weight: 600; fill: #334155; }
+      .footer-text { font-size: 11px; fill: #64748b; }
+    </style>
+
+
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#e11d48"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#64748b"/>
+    </marker>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+
+  </defs>
+  <rect width="1400" height="850" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <rect width="1400" height="74" rx="16" fill="#f8fafc"/>
+  <rect y="58" width="1400" height="16" fill="#f8fafc"/>
+  <line x1="0" y1="74" x2="1400" y2="74" stroke="#e2e8f0" stroke-width="1.2"/>
+  <text x="28" y="34" class="font title">XZCIT-IIR · 项目全景导图与 5 分支拓扑</text>
+  <text x="28" y="56" class="font subtitle">智能巡检机器人多底盘平台 ｜ 仓库门面 · 四电机差速整机（V2 · IIR-1） · 麦克纳姆轮底盘（XZCIT-MFSC） · CI 治理</text>
+    <rect x="1152" y="25" width="220" height="24" rx="12" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
+  <text x="1262.0" y="41" text-anchor="middle" class="font badge" fill="#0369a1">zhanglove2003/XZCIT-IIR</text>
+
+  <path d="M 562 412 C 497 412, 505 196, 446 196" fill="none" stroke="#0284c7" stroke-width="2.4" marker-end="url(#arr-blue)"/>
+  <path d="M 562 440 C 512 440, 495 434, 446 434" fill="none" stroke="#d97706" stroke-width="2.4" marker-end="url(#arr-amber)"/>
+  <path d="M 562 468 C 497 468, 505 680, 446 680" fill="none" stroke="#475569" stroke-width="2.4" marker-end="url(#arr-slate)"/>
+  <path d="M 838 418 C 903 418, 895 270, 954 270" fill="none" stroke="#059669" stroke-width="2.4" marker-end="url(#arr-green)"/>
+  <path d="M 838 462 C 903 462, 895 620, 954 620" fill="none" stroke="#4f46e5" stroke-width="2.4" marker-end="url(#arr-indigo)"/>
+  <g filter="url(#card-shadow)">
+    <rect x="562" y="372" width="276" height="136" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+    <text x="700" y="408" text-anchor="middle" class="font" style="font-size:19px;font-weight:700;fill:#ffffff;">XZCIT-IIR</text>
+    <text x="700" y="432" text-anchor="middle" class="font" style="font-size:12.5px;fill:#94a3b8;">智能巡检机器人多底盘平台</text>
+    <rect x="602" y="446" width="196" height="22" rx="11" fill="#1e293b" stroke="#38bdf8" stroke-width="1"/>
+    <text x="700" y="461" text-anchor="middle" class="mono" style="font-size:10.5px;fill:#7dd3fc;">V2 实车 IIR-1 · 5 永久分支</text>
+    <text x="700" y="490" text-anchor="middle" class="font" style="font-size:11px;fill:#cbd5e1;">STM32F407VET6 + OrangePi 5 Pro</text>
+  </g>
+  <rect x="42" y="100" width="400" height="192" rx="12" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.4"/>
+  <text x="60" y="126" class="font layer-title" fill="#0369a1">1. 仓库门面与文档中心（main）</text>
+  <rect x="334" y="108" width="94" height="24" rx="12" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
+  <text x="381.0" y="124" text-anchor="middle" class="font badge" fill="#0369a1">零业务代码</text>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="140" width="372" height="66" rx="10" fill="#ffffff" stroke="#bae6fd" stroke-width="1.3"/>
+    <rect x="56" y="140" width="5" height="66" rx="2.5" fill="#0284c7"/>
+    <text x="72" y="162" class="font box-title">门面总览与实车展示</text>
+    <text x="72" y="180" class="mono box-path" style="fill:#0369a1;">README.md · docs/images/iir-v2-diff-*.jpg</text>
+    <text x="72" y="197" class="font box-sub">项目定位、V2 实拍外观、分支入口与构建速查</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="214" width="372" height="66" rx="10" fill="#ffffff" stroke="#bae6fd" stroke-width="1.3"/>
+    <rect x="56" y="214" width="5" height="66" rx="2.5" fill="#0284c7"/>
+    <text x="72" y="236" class="font box-title">架构图谱与硬件知识库</text>
+    <text x="72" y="254" class="mono box-path" style="fill:#0369a1;">docs/*.svg · docs/workflow.md · knowledge/pinmap.md</text>
+    <text x="72" y="271" class="font box-sub">全景导图、分支代码图谱、引脚对照与 MIT 许可</text>
+  </g>
+  <rect x="42" y="318" width="400" height="232" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
+  <text x="60" y="344" class="font layer-title" fill="#b45309">2. V2 实车规格与硬件底座</text>
+  <rect x="312" y="326" width="116" height="24" rx="12" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
+  <text x="370.0" y="342" text-anchor="middle" class="font badge" fill="#b45309">CW-MIC2601-12</text>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="358" width="372" height="86" rx="10" fill="#ffffff" stroke="#fde68a" stroke-width="1.3"/>
+    <rect x="56" y="358" width="5" height="86" rx="2.5" fill="#d97706"/>
+    <text x="72" y="380" class="font box-title">整机机械与导航指标（IIR-1）</text>
+    <text x="72" y="398" class="mono box-path" style="fill:#b45309;">四电机差速轮 · 负载 ≥25kg · IP64 · 续航 8h</text>
+    <text x="72" y="415" class="font box-sub">顶部圆柱激光雷达 + 视觉导航 + 25.55V/2.8A 充电</text>
+    <text x="72" y="431" class="font box-sub">前后独立按键开关、天线走线与 CAN 自动回充</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="452" width="372" height="86" rx="10" fill="#ffffff" stroke="#fde68a" stroke-width="1.3"/>
+    <rect x="56" y="452" width="5" height="86" rx="2.5" fill="#d97706"/>
+    <text x="72" y="474" class="font box-title">双控算力硬件架构</text>
+    <text x="72" y="492" class="mono box-path" style="fill:#b45309;">STM32F407VET6 (C50C-V1.0) + OrangePi 5 Pro</text>
+    <text x="72" y="509" class="font box-sub">TIM8 1kHz PWM + TIM2–5 编码器 · I2C1 IMU · ADC</text>
+    <text x="72" y="525" class="font box-sub">ARM64 Linux · RKNN NPU · BlueZ BLE · MediaMTX</text>
+  </g>
+  <rect x="42" y="576" width="400" height="196" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text x="60" y="602" class="font layer-title" fill="#334155">3. 分支治理与 CI 质量门禁</text>
+  <rect x="334" y="584" width="94" height="24" rx="12" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1"/>
+  <text x="381.0" y="600" text-anchor="middle" class="font badge" fill="#334155">ci-gate 强制</text>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="616" width="372" height="68" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <rect x="56" y="616" width="5" height="68" rx="2.5" fill="#475569"/>
+    <text x="72" y="638" class="font box-title">开发合入流（禁止直推 feat/*）</text>
+    <text x="72" y="656" class="mono box-path" style="fill:#334155;">dev/*  →  Pull Request (ci-gate)  →  feat/*</text>
+    <text x="72" y="673" class="font box-sub">日常提交推 dev/*，通过 PR 审核与 CI 后合并</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="56" y="692" width="372" height="68" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <rect x="56" y="692" width="5" height="68" rx="2.5" fill="#475569"/>
+    <text x="72" y="714" class="font box-title">自动化门禁与夜间巡检</text>
+    <text x="72" y="732" class="mono box-path" style="fill:#334155;">.github/workflows/{ci,android,nightly,release}.yml</text>
+    <text x="72" y="749" class="font box-sub">UTF-8/LF 编码检查 · R1–R6 架构门禁 · 宿主单测</text>
+  </g>
+  <rect x="958" y="100" width="400" height="340" rx="12" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4"/>
+  <text x="976" y="126" class="font layer-title" fill="#047857">4. 四电机差速巡检整机（主力线）</text>
+  <rect x="1224" y="108" width="120" height="24" rx="12" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="1284.0" y="124" text-anchor="middle" class="font badge" fill="#047857">feat / dev/differential</text>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="140" width="372" height="66" rx="10" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.3"/>
+    <rect x="972" y="140" width="5" height="66" rx="2.5" fill="#059669"/>
+    <text x="988" y="162" class="font box-title">STM32F407 实时安全固件（CMake）</text>
+    <text x="988" y="180" class="mono box-path" style="fill:#047857;">App/{protocol,safety,kinematics,control,tasks} + BSP/</text>
+    <text x="988" y="197" class="font box-sub">protocol_v3 50B 帧 · safety_manager 单出口 · CTest 单测</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="214" width="372" height="66" rx="10" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.3"/>
+    <rect x="972" y="214" width="5" height="66" rx="2.5" fill="#059669"/>
+    <text x="988" y="236" class="font box-title">ROS 2 Humble 感知与导航栈（8 包）</text>
+    <text x="988" y="254" class="mono box-path" style="fill:#047857;">Master/ROS/ros2_ws/ (c50c_uart3 · nav2 · rknn)</text>
+    <text x="988" y="271" class="font box-sub">差速里程计 · 激光雷达几何 · RKNN 视觉 · 离线语音</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="288" width="372" height="66" rx="10" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.3"/>
+    <rect x="972" y="288" width="5" height="66" rx="2.5" fill="#059669"/>
+    <text x="988" y="310" class="font box-title">上位机服务与独立 OTA 故障域</text>
+    <text x="988" y="328" class="mono box-path" style="fill:#047857;">Master/{Web-Next,Gateway,OTA,BLE,iir_common}</text>
+    <text x="988" y="345" class="font box-sub">Rust Axum :8088 · FastAPI :8089 · OTA :8090 · Caddy</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="362" width="372" height="66" rx="10" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.3"/>
+    <rect x="972" y="362" width="5" height="66" rx="2.5" fill="#059669"/>
+    <text x="988" y="384" class="font box-title">原生 Android 伴生应用</text>
+    <text x="988" y="402" class="mono box-path" style="fill:#047857;">Master/Android/ (Kotlin + Jetpack Compose)</text>
+    <text x="988" y="419" class="font box-sub">遥控巡检 · BLE GATT 分片配网 · 手机中转 OTA</text>
+  </g>
+  <rect x="958" y="466" width="400" height="306" rx="12" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1.4"/>
+  <text x="976" y="492" class="font layer-title" fill="#4338ca">5. 麦克纳姆轮独立底盘（XZCIT-MFSC）</text>
+  <rect x="1232" y="474" width="112" height="24" rx="12" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="1288.0" y="490" text-anchor="middle" class="font badge" fill="#4338ca">feat / dev/mecanum</text>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="506" width="372" height="68" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.3"/>
+    <rect x="972" y="506" width="5" height="68" rx="2.5" fill="#4f46e5"/>
+    <text x="988" y="528" class="font box-title">FreeRTOS 双任务与单出口仲裁</text>
+    <text x="988" y="546" class="mono box-path" style="fill:#4338ca;">Core/Src/{freertos.c,boot_ui.c,ui_model.c,ui_render.c}</text>
+    <text x="988" y="563" class="font box-sub">Ctrl 10ms 唯一出口 ctrl_apply() · UI 20ms 只读 seq-lock</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="582" width="372" height="84" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.3"/>
+    <rect x="972" y="582" width="5" height="84" rx="2.5" fill="#4f46e5"/>
+    <text x="988" y="604" class="font box-title">全向控制、自检、归位与安全锁存</text>
+    <text x="988" y="622" class="mono box-path" style="fill:#4338ca;">Core/Src/{drive_ctrl,selfcheck,wheel_home,motor_health}.c</text>
+    <text x="988" y="639" class="font box-sub">PS2 手柄双轴混合 + 10%–90% 上限 · 200ms 失联停机</text>
+    <text x="988" y="655" class="font box-sub">SSD1306 128×64 9 页中文菜单 · VDD&lt;3100mV 禁动</text>
+  </g>
+  <g filter="url(#card-shadow)">
+    <rect x="972" y="674" width="372" height="86" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.3"/>
+    <rect x="972" y="674" width="5" height="86" rx="2.5" fill="#4f46e5"/>
+    <text x="988" y="696" class="font box-title">Makefile 构建与宿主机验证链</text>
+    <text x="988" y="714" class="mono box-path" style="fill:#4338ca;">Makefile · tools/{test_motion,test_boot_ctrl_integration}.sh</text>
+    <text x="988" y="731" class="font box-sub">24 项 ASan/UBSan 模块单测 + 7 场景 ucontext 集成测试</text>
+    <text x="988" y="747" class="font box-sub">font_convert.py 字模生成 · render_preview.py 帧缓冲预览</text>
+  </g>
+  <line x1="28" y1="814" x2="1372" y2="814" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="28" y="836" class="font footer-text">分支隔离原则：麦轮与差速的轮序、编码器极性与驱动配置不同，切换车型请直接切换分支；各分支详细模块见对应代码图谱。</text>
+</svg>
