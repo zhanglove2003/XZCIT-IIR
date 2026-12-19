@@ -45,7 +45,7 @@
   <rect y="58" width="1400" height="16" fill="#f8fafc"/>
   <line x1="0" y1="74" x2="1400" y2="74" stroke="#e2e8f0" stroke-width="1.2"/>
   <text x="28" y="34" class="font title">四电机差速分支代码图谱（feat/differential · dev/differential）</text>
-  <text x="28" y="56" class="font subtitle">V2 巡检整机 IIR-1（CW-MIC2601-12）｜ 1,016 个仓库文件 · 5 层端到端架构与双故障域边界</text>
+  <text x="28" y="56" class="font subtitle">V2 巡检整机 IIR-1 ｜ 1,016 个仓库文件 · 5 层端到端架构与双故障域边界</text>
     <rect x="1162" y="25" width="210" height="24" rx="12" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1"/>
   <text x="1267.0" y="41" text-anchor="middle" class="font badge" fill="#0369a1">Branch: feat/differential</text>
 

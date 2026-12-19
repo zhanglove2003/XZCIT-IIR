@@ -83,7 +83,7 @@
   <rect x="42" y="318" width="400" height="232" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
   <text x="60" y="344" class="font layer-title" fill="#b45309">2. V2 实车规格与硬件底座</text>
   <rect x="312" y="326" width="116" height="24" rx="12" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
-  <text x="370.0" y="342" text-anchor="middle" class="font badge" fill="#b45309">CW-MIC2601-12</text>
+  <text x="370.0" y="342" text-anchor="middle" class="font badge" fill="#b45309">IIR-1</text>
   <g filter="url(#card-shadow)">
     <rect x="56" y="358" width="372" height="86" rx="10" fill="#ffffff" stroke="#fde68a" stroke-width="1.3"/>
     <rect x="56" y="358" width="5" height="86" rx="2.5" fill="#d97706"/>
