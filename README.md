@@ -28,7 +28,6 @@ V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达�
 |---|---|---|
 | <img src="docs/images/iir-v1-diff-left.jpg" width="300" alt="V1 四电机差速样机 左侧"> | <img src="docs/images/iir-v1-diff-right.jpg" width="300" alt="V1 四电机差速样机 右侧"> | <img src="docs/images/iir-v1-diff-front.jpg" width="300" alt="V1 四电机差速样机 正前"> |
 
-> 原始分辨率照片与入库规范见 [docs/hardware/README.md](docs/hardware/README.md)。
 
 ## 三、项目全景导图与分支代码图谱
 
