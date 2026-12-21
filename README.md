@@ -1,4 +1,4 @@
-# XZCIT-IIR · 智能巡检机器人
+# IIR · 智能巡检机器人
 
 面向室内轻载巡检场景的移动机器人平台（`IIR` = **Intelligent Inspection Robot**）。以 **STM32F407VET6（FreeRTOS）** 作为实时安全底盘主控，结合 **OrangePi 5 Pro + ROS 2 Humble** 构筑自主导航、RKNN NPU 视觉巡检、Rust/Python 上位机服务、原生 Android 伴生应用、BLE 现场配网与独立 OTA 升级的完整整机系统。
 
@@ -31,7 +31,7 @@ V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达�
 
 ## 三、项目全景导图与分支代码图谱
 
-![XZCIT-IIR 项目全景导图与 5 分支拓扑](docs/project-mindmap.svg)
+![IIR 项目全景导图与 5 分支拓扑](docs/project-mindmap.svg)
 
 ### 差速分支代码图谱（`feat/differential` & `dev/differential`）
 
@@ -43,7 +43,7 @@ V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达�
 
 ### 整机分层架构（原图谱）
 
-![XZCIT-IIR 全景代码图谱](docs/architecture.svg)
+![IIR 全景代码图谱](docs/architecture.svg)
 
 > 交互缩放与导出 PNG / PDF：[docs/architecture.html](docs/architecture.html) · 底盘固件分层说明：[docs/architecture.md](docs/architecture.md)
 
@@ -53,8 +53,8 @@ V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达�
 
 | 底盘形态 | 正式分支 | 开发分支 | 技术栈与定位 |
 |---|---|---|---|
-| **四轮差速巡检整机** | [`feat/differential`](https://github.com/zhanglove2003/XZCIT-IIR/tree/feat/differential) | [`dev/differential`](https://github.com/zhanglove2003/XZCIT-IIR/tree/dev/differential) | STM32F407（CMake + 宿主单测）+ OrangePi 5 Pro（ROS 2 Humble · RKNN · Web-Next · Gateway · OTA · BLE）+ Android |
-| **麦克纳姆轮底盘** | [`feat/mecanum`](https://github.com/zhanglove2003/XZCIT-IIR/tree/feat/mecanum) | [`dev/mecanum`](https://github.com/zhanglove2003/XZCIT-IIR/tree/dev/mecanum) | STM32F407 全向平移 + 原地旋转独立固件（Makefile + HAL/FreeRTOS） |
+| **四轮差速巡检整机** | [`feat/differential`](https://github.com/zhanglove2003/iir-inspection-robot/tree/feat/differential) | [`dev/differential`](https://github.com/zhanglove2003/iir-inspection-robot/tree/dev/differential) | STM32F407（CMake + 宿主单测）+ OrangePi 5 Pro（ROS 2 Humble · RKNN · Web-Next · Gateway · OTA · BLE）+ Android |
+| **麦克纳姆轮底盘** | [`feat/mecanum`](https://github.com/zhanglove2003/iir-inspection-robot/tree/feat/mecanum) | [`dev/mecanum`](https://github.com/zhanglove2003/iir-inspection-robot/tree/dev/mecanum) | STM32F407 全向平移 + 原地旋转独立固件（Makefile + HAL/FreeRTOS） |
 
 > 麦轮与差速的轮序、编码器映射与驱动配置不同，切换车型请直接切换分支，不要混用配置。
 
@@ -75,8 +75,8 @@ V1 为裸架样机：铝型材框架 + 四轮差速，顶部圆柱激光雷达�
 ### 1. 四轮差速整机（`feat/differential`）
 
 ```bash
-git clone -b feat/differential https://github.com/zhanglove2003/XZCIT-IIR.git
-cd XZCIT-IIR
+git clone -b feat/differential https://github.com/zhanglove2003/iir-inspection-robot.git
+cd IIR
 
 # 运行 STM32 纯 C 逻辑宿主机单测（无需开发板）
 cmake --preset host-test && cmake --build --preset host-test && ctest --preset host-test
@@ -90,8 +90,8 @@ cmake --preset stm32-diff-release && cmake --build --preset stm32-diff-release
 ### 2. 麦克纳姆轮底盘（`feat/mecanum`）
 
 ```bash
-git clone -b feat/mecanum https://github.com/zhanglove2003/XZCIT-IIR.git
-cd XZCIT-IIR
+git clone -b feat/mecanum https://github.com/zhanglove2003/iir-inspection-robot.git
+cd IIR
 make -j8
 # 产物：build/hal_f407_mecanum_4motor_src.{elf,hex,bin}
 ```
